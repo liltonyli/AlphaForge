@@ -1,5 +1,57 @@
 # Progress
 
+## Phase 2A — implemented and locally verified, 2026-11-06
+
+The current user task explicitly authorizes Phase 2A only. Local environment
+verification returned Darwin, Python 3.12.16 and a clean main branch at c270487,
+which contains the merged Phase 1.5 changes. Work is isolated on
+`feature/phase2a-backtesting-core`; no push, merge or Phase 2B is authorized.
+
+Implemented a standalone event-driven simulation package with a Decimal ledger,
+next-open execution, configurable research limits, immutable signal contexts,
+performance/benchmark metrics and local reporting. Existing pipeline code and
+dependencies are unchanged. Design decisions and unsupported corporate-action
+and Yahoo execution conventions are documented in `docs/BACKTESTING.md`.
+
+First targeted verification actually ran: **79 synthetic backtesting tests passed**,
+with four existing third-party NumPy/pandas/calendar deprecation warnings. Ruff
+identified import ordering and Python 3.12 type-parameter style issues; these were
+corrected and the new files formatted. Further boundary tests were then added.
+
+### Actual final verification
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **224 passed, 77 warnings, 2.97 seconds**. The original 132 tests remain
+  unchanged and passing; 92 new cases cover accounting and execution behavior.
+- All warnings were inspected. The extra three calendar-construction occurrences
+  and the prior 74 warnings come from the same existing third-party timedelta
+  deprecation paths in exchange-calendars/pandas with NumPy 2.5.4. No new warning
+  type or project-owned warning was introduced; no warnings were suppressed.
+- `UV_NO_EDITABLE=1 uv run ruff check .`: passed.
+- `UV_NO_EDITABLE=1 uv run ruff format --check .`: passed, 33 Python files.
+- `git diff --check`: passed. Original pipeline source, configs, lockfile and test
+  files are unchanged. Local package rebuild uses the documented non-editable
+  workaround; no dependency versions were changed or downloaded for this task.
+- `UV_NO_EDITABLE=1 uv run python -m alphaforge.backtesting.example`: successful
+  offline illustrative run. Ending equity/cash **$2,018**, realized P&L **$18**,
+  fees **$2**, return **0.9%**. This is synthetic accounting evidence, not real
+  market performance. Summary, order/trade/event logs, snapshots, equity CSV/PNG
+  were written under ignored `reports/backtesting/illustrative/`.
+- Repeated-run, caller Decimal-context isolation, symbol-order determinism and
+  byte-identical report-export tests passed.
+
+### Limitations and next action
+
+Corporate actions and current Yahoo adjusted data are explicitly rejected before
+simulation, rather than incompletely accounted for. No new raw-price provider,
+settlement model, partial-fill/liquidity model, forced liquidation, stop order or
+intraday risk model is implemented. Cash sale proceeds are immediately reusable
+within the simulation. See `docs/BACKTESTING.md` for precise assumptions.
+
+Review the local commit and financial conventions before authorizing a push or
+further work. Phase 2B remains outside scope. No spending, broker connection or
+live order occurred. Research capital and the development budget remain separate.
+
 ## Phase 1.5 — data upgrade, 2026-11-06
 
 Phase 2 remains unapproved and unimplemented. Work is on
