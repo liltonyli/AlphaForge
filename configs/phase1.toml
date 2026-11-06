@@ -1,0 +1,12 @@
+[data]
+provider = "yfinance"
+symbols = ["SPY", "QQQ", "NVDA", "AMD", "MSFT"]
+# Fixed completed sessions for reproducibility; end is exclusive.
+start = "2020-01-01"
+end = "2025-01-01"
+root = "data"
+# Refresh all history when adjusting for new dividends/splits.
+refresh = "full"
+
+[plot]
+output = "reports/normalized_prices.png"
