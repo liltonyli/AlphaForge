@@ -1,5 +1,63 @@
 # Progress
 
+## Phase 1.5 — data upgrade, 2026-11-06
+
+Phase 2 remains unapproved and unimplemented. Work is on
+`feature/phase1-data-upgrade`; no paid service, broker connection or trade was used.
+
+### Changes and warning diagnosis
+
+- Preserved `configs/phase1.toml` byte-for-byte. Added independent rolling research
+  configuration and ignored `data/research/` storage.
+- Resolve the latest completed XNYS session using UTC cutoff and scheduled closes,
+  including early closes and DST. Resolve once per command and record the cutoff
+  and exclusive bounds in ingestion/report evidence. Never truncate vendor gaps.
+- Added offline quality reporting and automatic post-ingest reports, including
+  failed refreshes. Existing source separation, actions, hashes and validation are
+  reused. Reports explicitly distinguish unavailable coverage from zero missing.
+- Reproduced **121 passed / 58 warnings** using `PYTHONPATH=src` while diagnosing
+  the local installation. Two warnings originated in test `pd.Timedelta(hours=1)`
+  calls; explicit `np.timedelta64(1, "h")` values removed both.
+- The unchanged 121-test suite then passed with **56 warnings**. These originate
+  from `exchange_calendars/exchange_calendar.py:65` (one import-time warning) and
+  `exchange_calendars/utils/pandas_utils.py:60` (55 calendar-construction warnings).
+  Their pandas 2.3.3 scalar constructors reach the generic timedelta path deprecated
+  in NumPy 2.5.4. See the [NumPy datetime documentation](https://numpy.org/doc/stable/reference/arrays.datetime.html).
+  No warning filters, monkey patches, dependency changes or third-party edits were
+  introduced. New calendar tests increase occurrences, not warning categories.
+- Added synthetic report-failure coverage and deterministic close-boundary tests
+  for pre/post close, weekends, holidays, early closes, DST and naive cutoff rejection.
+
+### Actual local verification
+
+- `uv sync --locked` succeeded but did not fix the pre-existing local editable
+  import issue. Reinstalled only the local package in non-editable mode using
+  existing dependencies; `uv.lock` is unchanged. Subsequent commands used
+  `UV_NO_EDITABLE=1`; rebuild the local package after source edits in this mode.
+- Full suite: **132 passed, 74 deprecation warnings** (all in the two third-party
+  locations above). All original 121 tests remain present and passing.
+- Ruff lint and formatting checks passed (23 Python files); `git diff --check`
+  passed. Real research ingestion, offline validation and plotting succeeded.
+- Real acquisition: **2026-11-06 22:52:18–22:52:19 UTC**, after the November 6
+  XNYS close. Resolved request: **[2020-01-01, 2026-11-07)**. Each of SPY, QQQ,
+  NVDA, AMD and MSFT has **1,722 rows**, first/last **2020-01-02 / 2026-11-06**,
+  with **0 missing**, **0 duplicate** sessions and no dataset validation warnings.
+  Total: **8,610 rows**. Dividend events: 27 each for SPY, QQQ, NVDA, MSFT; AMD 0.
+  NVDA has two split events; the other symbols have none in this interval.
+- Evidence: `reports/research/data-quality.md`, companion JSON, validation JSON,
+  chart metadata and raw/processed manifests. All are local and Git-ignored.
+- This local checkout initially contained no original market snapshots. The old
+  request configuration was preserved; prior snapshot hashes were not independently
+  reproduced. New research snapshots have verified source and output hashes.
+
+### Limits and next action
+
+Yahoo history can be revised and is not point-in-time data. Close-time eligibility
+does not guarantee vendor finality; successful checks establish structural coverage,
+not independent price accuracy. Retain immutable snapshots and pin resolved bounds
+for experiments. Review the branch and reports; any push, merge or Phase 2 work
+requires further user authorization. New purchases: **USD 0**.
+
 ## Phase 1 — completed, 2026-11-06
 
 Phase 1 acceptance criteria are met. Phase 2 has **not** started and requires

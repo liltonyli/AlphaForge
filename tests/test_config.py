@@ -1,5 +1,6 @@
 """Configuration validation tests; no market observations or network access."""
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -51,3 +52,13 @@ def test_configuration_paths_are_independent_of_working_directory(tmp_path, monk
 def test_invalid_configuration_is_rejected(tmp_path, old, new):
     with pytest.raises(ValueError):
         load_config(write_config(tmp_path, TOML.replace(old, new)))
+
+
+def test_rolling_configuration_resolves_once_to_completed_session(tmp_path):
+    config = load_config(
+        write_config(tmp_path, TOML.replace('end = "2024-02-01"', 'end = "latest_completed"')),
+        now=datetime.fromisoformat("2026-11-06T20:00:00+00:00"),
+    )
+    assert config.end == "2026-11-06"
+    assert config.end_policy == "latest_completed"
+    assert config.resolved_at_utc == "2026-11-06T20:00:00+00:00"

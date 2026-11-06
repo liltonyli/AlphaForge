@@ -1,0 +1,11 @@
+[data]
+provider = "yfinance"
+symbols = ["SPY", "QQQ", "NVDA", "AMD", "MSFT"]
+start = "2020-01-01"
+# Resolved once per command using XNYS close times, never the civil date alone.
+end = "latest_completed"
+root = "data/research"
+refresh = "full"
+
+[plot]
+output = "reports/research/normalized_prices.png"

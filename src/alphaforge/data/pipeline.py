@@ -169,6 +169,8 @@ def ingest(
         "success": not failures,
         "start": config.start,
         "end_exclusive": config.end,
+        "end_policy": config.end_policy,
+        "resolved_at_utc": config.resolved_at_utc,
         "results": results,
         "failures": failures,
     }

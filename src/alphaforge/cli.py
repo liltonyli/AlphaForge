@@ -10,6 +10,7 @@ from pathlib import Path
 from alphaforge.config import load_config
 from alphaforge.data.pipeline import ingest, load_validated
 from alphaforge.data.providers import YFinanceProvider
+from alphaforge.data.reporting import quality_report
 from alphaforge.data.storage import write_json
 
 
@@ -29,7 +30,7 @@ class JsonFormatter(logging.Formatter):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AlphaForge Phase 1 historical data pipeline")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("ingest", "validate", "plot", "run"):
+    for name in ("ingest", "validate", "plot", "run", "report"):
         command = commands.add_parser(name)
         command.add_argument("--config", type=Path, default=Path("configs/phase1.toml"))
         if name in {"ingest", "run"}:
@@ -55,9 +56,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"ingest", "run"}:
             provider = YFinanceProvider(config.root / ".provider_cache")
             result = ingest(config, provider, refresh=args.refresh, incremental=args.incremental)
+            result["quality_report"] = str(quality_report(config, result.copy()))
             if not result["success"]:
                 print(json.dumps(result, indent=2))
                 return 1
+        if args.command == "report":
+            result["quality_report"] = str(quality_report(config))
+            # Offline reports must also return failure for incomplete coverage.
+            load_validated(config)
         if args.command in {"validate", "plot", "run"}:
             frames, validation = load_validated(config)
             result["validation"] = validation
