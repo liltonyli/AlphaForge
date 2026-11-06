@@ -153,3 +153,13 @@ its `.pth` source path. Verification used the supported non-editable local insta
 `uv sync --locked --no-editable --reinstall-package alphaforge`, then the commands
 above with `UV_NO_EDITABLE=1`. Reinstall the local package after source edits in
 this mode. No dependency versions or lockfile entries changed.
+
+## Phase 2A simulation library
+
+The isolated `alphaforge.backtesting` package provides deterministic next-open
+execution, long-only USD accounting, research risk limits and local reports.
+See [the design and runnable synthetic example](docs/BACKTESTING.md) for the API,
+financial conventions and known limitations. Existing Yahoo historical snapshots
+are not raw executable prices and are explicitly rejected by this engine.
+Corporate actions are rejected rather than incompletely simulated. Phase 2B,
+live execution and broker integration remain outside the authorized scope.
