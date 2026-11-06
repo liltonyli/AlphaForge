@@ -143,8 +143,10 @@ class BacktestEngine:
                 sequence += 1
                 eligible = sessions[index + 1] if index + 1 < len(sessions) else None
                 order = Order(f"order-{sequence:06d}", request, session, eligible)
+                portfolio.register_order(order)
                 events.append(Event(session, "order_created", order.order_id))
                 if request.symbol not in bars:
+                    portfolio.finish_order(order.order_id, OrderStatus.REJECTED)
                     orders.append(
                         OrderRecord(
                             order, OrderStatus.REJECTED, "symbol outside input universe", session
@@ -152,6 +154,7 @@ class BacktestEngine:
                     )
                     events.append(Event(session, "order_rejected", order.order_id))
                 elif eligible is None:
+                    portfolio.finish_order(order.order_id, OrderStatus.EXPIRED)
                     orders.append(
                         OrderRecord(
                             order, OrderStatus.EXPIRED, "no next session within backtest", session

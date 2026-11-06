@@ -1,5 +1,76 @@
 # Progress
 
+## Phase 2A — financial audit remediation verified, 2026-11-06
+
+Verified Darwin and implementation HEAD `80dc5af`; created local branch
+`fix/phase2a-financial-audit` from that commit. Preserved the preceding audit's
+uncommitted progress entry. No ingestion, configuration or dependency changes.
+
+Added the three original audit regressions before editing implementation. Actual
+pre-fix run: **3 failed, 4 known warnings, 0.53 seconds**. Failures reproduced
+$2,005 ending cash after partitioned sales, an erroneously accepted concentration-
+breaching buy, and successful resubmission of a rejected order ID.
+
+Implemented exact sub-cent principal/cash/marks, fixed purchase-pool allocations
+at 24 decimal places with complete-close residual release, all-position projected
+risk checks and a per-Portfolio terminal order registry shared by engine/direct
+execution. Reports disclose rounded cash plus retained residual without changing
+the ledger. The isolated Decimal context is raised to 80 digits for allocation
+intermediates; fees remain cent-rounded per filled order.
+
+Expanded targeted run actually passed **127 tests, 4 known warnings** in 0.81
+seconds. Three pre-existing backtesting expectations were updated for the corrected
+partial-sale precision, terminal rejection behavior and Decimal JSON representation.
+Their original checks remain covered. All original 132 Phase 1/1.5 tests and files
+remain unchanged; 35 financial audit regression cases were added.
+
+### Final actual verification
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **259 passed, 80 warnings, 3.07 seconds**. The extra three occurrences versus the
+  previous 77 are from the existing exchange-calendars/pandas generic-timedelta
+  deprecation; there are no new warning categories or project-owned warnings.
+- `UV_NO_EDITABLE=1 uv run ruff check .`: passed.
+- `UV_NO_EDITABLE=1 uv run ruff format --check .`: passed, 34 Python files.
+- `git diff --check`: passed. A scoped diff against 80dc5af confirmed no change
+  to data ingestion/storage/validation, Phase 1 CLI/config/plotting, configurations,
+  `pyproject.toml`, `uv.lock`, or original Phase 1/1.5 tests.
+- Original regressions after correction: constant $1.005 with 1, 2 or 1,000
+  sell orders ends at **$2,000**, zero realized P&L; concentration-breaching QQQ
+  buy is rejected; rejected ID remains terminal even with a new executor instance.
+- Separate offline hand calculation using prices 100/120/90, 100 bps adverse
+  slippage and fees $1+$0.10/share matched every daily cash/quantity/cost/P&L/equity
+  field. Final equity **$1,994.80**, realized P&L **-$5.20**, fees **$5.00**.
+- Evidence: ignored `reports/phase2a-financial-audit-remediation.md` and
+  `reports/financial-audit-remediation/`, with synthetic prices, exact engine logs,
+  source/output hashes, software versions and a UTC generation timestamp.
+
+### Remaining limits
+
+Cost allocation uses a fixed 24-decimal policy rather than infinite rational
+precision; residuals stay in booked cost and are fully released at liquidation.
+Fees remain per-order and can legitimately differ when order partitions differ.
+Corporate actions, adjusted-price execution, real settlement timing, liquidity,
+partial execution fills and concurrent order routing are still unsupported.
+All tested partial sales are fully filled smaller orders. No push, merge, Phase 2B,
+paid service, broker connection or real trade was performed.
+
+## Phase 2A — independent financial review, 2026-11-06
+
+Reviewed implementation commit `80dc5af` without changing implementation or test
+source. Targeted actual result: **92 passed, 4 known third-party warnings** in
+0.79 seconds. Independent synthetic probes reproduced (1) $5 artificial profit
+from per-order cent rounding at an unchanged $1.005 price, (2) a new buy's fee
+pushing another holding above its weight limit, and (3) reuse of rejected order
+IDs when calling the execution component directly (not through the engine loop).
+An independently hand-calculated buy/partial-sale/full-sale sequence matched the
+engine exactly: final equity $1,994.80, realized P&L -$5.20, fees $5.00.
+
+Detailed reproducible examples, severities, proposed fixes and scope limits are in
+the local ignored `reports/phase2a-independent-review.md`. These findings remain
+unfixed; no push, merge or Phase 2B work was performed. This is internal review
+evidence and does not imply third-party approval.
+
 ## Phase 2A — implemented and locally verified, 2026-11-06
 
 The current user task explicitly authorizes Phase 2A only. Local environment

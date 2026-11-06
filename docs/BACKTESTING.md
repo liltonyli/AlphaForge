@@ -64,29 +64,40 @@ state across repeated runs. Determinism assumes the same pure callback behavior.
 
 ## Ledger and rounding
 
-Starting available cash defaults to USD 2,000. All fills are long-only whole-share
-market orders. There is no margin switch. USD balances, trade notional and fees
-are quantized to cents with `ROUND_HALF_UP`; input/reference/execution/mark prices
-are quantized to six decimal places with the same rule. Convert input values using
+Starting available cash defaults to USD 2,000 and is initialized at cent precision.
+All fills are long-only whole-share market orders. There is no margin switch.
+Input/reference/execution/mark prices are quantized to six decimal places with
+`ROUND_HALF_UP`. Principal notional is price times whole shares, without cent
+rounding; cash and marked holdings retain these exact sub-cent amounts. Fees alone
+are quantized to cents once per filled order. Convert input values using
 `Decimal(str(value))`, never binary-float arithmetic for accounting. Values must
 be finite, have absolute magnitude at most 1e18, and remain positive after price
 rounding; order quantities must be built-in integers in [1, 1e9]. The data boundary
-retains the existing pandas numeric contract. Very small orders whose notional
-rounds to zero are rejected.
+retains the existing pandas numeric contract. Positive sub-cent notionals are
+accepted; they are not rounded to zero or rounded up into artificial proceeds.
 
-Arithmetic uses a fresh 50-digit Decimal context, independent of the caller's
+Arithmetic uses a fresh 80-digit Decimal context, independent of the caller's
 precision, rounding and traps. Ordinary source floats cannot recover precision
-already lost by their producer. Integer holdings and cent balances are authoritative;
+already lost by their producer. Integer holdings and exact sub-cent cash are authoritative;
 displayed average costs are informational ratios, not separately rounded ledger
 balances.
 
-- Buy: `cash -= rounded_notional + rounded_fee`; total position cost increases
+- Buy: `cash -= exact_notional + rounded_fee`; total position cost increases
   by that same amount. Multiple buys use pooled weighted average cost.
-- Sell: `cash += rounded_notional - rounded_fee`; released cost is proportional
-  to shares sold, rounded to cents. A full close releases the exact remaining
-  cost, eliminating cumulative rounding residue. Realized P&L is sale proceeds
-  less sell fee and released cost. This is a research convention, not tax advice.
-- Unrealized P&L is rounded marked value less the remaining fee-inclusive cost.
+- Each buy starts a fixed allocation pool `(total_cost, quantity)` including the
+  existing remaining cost. Partial sales do not reset that anchor. Remaining cost
+  is `pool_cost * remaining_quantity / pool_quantity`, rounded once to **24 decimal
+  places**; released cost is the old balance minus that new balance. This makes
+  the allocation depend on cumulative shares sold, not their partition into orders.
+  A finite decimal cannot exactly express all repeating average-cost ratios. The
+  24-decimal allocation error versus the current pool ratio is at most 0.5e-24 USD;
+  it shifts the realized/unrealized split only, never cash or total equity.
+- Sell: `cash += exact_notional - rounded_fee`. A full close sets remaining cost
+  to zero and releases the entire prior balance, including every allocation residual.
+  Realized P&L is exact proceeds less sell fee and released cost. A subsequent buy
+  starts a new pool from the current booked cost; prior residuals remain in that
+  balance rather than being erased. This is a research convention, not tax advice.
+- Unrealized P&L is exact marked value less the remaining fee-inclusive cost.
   Equity is cash plus marked holdings. Each valuation reconciles
   `equity = starting_cash + cumulative_realized_pnl + unrealized_pnl`.
 - Fees are informational cumulative expense plus cash/basis entries; they are
@@ -94,8 +105,36 @@ balances.
 - A fill is checked fully before cash, positions, P&L, fee totals or filled-ID
   state change. Duplicate fills are errors. Negative cash and oversells are errors.
 
+There is no per-order cent settlement of principal. Sub-cent cash remains available
+under this simulated economic ledger, including after complete liquidation. Reports
+show `final_cash_presentation.exact`, `rounded_cents` and a signed `retained_residual`
+such that rounded cash plus residual equals exact cash. This rounding is for
+presentation only; it does not write off residuals or feed back into buying power.
+Real broker settlement/withdrawal rounding is not modeled. Partition invariance
+applies to identical aggregate economic flows; per-order fees can legitimately make
+otherwise similar order partitions have different total costs.
+
 The ledger is a low-level accounting component; the execution simulator enforces
-risk controls. Engine users receive immutable results, not the live ledger.
+risk controls. Engine users receive immutable results, not the live ledger. Public
+JSON monetary strings may now have more than two decimals; consumers must parse
+them as Decimal rather than require fixed-width cent strings.
+
+## Order identity and lifecycle
+
+Each Portfolio owns one run's immutable order definitions and status registry.
+An order transitions from `PENDING` to exactly one of `FILLED`, `REJECTED`, or
+`EXPIRED`; all three are terminal. Engine creation registers orders, including
+immediate universe rejections and end-of-range expirations. Direct execution or
+ledger fill calls register new IDs automatically. Both paths reject terminal-ID
+reuse, even with different parameters or a different ExecutionSimulator instance.
+A conflicting payload cannot replace a registered pending definition.
+
+Domain validation failures on an execution/fill attempt mark that identity rejected
+without changing financial balances. This includes attempts made before eligibility:
+wait until eligibility before calling execute; after a rejection, any deliberate
+retry requires a new ID. Unexpected programmer/runtime errors abort rather than
+pretending to be business rejections. A fresh Portfolio starts a fresh registry;
+the implementation is sequential/in-memory and is not a concurrent order service.
 
 ## Execution and risk assumptions
 
@@ -108,12 +147,16 @@ these explicitly for research; defaults do not describe actual broker costs.
 Fractional shares, negative/zero quantities and non-finite prices are rejected.
 
 Buying power includes fees and adverse slippage. Buy exposure/position limits use
-the hypothetical post-fill cash and holdings, marked at the current open, after
-fees and slippage. No current close is consulted during execution. Limits apply
-to each order in sequence, not to a simultaneous rebalance. Sell orders also obey
-order-size limits. Reducing an existing position is permitted even if a lower
-configured weight limit has been breached by market drift. Market-driven breaches
-are not silently rebalanced or auto-liquidated.
+the hypothetical post-fill cash and **all** holdings, marked at the current open,
+after fees and slippage. Buys must leave every position weight and gross exposure
+within its limit, including previously held symbols. No current close is consulted
+during execution. Limits apply to each order in sequence, not to a simultaneous
+rebalance. Sell orders also obey order-size limits. Passive market-driven breaches
+are not auto-liquidated; a sell may leave a pre-existing breach only if it does not
+worsen that ratio. A sell cannot introduce a new breach or worsen another holding's
+breach through costs. Thus risk-reducing partial sales remain possible, while a new
+buy is rejected until all projected limits are met. Ratio comparisons use cross
+multiplication to avoid division rounding at the boundary.
 
 Orders are all-or-none; no partial fills, volume participation, auctions, queues,
 bid/ask, settlement, market impact, latency or funding model is implemented. Cash

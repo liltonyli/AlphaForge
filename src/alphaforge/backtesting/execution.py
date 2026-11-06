@@ -10,6 +10,7 @@ from alphaforge.backtesting.models import (
     BacktestError,
     Fill,
     Order,
+    OrderStatus,
     Side,
     Trade,
     check_quantity,
@@ -70,9 +71,23 @@ class ExecutionSimulator:
         opens: Mapping[str, Decimal],
         volumes: Mapping[str, Decimal],
     ) -> Trade:
+        portfolio.prepare_order(order)
+        try:
+            return self._execute(order, portfolio, session, opens, volumes)
+        except BacktestError:
+            if portfolio.order_status(order.order_id) == OrderStatus.PENDING:
+                portfolio.finish_order(order.order_id, OrderStatus.REJECTED)
+            raise
+
+    def _execute(
+        self,
+        order: Order,
+        portfolio: Portfolio,
+        session: date,
+        opens: Mapping[str, Decimal],
+        volumes: Mapping[str, Decimal],
+    ) -> Trade:
         request = order.request
-        if portfolio.has_filled(order.order_id):
-            raise BacktestError("order already filled")
         if session != order.eligible_on or session <= order.created_on:
             raise BacktestError("order is not eligible for this session")
         if request.symbol not in UNIVERSE:
@@ -87,23 +102,36 @@ class ExecutionSimulator:
         reference = price(opens[request.symbol])
         direction = Decimal(1) if request.side == Side.BUY else Decimal(-1)
         execution_price = price(reference * (1 + direction * self.costs.slippage_bps / 10000))
-        notional = money(execution_price * request.quantity)
+        notional = number(execution_price * request.quantity)
         if notional > self.limits.max_order_notional:
             raise BacktestError("order notional limit exceeded")
         fee = money(self.costs.flat_fee + self.costs.per_share_fee * request.quantity)
-        if request.side == Side.BUY:
-            projected_cash = portfolio.cash - notional - fee
-            if projected_cash < 0:
-                raise BacktestError("insufficient cash including fees")
-            current = portfolio.snapshot(session, opens)
-            old = portfolio.positions.get(request.symbol)
-            old_quantity = old.quantity if old else 0
-            old_value = money(reference * old_quantity)
-            new_value = money(reference * (old_quantity + request.quantity))
-            gross = current.holdings - old_value + new_value
-            equity = projected_cash + gross
-            if gross > equity * self.limits.max_gross_exposure:
-                raise BacktestError("maximum gross exposure exceeded")
-            if new_value > equity * self.limits.max_position_weight:
-                raise BacktestError("maximum position weight exceeded")
+        old = portfolio.positions.get(request.symbol)
+        held = old.quantity if old else 0
+        if request.side == Side.SELL and request.quantity > held:
+            raise BacktestError("sell exceeds held shares")
+        projected_cash = portfolio.cash - direction * notional - fee
+        if projected_cash < 0:
+            raise BacktestError("insufficient cash including fees")
+        current = portfolio.snapshot(session, opens)
+        previous_values = {value.position.symbol: value.market_value for value in current.positions}
+        projected_values = previous_values.copy()
+        projected_values[request.symbol] = (
+            previous_values.get(request.symbol, Decimal(0))
+            + direction * reference * request.quantity
+        )
+        gross = sum(projected_values.values(), Decimal(0))
+        equity = projected_cash + gross
+        # Buys must satisfy every limit. Sales can reduce a passive breach, but
+        # cannot introduce or worsen one (including through fees on other holdings).
+        buying = request.side == Side.BUY
+        if gross > equity * self.limits.max_gross_exposure and (
+            buying or gross * current.equity > current.holdings * equity
+        ):
+            raise BacktestError("maximum gross exposure exceeded")
+        for symbol, value in projected_values.items():
+            if value > equity * self.limits.max_position_weight and (
+                buying or value * current.equity > previous_values.get(symbol, Decimal(0)) * equity
+            ):
+                raise BacktestError(f"maximum position weight exceeded: {symbol}")
         return portfolio.apply_fill(Fill(order, session, reference, execution_price, fee))

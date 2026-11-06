@@ -10,6 +10,7 @@ from functools import wraps
 UNIVERSE = ("SPY", "QQQ", "NVDA", "AMD", "MSFT")
 CENT = Decimal("0.01")
 PRICE_TICK = Decimal("0.000001")
+COST_TICK = Decimal("0.000000000000000000000001")
 ZERO = Decimal("0.00")
 
 
@@ -26,7 +27,7 @@ def decimal_math[**P, T](function: Callable[P, T]) -> Callable[P, T]:
 
     @wraps(function)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> T:
-        with localcontext(Context(prec=50, rounding=ROUND_HALF_UP)):
+        with localcontext(Context(prec=80, rounding=ROUND_HALF_UP)):
             return function(*args, **kwargs)
 
     return wrapped
@@ -68,6 +69,7 @@ class Side(StrEnum):
 
 
 class OrderStatus(StrEnum):
+    PENDING = "pending"
     FILLED = "filled"
     REJECTED = "rejected"
     EXPIRED = "expired"

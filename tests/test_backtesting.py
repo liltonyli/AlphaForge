@@ -139,10 +139,11 @@ def test_partial_sales_release_cost_without_rounding_residue():
     ledger.apply_fill(fill("buy", Side.BUY, 3, "1", "0.01"))
     assert ledger.positions["SPY"].total_cost == D("3.01")
     first = ledger.apply_fill(fill("sell-1", Side.SELL, 1, "1"))
-    assert first.realized_pnl == 0
-    assert ledger.positions["SPY"].total_cost == D("2.01")
+    assert first.realized_pnl == D("-0.003333333333333333333333")
+    assert ledger.positions["SPY"].total_cost == D("2.006666666666666666666667")
     last = ledger.apply_fill(fill("sell-2", Side.SELL, 2, "1"))
-    assert last.realized_pnl == D("-0.01")
+    assert last.realized_pnl == D("-0.006666666666666666666667")
+    assert first.realized_pnl + last.realized_pnl == D("-0.01")
     assert ledger.cash == D("1999.99") and not ledger.positions
     assert ledger.snapshot(DAYS[1], {}).equity == D("1999.99")
 
@@ -182,8 +183,9 @@ def test_order_cannot_fill_twice_and_failure_does_not_change_ledger():
 
 def test_same_bar_and_late_fills_are_rejected():
     ledger = Portfolio()
-    valid = fill("x", Side.BUY, 1, "10")
     for session in (DAYS[0], DAYS[2]):
+        # Each invalid attempt is terminal; use separate IDs to test both timings.
+        valid = fill(f"x-{session}", Side.BUY, 1, "10")
         with pytest.raises(BacktestError, match="chronological"):
             ledger.apply_fill(replace(valid, session=session))
     assert ledger.cash == 2000 and not ledger.positions
@@ -416,9 +418,9 @@ def test_report_artifacts_and_decimal_serialization(tmp_path):
     write_report(result, output, benchmark)
     summary = json.loads((output / "summary.json").read_text())
     assert summary["label"] == "Illustrative synthetic backtest"
-    assert summary["performance"]["total_return"] == "0.01"
-    assert summary["comparison"]["total_return_difference"] == "0.01"
-    assert json.loads((output / "snapshots.json").read_text())[-1]["equity"] == "2020.00"
+    assert D(summary["performance"]["total_return"]) == D("0.01")
+    assert D(summary["comparison"]["total_return_difference"]) == D("0.01")
+    assert D(json.loads((output / "snapshots.json").read_text())[-1]["equity"]) == D("2020.00")
     assert (output / "equity.png").read_bytes().startswith(b"\x89PNG")
     assert len((output / "equity.csv").read_text().splitlines()) == 5
     assert {path.name for path in output.iterdir()} == {

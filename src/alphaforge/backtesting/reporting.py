@@ -10,6 +10,7 @@ from typing import Any
 
 from alphaforge.backtesting.engine import BacktestResult
 from alphaforge.backtesting.metrics import BenchmarkCurve, compare_benchmark, performance
+from alphaforge.backtesting.models import decimal_math, money
 
 
 def _json_value(value: Any) -> Any:
@@ -26,6 +27,7 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+@decimal_math
 def write_report(
     result: BacktestResult,
     output: Path,
@@ -45,7 +47,16 @@ def write_report(
         "end_exclusive": result.end_exclusive,
         "calendar": "XNYS",
         "execution": "close signal -> next-session open; all-or-none, one session only",
-        "accounting": "USD cents, fee-inclusive weighted average cost, ROUND_HALF_UP",
+        "accounting": (
+            "Sub-cent cash/notional/marks; 24-decimal anchored pooled cost; "
+            "cent-rounded per-order fees; ROUND_HALF_UP"
+        ),
+        "final_cash_presentation": {
+            "exact": result.snapshots[-1].cash,
+            "rounded_cents": money(result.snapshots[-1].cash),
+            "retained_residual": result.snapshots[-1].cash - money(result.snapshots[-1].cash),
+            "policy": "Presentation only; no settlement or residual write-off in the ledger",
+        },
         "limitations": "No settlement, corporate actions, liquidity or intraday risk model",
     }
     if benchmark is not None:
