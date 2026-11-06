@@ -116,3 +116,40 @@ Phase 1 runtime. Pytest and Ruff provide verification. DuckDB, statistical and
 machine-learning libraries, dashboards, and broker SDKs are deferred until an
 approved task needs them. Development expenditure is separate from the USD 2,000
 research capital; no purchases are authorized by this repository.
+
+## Updated research data (Phase 1.5)
+
+`configs/phase1.toml` remains the fixed [2020-01-01, 2025-01-01) request.
+`configs/research.toml` uses a separate `data/research/` store and resolves
+`end = "latest_completed"` once per command from the current UTC time and XNYS
+session closes. Early closes, holidays, weekends and daylight saving are included.
+The exclusive bound is the civil day after the last closed session; provider lag
+is an error, never a reason to shorten the requested coverage.
+
+```bash
+uv sync --locked
+uv run alphaforge ingest --config configs/research.toml --refresh
+uv run alphaforge validate --config configs/research.toml
+uv run alphaforge report --config configs/research.toml
+uv run alphaforge plot --config configs/research.toml
+uv run python -m pytest -q
+```
+
+Ingest writes `reports/research/data-quality.md` and its companion JSON even when
+individual symbols fail. `report` regenerates quality evidence offline and exits
+unsuccessfully if any requested dataset is unavailable or invalid. Reports include
+actual coverage, action counts, acquisition times and immutable dataset IDs; JSON
+also includes complete manifests, software versions and source/output hashes.
+Data, reports and plots remain ignored by Git.
+
+For exact experiment replay, pin the resolved `end_exclusive` from the report in
+a separate fixed config and retain the referenced raw/processed snapshots. A
+rolling configuration changes over time; a fresh Yahoo download can revise older
+observations even for a fixed date interval. Adjusted history is retrospective,
+not a point-in-time feature set. Phase 2 remains unimplemented.
+
+On this Mac, editable installation metadata was present but Python did not load
+its `.pth` source path. Verification used the supported non-editable local install:
+`uv sync --locked --no-editable --reinstall-package alphaforge`, then the commands
+above with `UV_NO_EDITABLE=1`. Reinstall the local package after source edits in
+this mode. No dependency versions or lockfile entries changed.

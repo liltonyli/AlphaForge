@@ -12,6 +12,7 @@ from pandas.testing import assert_frame_equal
 from alphaforge import cli
 from alphaforge.config import Config
 from alphaforge.data.pipeline import ingest, ingest_symbol, load_validated
+from alphaforge.data.reporting import quality_report
 from alphaforge.data.storage import DatasetStore, sha256
 from alphaforge.data.validation import DataValidationError, expected_sessions
 
@@ -185,6 +186,23 @@ def test_mismatched_or_missing_cache_rejected(config, provider):
     ingest_symbol(config, "SPY", provider)
     with pytest.raises(ValueError, match="does not match configuration"):
         load_validated(replace(config, end="2024-02-08"))
+
+
+def test_quality_report_links_verified_snapshots_and_failed_refresh(config, provider):
+    ingest_symbol(config, "SPY", provider)
+    report = quality_report(config)
+    evidence = json.loads(report.with_suffix(".json").read_text())
+    assert evidence["symbols"][0]["validation"]["missing_sessions"] == 0
+    assert evidence["symbols"][0]["manifest"]["sources"][0]["downloaded_at_utc"]
+    assert "SHA-256 verified" in report.read_text()
+    extended = replace(config, end="2024-02-08")
+    provider.transform = lambda symbol, frame: frame.iloc[:-1]
+    failure = ingest(extended, provider, refresh=True)
+    report = quality_report(extended, failure)
+    evidence = json.loads(report.with_suffix(".json").read_text())
+    assert evidence["symbols"][0]["status"] == "unavailable"
+    assert "missing=1" in evidence["ingestion"]["failures"][0]["error"]
+    assert "N/A" in report.read_text()
 
 
 @pytest.mark.parametrize("action", ["validate", "ingest"])

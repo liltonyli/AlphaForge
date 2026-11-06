@@ -67,7 +67,7 @@ def test_utc_and_new_york_source_indexes_normalize_identically(history):
 def test_naive_date_labels_are_accepted_but_intraday_is_rejected(history):
     history.index = history.index.tz_localize(None)
     validate(normalize_history(history, "SPY"))
-    history.index = history.index + pd.Timedelta(hours=1)
+    history.index = history.index + pd.Timedelta(np.timedelta64(1, "h"))
     with pytest.raises(DataValidationError, match="naive intraday"):
         normalize_history(history, "SPY")
 
@@ -209,7 +209,7 @@ def test_validation_does_not_mutate_input(daily):
     "transform",
     [
         lambda dates: dates.dt.tz_localize("UTC"),
-        lambda dates: dates + pd.Timedelta(hours=1),
+        lambda dates: dates + pd.Timedelta(np.timedelta64(1, "h")),
         lambda dates: dates.astype(str),
     ],
 )

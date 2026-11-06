@@ -16,6 +16,7 @@ data/processed/*
 !data/processed/.gitkeep
 data/.provider_cache/
 data/ingestion_report.json
+data/research/
 reports/*
 !reports/.gitkeep
 *.log
