@@ -1,5 +1,128 @@
 # Progress
 
+## Phase 2D-B — independent audit remediation, 2026-11-07
+
+Verified Darwin, clean `feature/phase2d-alpaca-validation` at audited commit
+`ad54c9e1787b94b8ee1b97cdcd94969e29b6d922`, and unchanged Phase 2C main baseline
+`0a10bd731f8586303390f37533a8d6e136a75064`. Read AGENTS, verification source/tests,
+corporate-action contracts and the independent audit. Created local branch
+`fix/phase2d-audit` from the audited implementation; no main change, push or merge.
+
+Added the three original regression cases before modifying implementation:
+**3 failed, 35 deselected, 13 warnings, 0.74 seconds**. The client accepted a
+16:01 New York same-day bar, tiny negative volume became accepted negative zero,
+and an extreme JSON exponent escaped as `decimal.InvalidOperation`.
+
+Corrections:
+
+- P1: require an aware injected clock, the actual XNYS scheduled close, and the
+  end of the last session's New York daily bucket. Early closes and DST are
+  calendar/timezone driven. Neither elapsed bound authenticates vendor finality:
+  all reports retain `vendor_finalization="unverified"`,
+  `final_completeness=false`, and `execution_admission=false`.
+- P2: validate original JSON integer/Decimal volumes before floating conversion.
+  Reject negative, fractional, nonfinite, nonnumeric and out-of-int64 values;
+  preserve exact integers through pandas/Parquet, including `9007199254740993`.
+- P3: bound JSON numeric token length, coefficient precision and exponents; map
+  expected Decimal/conversion errors to fixed structured failures. Reuse the
+  isolated publisher with an optional failed-inspection manifest: failures use
+  `FAILED.json` with hashes, never `COMPLETE.json`. The existing successful
+  backtest/research default protocol and interrupted-staging behavior are retained.
+
+Actual verification (offline, no real credentials loaded or new API calls):
+
+- `PYTHONPATH=src .venv/bin/python -B -m pytest tests/test_alpaca_audit.py
+  tests/test_alpaca_verification.py -q`: **105 passed, 457 warnings, 10.50 seconds**.
+  All three original failures now pass; 41 new cases cover numeric boundaries,
+  normal/early closes, both DST transitions, naive clocks, exact Parquet volumes,
+  failed/successful inventories, prior-run preservation and Decimal context changes.
+- `PYTHONPATH=src UV_NO_EDITABLE=1 uv run --locked python -m pytest -q`:
+  **613 passed, 1,545 warnings, 37.30 seconds**. All original 572 tests remain
+  unchanged and passing. Source-path selection explicitly avoids testing an older
+  installed noneditable wheel. Warnings are the existing third-party generic
+  NumPy timedelta deprecations; no warnings were suppressed.
+- Offline `uv run --offline --locked --reinstall-package alphaforge` rebuild
+  succeeded without new dependencies; both installed changed modules were checked
+  byte-for-byte against the tested source.
+- Ruff lint and format checks passed (**62 Python files**); `git diff --check`
+  passed. Existing accounting, execution, corporate-action, strategy, ingestion,
+  dependency and lockfile sources are unchanged, apart from the publisher's
+  optional failed-inspection protocol.
+- Original five-session SPY report inventory and raw/normalized hashes verified
+  unchanged. Offline replay preserves every timestamp, OHLC and integer volume;
+  no missing/duplicate sessions. New int64-volume Parquet is byte-identical on
+  repeated serialization, SHA-256
+  `ff8a7837472da1fd42df2c70a2f884383aa3d81bb96b75c2058f558f63a348d8`.
+  Its hash intentionally differs from the archived float64-volume schema; the
+  archived evidence was not rewritten.
+
+Remaining limitations: vendor finalization, historical publication times,
+independent execution-price authentication and complete corporate-action evidence
+remain unverified. The June 1 SPY Alpaca/Yahoo volume difference of 108,407 shares
+is unresolved and was not changed to force agreement. Historical execution stays
+fail-closed. Review these fixes for PR #5 before any authorized integration;
+no Phase 2D-C/Phase 3, broker access, trades, purchases or remote changes occurred.
+
+## Phase 2D-B — bounded Alpaca verification prototype, 2026-11-07
+
+Explicitly authorized SPY-only read-only data verification. Verified Darwin and
+clean main `0a10bd731f8586303390f37533a8d6e136a75064` (merged PR #4), read AGENTS,
+corporate-action/backtesting docs and progress, then created local branch
+`feature/phase2d-alpaca-validation`. Confirmed project-root .env is ignored and
+untracked without displaying its content. No main modification, push or merge.
+
+Added an isolated verification module and offline synthetic HTTP tests. The client
+uses only GET to the fixed official data.alpaca.markets SPY bars endpoint, with
+explicit 1Day/SIP/raw parameters, no redirects, timeout/response/page/retry bounds,
+and sanitized 401/403/429/network diagnostics. It handles the API's inclusive end
+by converting local half-open New York intervals explicitly. Original response
+bytes/page hashes, UTC acquisition, safe parameters, session labels, normalized
+hash, coverage, software/code identity and failure statuses are captured in ignored
+isolated reports. No headers, credentials or authenticated request objects are
+stored. The normalized frame deliberately is not an execution/action frame.
+
+Actual verification:
+
+- Targeted synthetic/mock tests: **64 passed, 229 warnings, 5.64 seconds**.
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q
+  --junitxml=reports/phase2d-alpaca-tests.xml`: **572 passed, 1,319 warnings,
+  32.11 seconds**. All original 508 cases remain, with original test files
+  unchanged. Normal tests make no authenticated/network calls.
+- Ruff lint passed; format check passed (**61 files**). Remaining warnings are
+  the known exchange-calendars/NumPy generic-timedelta deprecations, unsuppressed.
+- One bounded authenticated live inspection: **one HTTP request, one page, five
+  bars**, acquired `2026-11-07T12:49:25.407803+00:00`. Requested local interval
+  `[2026-06-01,2026-06-06)`; actual sessions June 1–5; missing=0, duplicates=0;
+  OHLC/positive-price/nonnegative-volume/chronology validation passed. Daily UTC
+  timestamps were all 04:00Z, New York midnight bucket labels, not trade times.
+  Evidence: `reports/alpaca-validation/run-8ec7bc9c83f1404982bdde2a3b27be02/verification.json`.
+- Separate-source corroboration used public Yahoo historical table index records
+  and the original hash-verified local SPY Yahoo snapshot acquired November 6.
+  Direct public history retrieval returned 429; Nasdaq's accessible page did not
+  expose the requested rows. The June 1 close agrees at published cent precision,
+  but is not bit-exact against the local Yahoo full-precision value. Volume differs
+  by **108,407 shares**, about **0.24844%** versus Yahoo. No cause is established.
+  This is partial corroboration with an unresolved discrepancy, not price
+  authentication. A first comparison assertion incorrectly demanded full-precision
+  equality to the public two-decimal close; inspection identified the precision
+  difference, and the final report explicitly retains both values and compares
+  only at the stated display precision. No source data was modified.
+  Evidence: `reports/alpaca-corroboration/run-823bb4f76dd14889b1d5af6ec80f09a3/corroboration.json`.
+
+No Yahoo price reversal, original-price fabrication or data repair. No existing
+ingestion, strategy, accounting, execution admission or dependencies were changed.
+No corporate-action endpoint was called; action completeness and historical
+publication time remain unknown. Source checksums establish byte identity only.
+The acquired response remains bound to its original precommit dirty Git/source
+identity; no extra live request was made to manufacture clean provenance.
+
+See `docs/ALPACA_VALIDATION.md` for operation, source references, fields/limitations
+and the next evidence requirements. Next: resolve the volume discrepancy using
+independent records and session/condition definitions, obtain action/availability
+evidence and complete independent review before any separately authorized adapter
+or historical admission change. Real historical execution remains closed. No
+trading/broker endpoint, paid service, subscription, Phase 3 or performance claim.
+
 ## Phase 2C — security and audit remediation, 2026-11-07
 
 Verified Darwin and a clean `feature/phase2c-real-data` at audited commit
