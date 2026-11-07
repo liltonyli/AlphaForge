@@ -45,6 +45,19 @@ class VerificationError(ValueError):
         self.completed_pages = 0
 
 
+class _AmbiguousJSON(ValueError):
+    """A duplicate name makes a serialized object unsafe to inspect or persist."""
+
+
+def _security_pairs(pairs: list[tuple[str, object]]) -> list[tuple[str, object]]:
+    names = set()
+    for name, _ in pairs:
+        if name in names:
+            raise _AmbiguousJSON
+        names.add(name)
+    return pairs  # Never discard a key/value before the security traversal.
+
+
 @dataclass(frozen=True)
 class Credentials:
     key: str = field(repr=False)
@@ -60,7 +73,7 @@ class Credentials:
                 raise VerificationError("invalid_local_credentials")
 
     def contains_secret(self, value: object) -> bool:
-        """Inspect decoded keys/values and nested JSON strings, never log their contents."""
+        """True for sensitive or ambiguous data; retain every decoded object pair."""
         variants = {
             variant
             for secret in (self.key, self.secret)
@@ -92,15 +105,26 @@ class Credentials:
                         # Also inspect escaped JSON string contents without outer quotes.
                         decoded = json.loads(
                             item if serialized else '"' + item + '"',
+                            object_pairs_hook=_security_pairs,
                             parse_int=lambda _: None,
                             parse_float=lambda _: None,
                         )
+                    except _AmbiguousJSON:
+                        return True
                     except (ValueError, UnicodeError):
+                        # The primary response parser rejects malformed top-level JSON.
+                        # Malformed nested serialized objects cannot safely be persisted.
+                        if serialized and depth > 0:
+                            return True
                         continue
                     except RecursionError:
                         return True
                     pending.append((decoded, depth + 1))
         return False
+
+    def guard_artifact(self, data: object) -> None:
+        if self.contains_secret(data):
+            raise VerificationError("sensitive_artifact_publication_rejected")
 
 
 def load_credentials(path: Path = Path(".env")) -> Credentials:
@@ -563,15 +587,29 @@ def verify(query: Query, client: HistoricalClient, output: Path) -> Path:
         if not report["request_attempts"]:
             report.update(request_attempts=error.attempts, pagination_count=error.completed_pages)
     artifacts["verification.json"] = (json.dumps(report, indent=2, allow_nan=False) + "\n").encode()
+    client._credentials.guard_artifact(artifacts)
 
     def writer(staging: Path, identifier: str, generated: str) -> None:
         for name, data in artifacts.items():
+            client._credentials.guard_artifact(data)
             path = staging / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
 
     status = "complete" if report["status"] == "structurally_valid_unverified_prices" else "failed"
-    return publish_report(output, set(artifacts), writer, status=status) / "verification.json"
+    try:
+        return (
+            publish_report(
+                output,
+                set(artifacts),
+                writer,
+                status=status,
+                artifact_guard=client._credentials.guard_artifact,
+            )
+            / "verification.json"
+        )
+    except (OSError, UnicodeError):
+        raise VerificationError("report_publication_failed") from None
 
 
 def main() -> int:

@@ -212,7 +212,7 @@ def test_interrupted_publication_preserves_prior_run(tmp_path, monkeypatch, fail
         verify(QUERY, client(response()), tmp_path)
     assert {p: p.read_bytes() for p in original} == original
     assert list(tmp_path.glob("run-*")) == [previous.parent]
-    assert len(list(tmp_path.glob(".incomplete-*"))) == 1
+    assert not list(tmp_path.glob(".incomplete-*"))
 
 
 @pytest.mark.parametrize(

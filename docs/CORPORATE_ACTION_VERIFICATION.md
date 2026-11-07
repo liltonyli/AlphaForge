@@ -65,21 +65,26 @@ historical availability remain UNVERIFIED in every mode.
 Invalid date/identity/currency strings, including isolated Unicode surrogates,
 produce structured failure reports. Only Markdown display values are escaped;
 original response bytes and normalized JSON field values are preserved. Filesystem
-publication errors raise the fixed `report_publication_failed` code. Staging
-directories, even if a manifest was written before a failed rename, are never
-published runs. Consumers must read only `run-*` directories and their manifests.
+publication errors raise the fixed `report_publication_failed` code. Guarded
+verification removes its own failed staging, including manifests written before a
+failed rename and Python-level interrupts. Prior published runs are preserved.
+Consumers must read only `run-*` directories and their manifests.
 
 The synthetic split check bounds positive Decimal prices to at most 24 coefficient
 digits, exponent -12 through 9 and value at most 1e9. Quantity and ratio terms
 remain bounded positive integers. Exact Fraction products test conservation;
 overflow, underflow and precision loss cannot turn unequal values into equality.
 
-Credential checks inspect decoded JSON keys/values, nested JSON strings and
-literal, JSON-escaped, URL-encoded and Base64 forms. Both verification parsers use
-the shared guard. Excessively nested input fails closed; responses with detected
-secrets are not persisted. Corporate-action publication also checks all assembled
-artifacts, including metadata and diagnostics, before writing any file. Tests use
-only authored credentials; no real .env values are needed for these checks.
+Credential checks inspect raw response bytes before the schema parser, decoded
+JSON keys/values, nested JSON strings and literal, JSON-escaped, URL-encoded and
+Base64 forms. Pair-preserving parsing rejects duplicate names at every level,
+including Unicode-equivalent keys and objects inside serialized strings. No earlier
+value can be overwritten before inspection. Malformed nested serialized objects
+and excessive nesting fail closed. Both verification parsers use this guard.
+Detected secrets or ambiguous responses are never persisted, even for FAILED runs.
+All assembled artifacts are checked before writes; persisted bytes are rechecked
+and COMPLETE/FAILED manifest bytes checked before publication. Tests use independent
+pair-preserving recovery assertions and only authored credentials, never .env values.
 
 These changes leave the issuer comparisons, financial ledger, strategies and
 Phase 2C historical execution admission unchanged. No new authenticated read is
@@ -125,7 +130,7 @@ to historical execution. `historical_availability=UNVERIFIED`,
 Every invocation publishes a new isolated run using the existing publisher.
 FAILED inspections have a FAILED manifest; completed partial inspections have a
 COMPLETE manifest for publication only. Both include exact inventories/hashes.
-Interrupted publication remains `.incomplete-*`; prior runs are preserved.
+Guarded publication cleans up failed `.incomplete-*` staging; prior runs are preserved.
 Malformed/authentication/failed-page attempts do not publish partial datasets.
 
 ## Issuer comparisons and actual API outcome

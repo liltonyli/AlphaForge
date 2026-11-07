@@ -1,5 +1,69 @@
 # Progress
 
+## Phase 2D-C — P4 duplicate-key security remediation, 2026-11-07
+
+Continued on clean local `fix/phase2dc-audit` at `ce1a78a`, with main unchanged at
+`5224357`. Read AGENTS, the independent post-remediation finding and relevant
+verification/publication/tests. No real .env values, authenticated request, broker
+endpoint, paid service, push, PR action or merge was used.
+
+The independent regression was added before correction: **1 failed, 1 warning,
+0.54 seconds**. Its pair-preserving recovery oracle proved a Unicode-escaped dummy
+secret remained recoverable in normalized output despite FAILED status. The
+malformed nested JSON string contained an earlier sensitive value followed by a
+harmless value with the same key. Default json.loads discarded the earlier value
+before the security traversal could inspect it.
+
+The security parser now retains object pairs and rejects duplicate names, including
+Unicode-equivalent keys, at every parsed level. Nested/double-serialized objects
+are scanned before schema parsing; malformed nested objects fail closed. The
+primary parsers still reject malformed top-level JSON without persisting responses.
+Fixed diagnostics never copy the rejected response into reports.
+
+Both verification writers check all assembled artifacts and each write. The
+existing publisher gained an optional guard, used only by the verification tools:
+it rechecks actual artifact bytes and inspects COMPLETE/FAILED manifest bytes
+before writing the manifest. Guarded failure/rename errors and Python-level
+interrupts clean up their own staging directory; prior published runs survive.
+Default backtest/research publication behavior is preserved. Both verification
+entry points convert publication I/O errors to a fixed safe failure code.
+
+Added 32 tests covering root/nested/array duplicate keys, Unicode-equivalent names,
+keys/values containing dummy credentials, serialized/double-escaped strings,
+harmless overwrites, malformed input, safe valid JSON, manifest checks, I/O and
+rename failure, interruption cleanup and preservation of prior experiments. Output
+safety is asserted by an independent decoder that preserves all pairs, not by the
+implementation's own detection function. Tests check the raw, normalized,
+diagnostic and manifest artifacts and reject leftover partial directories.
+
+Actual final verification:
+
+- New security regressions: **32 passed, 41 warnings, 2.03 seconds**.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **776 passed, 1,587 warnings, 42.19 seconds**. All previous 744 test cases are
+  retained/passing. Three existing test files update assertions for the stronger
+  rejection code and removal of failed staging; no tests were removed.
+- Ruff lint/format and `git diff --check` passed. Existing NumPy timedelta
+  deprecation warnings remain unsuppressed; the new tests trigger 40 more.
+- Local non-editable project installation rebuilt offline; installed Python source
+  matches the worktree byte-for-byte. No dependencies or lockfile were changed.
+- P1 raw/cache divergence, P2 Unicode failure reporting and P3 extreme Decimal
+  regressions passed. Financial ledger, strategies, ingestion and Phase 2C
+  admission files remain unchanged. The publisher extension is scoped by its
+  optional guard. Historical availability remains UNVERIFIED.
+- Original NVDA/MSFT evidence hashes were preserved. .env remains ignored and
+  untracked and was not opened. Only intended code/tests/documentation are staged;
+  no credentials, raw data or generated artifacts are included.
+
+Limitations remain: field/hash consistency does not authenticate market truth,
+initial historical availability or complete corporate-action coverage. The guard
+does not authenticate an arbitrarily transformed/encrypted payload or defend
+against malicious in-process code. Cleanup handles tested Python-level failures;
+forced process termination or a filesystem refusing deletion cannot guarantee
+cleanup. No historical execution admission is authorized. Recommend independent
+PR #6 readiness review of the regression evidence and guarded publication path;
+no independent approval or merge readiness is implied by these local test results.
+
 ## Phase 2D-C — independent audit remediation, 2026-11-07
 
 Verified clean Darwin repository at audited `39cd75690706544c40f1ef867a09f844d6571750`,

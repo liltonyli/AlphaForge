@@ -675,18 +675,27 @@ def verify(
     )
     artifacts["report.md"] = ("\n".join(lines) + "\n").encode()
     # Final defense also covers imported metadata and unexpected exception text.
-    if client._credentials.contains_secret(artifacts):
-        raise VerificationError("sensitive_artifact_publication_rejected")
+    client._credentials.guard_artifact(artifacts)
 
     def writer(staging: Path, identifier: str, generated: str) -> None:
         for name, data in artifacts.items():
+            client._credentials.guard_artifact(data)
             path = staging / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
 
     status = "failed" if report["status"] == "FAILED" else "complete"
     try:
-        return publish_report(output, set(artifacts), writer, status=status) / "verification.json"
+        return (
+            publish_report(
+                output,
+                set(artifacts),
+                writer,
+                status=status,
+                artifact_guard=client._credentials.guard_artifact,
+            )
+            / "verification.json"
+        )
     except (OSError, UnicodeError):
         raise VerificationError("report_publication_failed") from None
 

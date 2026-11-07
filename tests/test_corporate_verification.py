@@ -300,7 +300,12 @@ def test_duplicate_records_are_not_deduplicated(same_id, tmp_path):
 def test_schema_drift_or_missing_pagination_is_failure(body, tmp_path):
     api, _ = client(Reply(200, body))
     report = json.loads(verify(SPLIT, api, tmp_path).read_bytes())
-    assert report["error_code"] == "invalid_corporate_action_schema_or_numeric_token"
+    expected = (
+        "sensitive_response_rejected"
+        if body.count(b'"corporate_actions"') > 1
+        else "invalid_corporate_action_schema_or_numeric_token"
+    )
+    assert report["error_code"] == expected
 
 
 @pytest.mark.parametrize(
