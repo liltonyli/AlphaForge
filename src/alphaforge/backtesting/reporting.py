@@ -8,9 +8,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from alphaforge.backtesting.engine import BacktestResult
+from alphaforge.backtesting.engine import BacktestResult, _require_synthetic_source
 from alphaforge.backtesting.metrics import BenchmarkCurve, compare_benchmark, performance
 from alphaforge.backtesting.models import decimal_math, money
+from alphaforge.backtesting.publication import publish_report
 
 
 def _json_value(value: Any) -> Any:
@@ -27,8 +28,38 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-@decimal_math
+def _report_artifacts(result: BacktestResult) -> set[str]:
+    artifacts = {
+        "summary.json",
+        "orders.json",
+        "trades.json",
+        "snapshots.json",
+        "events.json",
+        "equity.csv",
+        "equity.png",
+    }
+    if result.data_contract_json is not None:
+        artifacts.add("corporate_actions.json")
+    return artifacts
+
+
 def write_report(
+    result: BacktestResult,
+    output: Path,
+    benchmark: BenchmarkCurve | None = None,
+) -> Path:
+    """Publish a fresh run directory and return its summary; never reuse old artifacts."""
+    _require_synthetic_source(result.source)
+
+    def writer(staging: Path, identifier: str, generated: str) -> None:
+        _write_report(result, staging, benchmark)
+
+    published = publish_report(output, _report_artifacts(result), writer)
+    return published / "summary.json"
+
+
+@decimal_math
+def _write_report(
     result: BacktestResult,
     output: Path,
     benchmark: BenchmarkCurve | None = None,
@@ -36,6 +67,7 @@ def write_report(
     sessions = [snapshot.session for snapshot in result.snapshots]
     equity = [snapshot.equity for snapshot in result.snapshots]
     summary: dict = {
+        "execution_mode": "synthetic_demonstration_only",
         "label": "Illustrative synthetic backtest"
         if result.source.illustrative
         else "Historical simulation; no execution or performance guarantee",

@@ -3,11 +3,9 @@
 import hashlib
 import io
 import json
-import tempfile
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,7 +13,12 @@ import exchange_calendars as xcals
 import pandas as pd
 
 from alphaforge.backtesting.contracts import CorporateData
-from alphaforge.backtesting.engine import BacktestEngine, BacktestResult
+from alphaforge.backtesting.engine import (
+    BacktestEngine,
+    BacktestResult,
+    _historical_preflight,
+    _require_synthetic_source,
+)
 from alphaforge.backtesting.execution import ExecutionCosts, RiskLimits
 from alphaforge.backtesting.metrics import BenchmarkCurve, compare_benchmark
 from alphaforge.backtesting.models import (
@@ -30,7 +33,8 @@ from alphaforge.backtesting.models import (
     money,
     price,
 )
-from alphaforge.backtesting.reporting import write_report
+from alphaforge.backtesting.publication import publish_report
+from alphaforge.backtesting.reporting import _report_artifacts, _write_report
 from alphaforge.data.validation import expected_sessions
 from alphaforge.strategies.base import Decision, SignalRecord, Strategy, Target
 from alphaforge.strategies.evaluation import Measure, evaluate
@@ -309,7 +313,7 @@ def _benchmark(
         )
         return (OrderRequest(symbol, Side.BUY, quantity),) if quantity else ()
 
-    result = BacktestEngine(limits, costs).run(
+    result = BacktestEngine(limits, costs).run_synthetic(
         {symbol: frames[symbol]},
         source,
         window.start,
@@ -345,6 +349,21 @@ def run_research(
     costs: ExecutionCosts | None = None,
     corporate_data: CorporateData | None = None,
 ) -> ResearchResult:
+    """Historical research is closed until an independently reviewed adapter exists."""
+    _historical_preflight(frames, source, window.start, window.end, corporate_data)
+
+
+def run_synthetic_research(
+    frames: Mapping[str, pd.DataFrame],
+    source: DataSource,
+    window: ResearchWindow,
+    spec: ResearchSpec,
+    *,
+    limits: RiskLimits | None = None,
+    costs: ExecutionCosts | None = None,
+    corporate_data: CorporateData | None = None,
+) -> ResearchResult:
+    _require_synthetic_source(source)
     limits = limits if limits is not None else RiskLimits()
     costs = costs if costs is not None else ExecutionCosts()
     if not set(spec.symbols).issubset(frames):
@@ -359,6 +378,7 @@ def run_research(
     )
     inputs = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
     configuration = {
+        "execution_mode": "synthetic_demonstration_only",
         "strategy_implementation": type(spec.strategy).__module__
         + "."
         + type(spec.strategy).__qualname__,
@@ -373,7 +393,7 @@ def run_research(
     }
     provenance = capture_provenance(configuration, spec.strategy)
     adapter = StrategyAdapter(spec, window, effective, costs)
-    result = BacktestEngine(effective, costs).run(
+    result = BacktestEngine(effective, costs).run_synthetic(
         inputs, source, window.start, window.end, adapter, corporate_data=corporate_data
     )
     references = tuple(
@@ -424,33 +444,21 @@ def write_research_report(result: ResearchResult, output: Path) -> Path:
     Interrupted attempts stay under .incomplete-* and are never valid reports.
     Consumers require a run-* directory AND COMPLETE.json with artifact hashes.
     """
-    output.mkdir(parents=True, exist_ok=True)
-    identifier = uuid.uuid4().hex
-    staging = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=output))
-    generated = datetime.now(UTC).isoformat()
-    _write_research_report(result, staging, identifier, generated)
-    artifacts = {
-        str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(staging.rglob("*"))
-        if path.is_file()
-    }
-    (staging / "COMPLETE.json").write_text(
-        json.dumps(
-            {
-                "status": "complete",
-                "run_id": identifier,
-                "report_generated_at_utc": generated,
-                "artifacts_sha256": artifacts,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    published = output / f"run-{identifier}"
-    if published.exists():
-        raise BacktestError("report identity collision; previous report preserved")
-    staging.rename(published)
+    _require_synthetic_source(result.backtest.source)
+    expected = {"research.json", "signals.json"}
+    expected.update("strategy/" + name for name in _report_artifacts(result.backtest))
+    for reference in result.benchmarks:
+        if reference.backtest is not None:
+            _require_synthetic_source(reference.backtest.source)
+            expected.update(
+                f"benchmarks/{reference.symbol}/" + name
+                for name in _report_artifacts(reference.backtest)
+            )
+
+    def writer(staging: Path, identifier: str, generated: str) -> None:
+        _write_research_report(result, staging, identifier, generated)
+
+    published = publish_report(output, expected, writer)
     return published / "research.json"
 
 
@@ -459,11 +467,11 @@ def _write_research_report(
 ) -> None:
     provenance = json.loads(result.provenance_json)
     configuration = provenance["configuration"]
-    write_report(result.backtest, output / "strategy")
+    _write_report(result.backtest, output / "strategy")
     comparisons = []
     for reference in result.benchmarks:
         if reference.backtest is not None:
-            write_report(reference.backtest, output / "benchmarks" / reference.symbol)
+            _write_report(reference.backtest, output / "benchmarks" / reference.symbol)
         comparisons.append(
             {
                 "symbol": reference.symbol,

@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
+from typing import Never
 
 import pandas as pd
 
@@ -52,18 +53,49 @@ class BacktestResult:
     data_contract_json: str | None = None
 
 
-def _prepare(
-    frames: Mapping[str, pd.DataFrame],
-    source: DataSource,
-    start: str,
-    end: str,
-) -> tuple[tuple[date, ...], dict[date, Mapping[str, Bar]]]:
+def _validate_source(source: DataSource) -> None:
     if not isinstance(source, DataSource) or source.price_basis != PriceBasis.RAW:
         raise UnsupportedDataError("only explicitly declared raw executable OHLC is supported")
     if not source.provider.strip() or not source.dataset_id.strip():
         raise BacktestError("provider and dataset version are required")
     if any(name in source.provider.lower() for name in ("yahoo", "yfinance")):
         raise UnsupportedDataError("Yahoo historical OHLC is split-adjusted, not raw executable")
+
+
+def _require_synthetic_source(source: DataSource) -> None:
+    """Check consistency of an explicit demo call, never authenticate market data."""
+    _validate_source(source)
+    if source.provider != "synthetic" or source.illustrative is not True:
+        raise UnsupportedDataError("synthetic demonstration requires explicit synthetic source")
+
+
+def _historical_preflight(
+    frames: Mapping[str, pd.DataFrame],
+    source: DataSource,
+    start: str,
+    end: str,
+    corporate_data: CorporateData | None,
+) -> Never:
+    """No approved historical adapter exists. Labels, URLs and hashes cannot unlock one."""
+    _validate_source(source)
+    if corporate_data is None:
+        raise UnsupportedDataError("historical execution requires a complete execution contract")
+    inputs = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
+    _prepare(inputs, source, start, end)
+    corporate_data.prepare(inputs, source, start, end)
+    raise UnsupportedDataError(
+        "historical execution disabled: no independently approved data adapter; "
+        "caller attestations cannot authorize execution"
+    )
+
+
+def _prepare(
+    frames: Mapping[str, pd.DataFrame],
+    source: DataSource,
+    start: str,
+    end: str,
+) -> tuple[tuple[date, ...], dict[date, Mapping[str, Bar]]]:
+    _validate_source(source)
     if not frames or not set(frames).issubset(UNIVERSE):
         raise BacktestError("frames must use the initial US equity/ETF universe")
     sessions = tuple(timestamp.date() for timestamp in expected_sessions(start, end))
@@ -114,6 +146,30 @@ class BacktestEngine:
         *,
         corporate_data: CorporateData | None = None,
     ) -> BacktestResult:
+        """Historical entry point: fail closed, including forged synthetic labels.
+
+        Use run_synthetic explicitly for illustrative simulations. No callable,
+        order, ledger or report is created by this disabled historical path.
+        """
+        _historical_preflight(frames, source, start, end, corporate_data)
+
+    @decimal_math
+    def run_synthetic(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        source: DataSource,
+        start: str,
+        end: str,
+        signal: Signal,
+        *,
+        corporate_data: CorporateData | None = None,
+    ) -> BacktestResult:
+        """Explicit test/demo API; supplied numbers are NOT verified historical data.
+
+        DataFrame origin cannot be authenticated in-process. This separate API
+        never upgrades caller-supplied labels to historical execution permission.
+        """
+        _require_synthetic_source(source)
         frames = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
         sessions, history = _prepare(frames, source, start, end)
         indicator_history = (

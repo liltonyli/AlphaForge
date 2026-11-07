@@ -37,7 +37,7 @@ from alphaforge.strategies.base import Decision, Target
 from alphaforge.strategies.evaluation import evaluate
 from alphaforge.strategies.mean_reversion import RSIMeanReversion, ZScoreMeanReversion
 from alphaforge.strategies.momentum import BreakoutMomentum, MovingAverageTrend
-from alphaforge.strategies.research import ResearchSpec, ResearchWindow, run_research
+from alphaforge.strategies.research import ResearchSpec, ResearchWindow, run_synthetic_research
 from alphaforge.strategies.sizing import Allocation, entry_size
 
 D = Decimal
@@ -116,7 +116,7 @@ def request(side=Side.BUY, quantity=10, symbol="SPY"):
 
 def run(values=(100, 100, 99, 99, 99, 99), events=(), plan=None, **kwargs):
     frames = {"SPY": frame(values)}
-    return BacktestEngine(**kwargs).run(
+    return BacktestEngine(**kwargs).run_synthetic(
         frames,
         SOURCE,
         START,
@@ -424,7 +424,7 @@ def test_invalid_split_semantics_rejected(changes):
 def test_schedule_errors_preflight_before_callbacks(events, pattern):
     frames, seen = {"SPY": frame()}, []
     with pytest.raises(BacktestError, match=pattern):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             frames, SOURCE, START, END, seen.append, corporate_data=contract(frames, events)
         )
     assert not seen
@@ -434,7 +434,7 @@ def test_schedule_errors_preflight_before_callbacks(events, pattern):
 def test_adjusted_data_still_rejected_with_corporate_contract(basis):
     frames = {"SPY": frame()}
     with pytest.raises(UnsupportedDataError, match="raw executable"):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             frames,
             replace(SOURCE, price_basis=basis),
             START,
@@ -447,7 +447,7 @@ def test_adjusted_data_still_rejected_with_corporate_contract(basis):
 def test_yahoo_relabelling_still_blocked():
     frames = {"SPY": frame()}
     with pytest.raises(UnsupportedDataError, match="Yahoo"):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             frames,
             replace(SOURCE, provider="Yahoo"),
             START,
@@ -499,7 +499,7 @@ def test_contract_refuses_ambiguous_inputs(change, pattern):
 def test_missing_duplicate_invalid_prices_still_rejected(change):
     frames = {"SPY": change(frame())}
     with pytest.raises(DataValidationError):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             frames, SOURCE, START, END, lambda c: (), corporate_data=contract(frames)
         )
 
@@ -519,7 +519,7 @@ def test_large_gap_requires_explicit_review_never_infers_split():
             ),
         ),
     )
-    result = BacktestEngine().run(
+    result = BacktestEngine().run_synthetic(
         frames,
         SOURCE,
         START,
@@ -565,7 +565,7 @@ def spec(strategy=None, symbols=("SPY",)):
 
 def research(frames, events=(), strategy=None, data=None):
     end = (frames["SPY"].date.iloc[-1].date() + timedelta(days=1)).isoformat()
-    return run_research(
+    return run_synthetic_research(
         frames,
         SOURCE,
         ResearchWindow(START, end),
@@ -663,7 +663,7 @@ def test_deterministic_actions_under_repeated_run_and_decimal_context():
 
 def test_export_includes_action_ledger_contract_and_receivables(tmp_path):
     result = run(events=(dividend(),), plan={DAYS[0]: [request()]})
-    write_report(result, tmp_path)
+    tmp_path = write_report(result, tmp_path).parent
     actions = json.loads((tmp_path / "corporate_actions.json").read_text())
     assert [a["kind"] for a in actions] == ["dividend_entitlement", "dividend_payment"]
     summary = json.loads((tmp_path / "summary.json").read_text())
@@ -703,7 +703,7 @@ def test_receivable_equity_and_stock_exposure_agree_in_sizer_and_executor():
         DAYS[2]: [request(quantity=1, symbol="QQQ")],
         DAYS[3]: [request(quantity=1, symbol="QQQ")],
     }
-    result = BacktestEngine(limits).run(
+    result = BacktestEngine(limits).run_synthetic(
         frames,
         SOURCE,
         START,

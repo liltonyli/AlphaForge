@@ -18,13 +18,17 @@ from alphaforge.strategies import momentum
 from alphaforge.strategies import research as research_module
 from alphaforge.strategies.base import Decision, Target
 from alphaforge.strategies.provenance import canonical, git_identity
-from alphaforge.strategies.research import ResearchSpec, run_research, write_research_report
+from alphaforge.strategies.research import (
+    ResearchSpec,
+    run_synthetic_research,
+    write_research_report,
+)
 from alphaforge.strategies.sizing import entry_size
 
 
 def test_original_gross_sizing_regression():
     data = frame([100] * 5)
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": data, "QQQ": frame([100] * 5, "QQQ")},
         SOURCE,
         window(data),
@@ -41,7 +45,7 @@ def test_original_gross_sizing_regression():
 def test_original_stale_report_regression(tmp_path):
     data = frame([100, 100, 101])
     spec = ResearchSpec(FixedTarget())
-    first = run_research(
+    first = run_synthetic_research(
         {"SPY": data, "QQQ": frame([100, 100, 101], "QQQ")}, SOURCE, window(data), spec
     )
     first_path = write_research_report(first, tmp_path)
@@ -50,7 +54,7 @@ def test_original_stale_report_regression(tmp_path):
         for p in first_path.parent.rglob("*")
         if p.is_file()
     }
-    second = run_research({"SPY": data}, SOURCE, window(data), spec)
+    second = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     second_path = write_research_report(second, tmp_path)
     assert not (second_path.parent / "benchmarks/QQQ").exists()
     assert json.loads(second_path.read_text())["benchmarks"][1]["comparison"] is None
@@ -62,7 +66,9 @@ def test_original_export_time_hash_regression(tmp_path, monkeypatch):
     data = frame([100, 101, 102, 103])
     path = Path(momentum.__file__)
     expected = hashlib.sha256(path.read_bytes()).hexdigest()
-    result = run_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
+    result = run_synthetic_research(
+        {"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget())
+    )
     read = Path.read_bytes
 
     def changed_source(self):
@@ -95,7 +101,7 @@ class DelayedSecond(FixedTarget):
 @pytest.mark.parametrize("model", [FixedTarget(), DelayedSecond()])
 def test_pending_and_existing_positions_include_all_costs(costs, quantities, equity, model):
     data = frame([100] * 5)
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": data, "QQQ": frame([100] * 5, "QQQ")},
         SOURCE,
         window(data),
@@ -166,7 +172,7 @@ def test_sale_proceeds_are_not_used_to_fund_pending_buys():
     from alphaforge.strategies.sizing import Allocation
 
     data = frame([100] * 4)
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": data, "QQQ": frame([100] * 4, "QQQ")},
         SOURCE,
         window(data),
@@ -196,7 +202,7 @@ def test_pending_sale_costs_reserve_equity_for_later_buy():
 
     spy = frame([100] * 4)
     qqq = frame([100, 100.5, 100.5, 100.5], "QQQ", opens=[100, 100, 100.5, 100.5])
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": spy, "QQQ": qqq},
         SOURCE,
         window(spy),
@@ -213,10 +219,12 @@ def test_pending_sale_costs_reserve_equity_for_later_buy():
 @pytest.mark.parametrize("stage", ["files", "publish"])
 def test_interrupted_export_never_publishes_complete_run(tmp_path, monkeypatch, stage):
     data = frame([100, 100, 101])
-    result = run_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
+    result = run_synthetic_research(
+        {"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget())
+    )
     prior = write_research_report(result, tmp_path)
     old = prior.read_bytes()
-    original_writer = research_module.write_report
+    original_writer = research_module._write_report
 
     def fail_after_files(*args, **kwargs):
         original_writer(*args, **kwargs)
@@ -227,7 +235,7 @@ def test_interrupted_export_never_publishes_complete_run(tmp_path, monkeypatch, 
 
     with monkeypatch.context() as patch:
         if stage == "files":
-            patch.setattr(research_module, "write_report", fail_after_files)
+            patch.setattr(research_module, "_write_report", fail_after_files)
         else:
             patch.setattr(Path, "rename", fail_publish)
         with pytest.raises(OSError, match="synthetic interrupted"):
@@ -241,7 +249,9 @@ def test_interrupted_export_never_publishes_complete_run(tmp_path, monkeypatch, 
 
 def test_manifest_covers_every_published_artifact_and_utc_time(tmp_path):
     data = frame([100, 100, 101])
-    result = run_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
+    result = run_synthetic_research(
+        {"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget())
+    )
     before = datetime.now(UTC)
     path = write_research_report(result, tmp_path)
     after = datetime.now(UTC)
@@ -259,7 +269,9 @@ def test_manifest_covers_every_published_artifact_and_utc_time(tmp_path):
 
 def test_provenance_frozen_configuration_inputs_versions_and_engine_hashes(tmp_path, monkeypatch):
     data = frame([100, 100, 101])
-    result = run_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
+    result = run_synthetic_research(
+        {"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget())
+    )
     captured = json.loads(result.provenance_json)
     assert (
         captured["git"]["commit"]
@@ -293,12 +305,12 @@ def test_provenance_frozen_configuration_inputs_versions_and_engine_hashes(tmp_p
 def test_configuration_and_input_changes_have_distinct_identities():
     data = frame([100] * 3)
     spec = ResearchSpec(FixedTarget())
-    first = run_research({"SPY": data}, SOURCE, window(data), spec)
-    changed = run_research(
+    first = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
+    changed = run_synthetic_research(
         {"SPY": data}, SOURCE, window(data), spec, costs=ExecutionCosts(flat_fee=D(1))
     )
     other_data = frame([101] * 3)
-    other = run_research({"SPY": other_data}, SOURCE, window(data), spec)
+    other = run_synthetic_research({"SPY": other_data}, SOURCE, window(data), spec)
     assert (
         json.loads(first.provenance_json)["configuration_sha256"]
         != json.loads(changed.provenance_json)["configuration_sha256"]
@@ -310,7 +322,7 @@ def test_source_changes_during_run_are_rejected(monkeypatch):
     data = frame([100] * 3)
     monkeypatch.setattr(research_module, "implementation_hashes", lambda strategy: {"changed": "1"})
     with pytest.raises(BacktestError, match="source changed"):
-        run_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
+        run_synthetic_research({"SPY": data}, SOURCE, window(data), ResearchSpec(FixedTarget()))
 
 
 def test_git_unavailable_is_explicit(tmp_path):

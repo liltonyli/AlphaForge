@@ -1,5 +1,70 @@
 # Progress
 
+## Phase 2C — security and audit remediation, 2026-11-07
+
+Verified Darwin and a clean `feature/phase2c-real-data` at audited commit
+`0287041092a4423c869b31830660e0445e7676be`. Read AGENTS, corporate-action docs,
+source/tests and both independent audit findings. Created `fix/phase2c-audit`
+from that commit; main is unchanged. No push, merge or new development phase.
+
+Added the two original reproductions before implementation: **2 failed, 18 known
+warnings, 7.37 seconds**. Unverified CSV execution did not raise; successive
+corporate/plain exports shared one directory. After correction the same tests
+passed: **2 passed, 15 known warnings, 7.23 seconds**.
+
+P0: The former optional-contract path admitted arbitrary source labels. Labels,
+hashes and URLs cannot authenticate origin inside Python. Introduced explicit
+`run_synthetic` / `run_synthetic_research` demonstration APIs; their source checks
+are consistency checks, not proof that numbers are synthetic. Historical `run`
+and `run_research` share fail-closed preflight: require/validate a full contract,
+then reject because no independently approved historical adapter exists. Forged
+synthetic labels and self-authored HTTPS evidence cannot unlock historical mode.
+No ledger or strategy callback is constructed/invoked on that path. Synthetic
+reports/provenance are explicitly demonstration-only; public publishers refuse
+historical source relabelling. The documented boundary does not pretend to prevent
+malicious in-process Python code from feeding real numbers into a demo function,
+constructing dataclasses, or changing private implementation.
+
+P1: The low-level exporter overwrote common files but retained conditional files
+such as corporate_actions.json. Extracted the existing Phase 2B staging/rename
+protocol into shared `backtesting.publication`, used by both public exporters.
+Every export has a unique run directory. Before publication, files must exactly
+match a predefined inventory; missing/extra files and symlinks reject publication.
+COMPLETE.json records expected paths, hashes, run ID and UTC timestamp. Interrupted
+attempts remain .incomplete-*; old experiments and legacy root files are preserved.
+Callers follow the returned summary/research path instead of assuming a flat output.
+
+Verification actually executed:
+
+- Targeted original financial/strategy/corporate suites plus new regressions:
+  **311 passed, 1,011 warnings, 31.02 seconds**.
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q
+  --junitxml=reports/phase2c-audit-tests.xml`: **508 passed, 1,089 warnings,
+  26.68 seconds**. This retains all 472 previous cases and adds 36 regressions.
+  Existing tests were migrated to explicit synthetic calls, returned report paths
+  and the new completion manifest; financial numerical assertions were retained.
+- All warnings are existing exchange-calendars/NumPy timedelta deprecations;
+  none were suppressed. The sandbox initially blocked uv cache locking; the
+  approved retry completed without dependency upgrades.
+- Ruff lint passed. Formatting initially flagged the longer synthetic API import
+  in a Markdown code example; after correction the final check passed (57 files).
+- Phase 1 ingestion/configuration and uv.lock are unchanged. Audited Portfolio,
+  ExecutionSimulator, corporate-action contracts/accounting, sizing, indicators
+  and performance mathematics are unchanged. The event loop only gains explicit
+  admission; its economic ordering remains intact. Original accounting, terminal
+  order, concentration, prefix-invariance and isolated research tests all pass.
+- The standalone accounting example produced the expected $2,018 final cash in
+  an isolated report. AST comparison confirmed the original event-loop body is
+  unchanged after the new admission check/docstring. A hash-verified local NVDA
+  snapshot was rejected before callbacks by both public engine paths, with both
+  its truthful split-adjusted basis and a forged raw basis. No data was changed.
+
+Real historical execution remains unavailable, including Yahoo snapshots. Review
+this explicit API migration and publication protocol before PR integration. Future
+historical enablement requires independent source/action verification and a reviewed
+adapter bound to immutable evidence, not a caller-supplied trust flag. No broker,
+live order, leverage, paid service, optimization or Phase 3 work was added.
+
 ## Phase 2C — explicit corporate actions and real-data gate, 2026-11-06
 
 Explicit user authorization in the Phase 2C attachment. Verified Darwin, read the

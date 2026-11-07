@@ -8,7 +8,10 @@ This extends the completed data pipeline with a local simulation library in
 optimization, machine learning, short selling, leverage, options or Phase 2B work.
 Existing data/CLI behavior and dependencies are preserved.
 
-Use `BacktestEngine(limits=RiskLimits(...), costs=ExecutionCosts(...)).run(...)`.
+Use `BacktestEngine(limits=RiskLimits(...), costs=ExecutionCosts(...)).run_synthetic(...)`
+for explicit synthetic demonstrations. Historical `run(...)` is fail-closed until
+an independently approved data adapter exists; source labels cannot authorize it.
+See [the admission boundary](CORPORATE_ACTIONS.md#execution-admission-and-trust-boundary-audit-remediation).
 Pass a mapping of symbols to daily frames, an explicit `DataSource`, ISO request
 bounds `[start, end)`, and a callback `CloseContext -> Iterable[OrderRequest]`.
 Only the initial SPY, QQQ, NVDA, AMD, MSFT universe is accepted. Not every symbol
@@ -24,7 +27,7 @@ This is an explicitly synthetic four-session SPY path, not an observation of
 market performance. It buys ten shares at $10 and sells at $12, paying $1 per
 fill. Final cash/equity is $2,018; realized P&L is $18, fees $2, and total return
 0.9%. The flat-cash benchmark is also synthetic and illustrative. Files go to
-the Git-ignored `reports/backtesting/illustrative/` directory.
+an isolated `run-*` inside Git-ignored `reports/backtesting/illustrative/`.
 
 ## Modules and event chronology
 
@@ -207,6 +210,10 @@ fill/trade record and event. `write_report` exports summary, orders, trades,
 snapshots and events as JSON, plus an equity CSV and labelled PNG. Decimal values
 serialize as strings; no non-finite JSON values are allowed. Reports include input
 source/version, date bounds, limits, costs and the accounting/execution convention.
+`write_report` returns `output/run-<id>/summary.json`; use this returned location.
+It shares the research publisher's staging/atomic-rename protocol and adds a
+COMPLETE manifest containing the exact expected inventory and file hashes. Repeated
+exports preserve previous runs; interrupted attempts remain `.incomplete-*`.
 
 Total return is final equity / starting equity - 1. Maximum drawdown is the
 positive maximum peak-to-trough decline, anchored at initial capital before the

@@ -45,9 +45,11 @@ new download, silent price repair, source overwrite or missing-price imputation.
 
 ## Three separate contracts
 
-Use `BacktestEngine.run(..., corporate_data=CorporateData(...))` or
-`run_research(..., corporate_data=...)`. Without this argument the original strict
-no-action behavior remains. Imports are available from `backtesting.actions` and
+Use `BacktestEngine.run_synthetic(..., corporate_data=CorporateData(...))` or
+`run_synthetic_research(..., corporate_data=...)` for synthetic accounting tests.
+Without the contract, these explicit demonstration APIs retain strict no-action
+behavior. Historical `run` / `run_research` entry points are fail-closed as described
+below. Imports are available from `backtesting.actions` and
 `backtesting.contracts`. Tests in `tests/test_corporate_actions.py` provide runnable
 synthetic construction examples.
 
@@ -83,6 +85,43 @@ vendor authentication**. A URL or checksum cannot prove a vendor's semantics,
 action completeness or historical availability. No real data adapter has passed
 this evidence requirement. Declared Yahoo/yfinance and adjusted execution bases
 remain rejected, even with a corporate contract or a misleading raw label.
+
+## Execution admission and trust boundary (audit remediation)
+
+`DataSource` labels, an `illustrative` boolean, a URL and a SHA-256 do not prove
+where numbers originated. The old public `run` path could therefore bypass the
+execution contract. It is now separated explicitly:
+
+- `BacktestEngine.run` and `run_research` are historical entry points. They require
+  the complete contract, validate source/frames/contracts, and **still reject**:
+  no independently approved historical provider adapter exists in this version.
+  A renamed provider, `provider="synthetic"`, `illustrative=True`, or a fully
+  self-authored contract cannot enable these paths. Rejection precedes ledger,
+  order, strategy callback and report creation. There is no configuration flag
+  or caller-provided approval token to unlock historical execution.
+- `BacktestEngine.run_synthetic` and `run_synthetic_research` explicitly select
+  illustrative testing. They require consistent metadata (`provider="synthetic"`,
+  raw basis, `illustrative=True`); this is a consistency check, **not authentication**.
+  They retain all frame/action/calendar/risk checks, require supplied corporate
+  contracts to validate, and never produce verified historical execution claims.
+  Reports/provenance identify `synthetic_demonstration_only`. Public publishers
+  refuse results relabelled as historical sources.
+
+Migration is intentional: synthetic callers must choose the synthetic API by name;
+the old ordinary entry point never infers demo permission from source labels.
+Existing numerical tests and examples use that explicit path, preserving their
+financial assertions. Historical execution is not claimed to be supported.
+
+No in-process Python API can distinguish a copied real price from an invented
+number, stop a malicious caller from feeding real numbers into a demo function,
+or stop callers from constructing/replacing dataclasses or monkeypatching code.
+The security boundary is **which execution mode can be authorized**, not a claim
+that labels authenticate synthetic origin. Deliberate misuse of the demo API
+remains unverified illustration and cannot unlock the historical API. The low-level
+Portfolio/ExecutionSimulator are accounting test primitives, not authenticated
+market-data entry points. Enabling historical execution requires a separately
+reviewed provider-bound verification mechanism, immutable price/action evidence
+and tests that bind that evidence to the exact input; it must not be a label switch.
 
 ## Accounting and event order
 
@@ -194,6 +233,20 @@ Corporate runs export `corporate_actions.json`, contract metadata, dividend inco
 and receivables. Existing isolated research runs, COMPLETE manifests and provenance
 remain in effect. Compatibility reports are also isolated and published only
 when inspection completes; a complete inspection is not a successful backtest.
+
+Both `write_report` and `write_research_report` now share the Phase 2B publication
+protocol in `backtesting.publication`. The output argument is a container; use the
+returned `run-<id>/summary.json` or `run-<id>/research.json` path. Each attempt writes
+only into a fresh `.incomplete-*` directory. A predefined artifact inventory must
+match exactly before `COMPLETE.json` is written and the directory is renamed
+atomically. The manifest records expected paths, SHA-256 hashes, run ID and UTC
+generation time. Missing/extra files or symlinks abort publication. An interrupted
+attempt is never a published run, even if rename failed after writing its manifest:
+consumers require both the `run-*` name and matching COMPLETE inventory/hashes.
+Existing root files and prior completed runs are preserved, never mixed into the
+new report. No automatic retention/deletion policy is introduced. This protocol
+does not defend against hostile concurrent filesystem writers or post-publication
+tampering; consumers must verify the hashes.
 
 ## Validation, boundaries and unsupported cases
 
