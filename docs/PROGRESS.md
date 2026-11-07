@@ -1,5 +1,83 @@
 # Progress
 
+## Phase 2D-D — read-only evidence admission inspection, 2026-11-07
+
+Verified Darwin, clean main synchronized with freshly fetched origin/main at
+`1ba880371f2836dc84dd5592dc8a6f948e277c05` (Phase 2D-C merged through PR #6).
+Read AGENTS, existing execution/action/indicator contracts, verifier/publication
+code, relevant tests and documentation. Created `feature/phase2dd-admission-adapter`
+from that baseline. No financial or execution interface change was required.
+
+Added `verification.admission` with frozen request, decision, evidence-reference
+and event-timing records. Explicit states are REJECTED and descriptive
+RESEARCH_ONLY; EXECUTION_VERIFIED is reserved and cannot be constructed as a
+Phase 2D-D decision. Execution eligibility is always false. The adapter returns
+no frames, executable contracts or action schedules and is not connected to the
+historical engine/research entry points. Those existing fail-closed guards remain
+authoritative even for manually constructed contracts and forged source labels.
+
+Inspection requires an isolated run directory, final COMPLETE marker, exact
+inventory, bounded regular files, valid hashes, known legacy/v1 schemas and safe
+paths without symlinks. PENDING, FAILED, malformed/ambiguous evidence and unsafe
+paths are rejected. Provider pages are rebuilt in memory using existing bounded
+JSON/numeric primitives; pagination, source/convention, query/time/provenance and
+normalized/report consistency are checked without network, credential access or
+filesystem writes. The hardened publisher and credential scanner are unchanged.
+
+Prices reuse the existing XNYS/OHLCV validator and require exact requested sessions,
+exact integer volumes and normalized Parquet agreement. Scheduled closes, DST,
+early closes and next New York midnight are recomputed separately. Vendor daily
+finalization remains unverified; missing old completion metadata is not repaired.
+Company actions reuse existing normalization and issuer comparisons, reject
+conflicts/missing required fields and retain process-date versus economic-date
+distinctions. Issuer dates for the target event are never attached to another
+quarter's event. The shared helper and sidecar identify different source files;
+their source hashes are validated separately rather than incorrectly equated.
+
+Every decision binds request/content identity, fixed source identifiers, artifact
+references, timestamps and limitations. Optional independently retained manifest
+pins detect otherwise consistent local provenance rewrites. A newly calculated
+hash, self-consistent fabricated package, COMPLETE marker or claimed acquisition
+mode does not authenticate a vendor. Historical first availability/authenticity
+remain UNVERIFIED; unknown timestamps stay absent. Action coverage, NVDA date/
+due-bill semantics, MSFT currency/declaration/gross-net uncertainties and SPY volume
+differences remain explicit. No source discrepancy or vendor data was changed.
+
+Actual verification:
+
+- New deterministic/adversarial tests: **85 passed, 503 warnings, 11.87 seconds**.
+  Tests exercise hashes/pins, forged reports/manifests, incomplete publications,
+  paths/symlinks, duplicate JSON/events/sessions, missing/invalid observations,
+  early close/DST, raw/normalized divergence, event date/ratio/currency issues,
+  schema versions, future availability claims, read-only byte preservation and
+  historical engine rejection before ledger/callback construction.
+- Full `PYTHONPATH=src .venv/bin/python -B -m pytest -q -p no:cacheprovider`:
+  **886 passed, 2,102 warnings, 60.53 seconds**. All 801 baseline tests remain
+  unchanged/passing. Warnings are existing unsuppressed exchange_calendars/NumPy
+  timedelta deprecations, triggered by the additional calendar-based checks.
+- Ruff lint and format checks passed. No dependencies or lockfile changed.
+- Rebuilt only the local project package offline with the locked environment;
+  all 39 installed Python files match the tested worktree byte-for-byte. The new
+  adapter imports from the separate site-packages installation without PYTHONPATH.
+- Independently inspected the existing captured NVDA and MSFT packages: both
+  REJECTED/failed_publication. The captured SPY package is REJECTED with
+  daily_completion_evidence_missing. Forged EXECUTION_VERIFIED source labels
+  reached no callbacks. Hashes of all 14 original files remained unchanged.
+- Ledger, strategies, sizing, orders, risk, admission guard, existing verifier/
+  publication modules, ingestion, configuration and all baseline tests are
+  byte-identical to main. .env is ignored/untracked and its contents were not read.
+
+See `docs/ADMISSION.md` for the architecture, consumer restrictions, reason codes,
+version compatibility, temporal axes and security assumptions. No live API,
+broker, purchase, trade, push, PR, merge or Phase 3 action was performed.
+
+Remaining limits: structural research inspection is not independent market truth
+or causal backtest permission. Fully rewritten unpinned evidence cannot be
+authenticated. Static path/no-follow checks do not sandbox hostile concurrent
+filesystem/process mutation or native Parquet exploits. Recommend independent
+Astra review of these boundaries and adversarial tests before any PR; no
+independent approval of Phase 2D-D or historical execution is implied here.
+
 ## Phase 2D-C — mixed-escape and final-marker remediation, 2026-11-07
 
 Continued on clean `fix/phase2dc-audit` at `6b3699e`, with main `5224357`
