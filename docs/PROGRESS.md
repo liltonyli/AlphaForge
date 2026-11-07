@@ -1,5 +1,71 @@
 # Progress
 
+## Phase 2B — strategy framework implemented and verified, 2026-11-06
+
+The user explicitly authorized Phase 2B via the task attachment. Verified Darwin,
+repository root and Python 3.12.16; clean main at `22c848d` includes merged Phase
+2A and `03d0f30`. Created `feature/phase2b-strategy-engine`. No Phase 3 approval
+is inferred. Phase 1/1.5 and Phase 2A modules, tests, configurations and lockfile
+remain unchanged.
+
+Added causal SMA trend, prior-high breakout/prior-low exit, Wilder RSI and sample
+z-score mean-reversion models, independent descriptive SPY regime classification,
+close-only whole-share sizing, the existing engine callback integration, explicit
+XNYS signal/eligibility timestamps, descriptive metrics and benchmark reporting.
+Yahoo adjusted data and corporate actions still fail at the original engine
+boundary. Default holdout begins 2027-01-01; this period is not evaluated.
+
+Targeted actual verification before final boundary additions: **99 passed, 217
+known third-party warnings**, 4.02 seconds. An initial test left one too few
+sessions for liquidation after an expected opening-gap rejection; the fixture
+was extended rather than bypassing engine limits. Unfilled benchmark entries now
+produce explicit unavailable comparisons instead of mislabelling cash as exposure.
+
+The offline four-model, five-symbol fixed synthetic demonstration actually ran
+and generated reports under ignored `reports/strategies/`, including SPY/QQQ
+reference runs. These results are illustrations, not market evidence or parameter
+optimization. Detailed math, API, timing and methodology are in `docs/STRATEGIES.md`.
+New spending: USD 0.
+
+### Final actual verification
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **365 passed, 320 warnings, 6.80 seconds**. The original 259 tests remain
+  unchanged and passing; 106 new cases exercise indicator math, strategy rules,
+  timing, sizing, regime filters, metrics, rejection behavior and reproducibility.
+- All warnings were inspected: 240 additional occurrences come from the same
+  existing exchange-calendars/pandas timedelta-construction path while testing
+  different calendar windows. The other 80 are the pre-existing warnings. No new
+  category or project-owned warning was introduced; no warnings were suppressed.
+- `UV_NO_EDITABLE=1 uv run ruff check .`: passed.
+- `UV_NO_EDITABLE=1 uv run ruff format --check .`: passed, 47 Python files.
+- `git diff --check`: passed. Scoped comparison against main found no changes
+  to Phase 1/1.5, Phase 2A, original tests, configurations or dependencies.
+- `UV_NO_EDITABLE=1 uv run python -m alphaforge.strategies.example`: passed for
+  all four fixed models using all five symbols and both reference benchmarks.
+  Reports were refreshed after the final source build and remain Git-ignored.
+- Prefix truncation and future-suffix mutation tests passed for all four models.
+  Signal times include July 3's early close and skip July 4 for next-open eligibility.
+  Repeated research runs, caller Decimal-context changes and report byte-identity
+  tests passed. The reserved 2027 period was not accessed by demonstration or tests.
+- Independent return/Sharpe/Sortino/episode-statistic checks use synthetic known
+  cash flows and Python's standard mathematical/statistical functions. Partial
+  position sales count as one completed episode, not multiple artificial trades.
+
+### Limits and next action
+
+Current Yahoo adjusted data and all nonzero corporate actions remain rejected
+for executable research. Results are synthetic functional demonstrations only;
+no profitability, parameter optimality or statistical significance is claimed.
+Annualization assumes 252 sessions, zero risk-free/target returns and daily-close
+sampling; undefined metrics and missing/unfilled references report explicit reasons.
+Opening gaps can reject close-sized orders, and model targets do not guarantee fills.
+Settlement, liquidity and partial execution fills retain Phase 2A limitations.
+
+Review the local implementation and methodology before authorizing a push. Phase 3
+statistical validation or holdout evaluation requires separate authorization. No
+broker, live trade, paid service, parameter search, push or merge was introduced.
+
 ## Phase 2A — financial audit remediation verified, 2026-11-06
 
 Verified Darwin and implementation HEAD `80dc5af`; created local branch
