@@ -30,6 +30,8 @@ result = run_research(frames, source, window, spec)
 ```
 
 Use `write_research_report(result, Path("reports/my-research"))` to export locally.
+The output argument is a container for isolated exports; use the returned
+`reports/my-research/run-<id>/research.json` path to locate this report.
 No existing CLI or data configuration is changed. Library callers provide frames,
 source/version metadata, an explicit date window, optional Phase 2A `RiskLimits`
 and `ExecutionCosts`, and a frozen dataclass strategy configuration.
@@ -123,11 +125,34 @@ terminal order is silently reused or carried forward.
 These ceilings are intersected with Phase 2A limits for the strategy run. Position
 weights can drift with prices; the original Phase 2A fill-time controls remain
 authoritative. Entry sizing uses current close, known fees/slippage, and available
-cash; binary search chooses the largest feasible whole-share estimate. Cash is
-reserved for queued buys, while unfilled sale proceeds are not credited. Sells
-are emitted before buys and symbols are sorted for deterministic priority. This
-is deliberately simple allocation, not a portfolio optimizer. The next open can
-gap and cause rejection under cash, notional or concentration constraints.
+cash; binary search chooses the largest feasible whole-share estimate. The
+adapter maintains a projected portfolio containing every current holding and
+earlier queued buy, marked at the completed close. For candidate quantity q,
+post-cost equity subtracts adverse slippage and cent-rounded fees; the test checks
+available cash, order limits, **total** holdings / post-cost equity, and **every**
+symbol's projected weight. Estimated buys reserve their full principal and fees,
+add their marked holding, and reduce projected equity by costs before sizing the
+next symbol. Thus later orders cannot spend the same cash or gross capacity.
+
+Sells are emitted before buys and symbols are sorted for deterministic priority.
+Pending sales reserve their estimated fees/slippage, but neither their proceeds
+nor their exposure reduction become available to later buys. This deliberately
+conservative envelope remains safe if an earlier sale fails; it can defer an
+otherwise possible rotation until the next close. Pending orders from the previous
+close have already filled/rejected before the adapter receives a new context.
+Projected state is rebuilt each close, never carried across rejected orders.
+Passive market-driven limit breaches do not trigger automatic liquidation; they
+block new buys until the projected portfolio fits the limits. The unchanged
+executor governs sales that reduce passive breaches and actual opening fills.
+
+For example, at $100/share, $2,000 equity, a 20% per-symbol cap and 30% gross cap,
+four QQQ shares leave room for two SPY shares. Fees and slippage can lower those
+quantities. This is simple allocation, not a portfolio optimizer. Feasibility is
+conditional on unchanged next-open marks and the stated costs; gaps, zero-volume
+sessions and other execution constraints can still reject an intent. The original
+Phase 2A executor remains the final authority. Standalone legacy `entry_size`
+calls without `position_values` have only aggregate exposure and candidate-weight
+information; supply the full reconciled mapping and symbol for all-position checks.
 
 ## Data and execution compatibility
 
@@ -188,12 +213,54 @@ Comparisons use exact calendar alignment and total-return differences, not alpha
 or significance. No reference prices are downloaded or filled automatically.
 
 `write_research_report` composes the existing equity CSV/PNG, order/trade/event
-logs and snapshots for strategy and available benchmarks. Additional `signals.json`
-and `research.json` contain parameters, implementation hashes, input frame hashes,
-source/version, bounds, holdout policy, package versions, metrics and explanations.
-Input SHA-256 covers a Parquet representation under locked versions, not provider
-HTTP bytes. Decimal values serialize as strings. Repeated identical runs and
-reports are checked for equality/byte identity under the same environment.
+logs and snapshots for strategy and available benchmarks. Each export uses a new
+`run-<uuid>` child directory, including re-exports of an identical result. Old
+experiments and legacy flat-layout artifacts are preserved, never silently reused
+or removed. Missing/unfilled comparisons remain explicit with a reason; absent
+benchmarks have no copied artifact directory in the new run.
+
+Files are first written under `.incomplete-*` in the same output container. A
+`COMPLETE.json` manifest records the export ID, UTC report-generation timestamp,
+and SHA-256 of every other artifact. Only then is the directory renamed atomically
+to `run-<uuid>`. A valid published report requires **both** the `run-*` directory
+name and a complete, matching manifest. Never discover results by recursively
+opening arbitrary charts, old flat-layout files, or `.incomplete-*` directories.
+Interrupted exports remain unpublished even if all their files were staged; retries
+create fresh directories. No automatic retention/deletion policy is implemented.
+This assumes local-filesystem atomic rename; it is not a power-loss durability or
+concurrent hostile-filesystem guarantee.
+
+`ResearchResult.provenance_json` stores an immutable run-time snapshot, captured
+before callbacks and completed with validated dataset coverage. It includes:
+
+- Git HEAD, dirty state (including ordinary untracked files), status/diff hashes,
+  committed-environment lockfile hash and whether installed source matches the
+  checkout. Git reads disable optional locks and never write tracked source.
+- Source hashes for the entire installed AlphaForge package, including Phase 2A,
+  plus the strategy class source file when available. Source/config changes
+  detected during a run cause an error. Export does not re-read these identities.
+- A canonical configuration and its SHA-256: strategy class/parameters, allocation,
+  filters, requested window/holdout, provider/version, caller/effective risk limits
+  and execution costs. The recorded parameters are frozen, not read back from a
+  potentially mutated caller object during export.
+- Per-symbol source/version, price basis, input-frame hash, actual first/last
+  sessions, row count and successful complete-calendar/duplicate validation;
+  relevant Python/package versions including plotting; execution assumptions.
+
+Additional `signals.json` and `research.json` retain decisions, metrics and
+benchmark explanations. Input SHA-256 covers a Parquet representation under
+recorded versions, not provider HTTP bytes. Source/version remain caller
+attestations; no acquisition timestamp is invented for supplied frames. Missing
+Git or custom-class source is explicitly marked unavailable, never reported as
+clean/verified. Source hashes describe files at run start: use a fresh process
+after editing/reinstalling code; arbitrary monkey-patched code, external custom
+dependencies and captured state are outside this provenance guarantee.
+
+Decimal values serialize as strings. Economic results, frozen provenance and
+financial artifacts remain deterministic under identical inputs/environment.
+Export UUID/time intentionally differ, so report envelopes and their manifest
+hashes are not expected to be byte-identical across exports. Tests compare the
+economic payload and independently verify each export's manifest and UTC time.
 
 ## Demonstration and reserved period
 

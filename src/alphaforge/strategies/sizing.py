@@ -1,5 +1,6 @@
 """Close-information-only whole-share sizing; Phase 2A owns actual fill-time risk checks."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -35,16 +36,28 @@ def entry_size(
     cash: Decimal,
     limits: RiskLimits,
     costs: ExecutionCosts,
+    *,
+    position_values: Mapping[str, Decimal] | None = None,
+    symbol: str | None = None,
 ) -> int:
     """Largest feasible estimate including fees/slippage, with logarithmic search.
 
-    Unknown next-open gaps can still cause a Phase 2A rejection. Do not resize with
-    tomorrow's price or assume pending sale proceeds will be received.
+    Supply the entire projected close-marked portfolio for all-symbol checks.
+    Legacy callers without that mapping get aggregate exposure and candidate
+    weight checks only. Unknown next-open gaps can still cause rejection.
     """
     mark = price(close)
     equity, cash = number(equity), number(cash)
-    if equity < 0 or cash < 0:
-        raise BacktestError("sizing equity and cash must be nonnegative")
+    if not 0 <= cash <= equity:
+        raise BacktestError("sizing requires 0 <= cash <= equity")
+    values = {key: number(value) for key, value in (position_values or {}).items()}
+    if position_values is not None and (
+        not symbol
+        or any(value < 0 for value in values.values())
+        or cash + sum(values.values()) != equity
+    ):
+        raise BacktestError("projected positions must reconcile with equity and cash")
+    gross = equity - cash
     execution = price(mark * (1 + costs.slippage_bps / 10000))
     if cash <= 0 or equity <= 0:
         return 0
@@ -58,8 +71,14 @@ def entry_size(
         feasible = (
             principal + fee <= cash
             and principal <= limits.max_order_notional
-            and mark * quantity <= limits.max_position_weight * post_equity
-            and mark * quantity <= limits.max_gross_exposure * post_equity
+            and values.get(symbol, Decimal(0)) + mark * quantity
+            <= limits.max_position_weight * post_equity
+            and gross + mark * quantity <= limits.max_gross_exposure * post_equity
+            and all(
+                value <= limits.max_position_weight * post_equity
+                for key, value in values.items()
+                if key != symbol
+            )
         )
         if feasible:
             left = quantity

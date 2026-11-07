@@ -3,12 +3,13 @@
 import hashlib
 import io
 import json
+import tempfile
+import uuid
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, is_dataclass, replace
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, is_dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 import exchange_calendars as xcals
 import pandas as pd
@@ -29,11 +30,16 @@ from alphaforge.backtesting.models import (
     price,
 )
 from alphaforge.backtesting.reporting import write_report
-from alphaforge.data.storage import software_versions
 from alphaforge.data.validation import expected_sessions
 from alphaforge.strategies.base import Decision, SignalRecord, Strategy, Target
 from alphaforge.strategies.evaluation import Measure, evaluate
 from alphaforge.strategies.indicators import window_size
+from alphaforge.strategies.provenance import (
+    canonical,
+    capture_provenance,
+    encode,
+    implementation_hashes,
+)
 from alphaforge.strategies.regimes import Regime, RegimeConfig, classify_regime
 from alphaforge.strategies.sizing import Allocation, entry_size, exit_size
 
@@ -100,6 +106,7 @@ class ResearchResult:
     metrics: dict[str, Measure | int]
     benchmarks: tuple[BenchmarkResult, ...]
     input_hashes: tuple[tuple[str, str], ...]
+    provenance_json: str
 
 
 class StrategyAdapter:
@@ -184,13 +191,27 @@ class StrategyAdapter:
         drafts.sort(key=lambda draft: (0 if draft[3] == Side.SELL else 1, draft[0]))
         requests = []
         available = context.portfolio.cash
+        projected_equity = context.portfolio.equity
+        projected_values = {
+            value.position.symbol: value.market_value for value in context.portfolio.positions
+        }
         for symbol, decision, target, side, blocked in drafts:
             close = context.bars[symbol].close
             quantity = 0
             note = "regime blocks long exposure" if blocked else decision.reason
             if side == Side.BUY:
-                quantity = entry_size(
-                    close, context.portfolio.equity, available, self.limits, self.costs
+                quantity = (
+                    entry_size(
+                        close,
+                        projected_equity,
+                        available,
+                        self.limits,
+                        self.costs,
+                        position_values=projected_values,
+                        symbol=symbol,
+                    )
+                    if available > 0 and projected_equity > 0
+                    else 0
                 )
             elif side == Side.SELL:
                 quantity = exit_size(close, positions[symbol], self.limits, self.costs)
@@ -199,11 +220,20 @@ class StrategyAdapter:
                 self.sequence += 1
                 identifier = f"order-{self.sequence:06d}"
                 requests.append(OrderRequest(symbol, side, quantity))
+                direction = 1 if side == Side.BUY else -1
+                estimated_price = price(close * (1 + direction * self.costs.slippage_bps / 10000))
+                fee = money(self.costs.flat_fee + self.costs.per_share_fee * quantity)
+                cost = direction * (estimated_price - close) * quantity + fee
+                projected_equity -= cost
                 if side == Side.BUY:
-                    estimated_price = price(close * (1 + self.costs.slippage_bps / 10000))
-                    available -= estimated_price * quantity + money(
-                        self.costs.flat_fee + self.costs.per_share_fee * quantity
+                    available -= estimated_price * quantity + fee
+                    projected_values[symbol] = (
+                        projected_values.get(symbol, Decimal(0)) + close * quantity
                     )
+                else:
+                    # Reserve sale costs but neither credit proceeds nor release
+                    # exposure: subsequent buys must not depend on a sale filling.
+                    available -= cost
             elif side is not None:
                 note += "; no feasible whole-share order at the close estimate"
             timestamp, eligible = self.timings[context.session]
@@ -298,6 +328,19 @@ def run_research(
         max_order_notional=min(limits.max_order_notional, spec.allocation.max_order_notional),
     )
     inputs = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
+    configuration = {
+        "strategy_implementation": type(spec.strategy).__module__
+        + "."
+        + type(spec.strategy).__qualname__,
+        "strategy_name": spec.strategy.name,
+        "specification": spec,
+        "window": window,
+        "source": source,
+        "caller_limits": limits,
+        "effective_limits": effective,
+        "costs": costs,
+    }
+    provenance = capture_provenance(configuration, spec.strategy)
     adapter = StrategyAdapter(spec, window, effective, costs)
     result = BacktestEngine(effective, costs).run(inputs, source, window.start, window.end, adapter)
     references = tuple(
@@ -305,26 +348,84 @@ def run_research(
         for symbol in ("SPY", "QQQ")
     )
     hashes = []
+    datasets = []
     for symbol, frame in sorted(inputs.items()):
         stream = io.BytesIO()
         frame.to_parquet(stream, index=True)
         hashes.append((symbol, hashlib.sha256(stream.getvalue()).hexdigest()))
+        datasets.append(
+            {
+                "symbol": symbol,
+                "provider": source.provider,
+                "dataset_id": source.dataset_id,
+                "price_basis": source.price_basis,
+                "frame_sha256": hashes[-1][1],
+                "rows": len(frame),
+                "first_session": frame.date.iloc[0].date(),
+                "last_session": frame.date.iloc[-1].date(),
+                "missing_sessions": 0,
+                "duplicate_sessions": 0,
+                "coverage_validation": "complete XNYS request validated by Phase 2A preflight",
+            }
+        )
+    if implementation_hashes(spec.strategy) != provenance["implementation_sha256"]:
+        raise BacktestError("implementation source changed during research run")
+    if json.loads(canonical(configuration)) != provenance["configuration"]:
+        raise BacktestError("strategy configuration changed during research run")
+    provenance["datasets"] = datasets
     return ResearchResult(
-        result, spec, window, tuple(adapter.records), evaluate(result), references, tuple(hashes)
+        result,
+        spec,
+        window,
+        tuple(adapter.records),
+        evaluate(result),
+        references,
+        tuple(hashes),
+        canonical(provenance),
     )
 
 
-def _encode(value: Any) -> Any:
-    if is_dataclass(value) and not isinstance(value, type):
-        return asdict(value)
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    raise TypeError(f"unsupported research serialization: {type(value).__name__}")
-
-
 def write_research_report(result: ResearchResult, output: Path) -> Path:
+    """Publish a new complete run under output; never overwrite prior experiments.
+
+    Interrupted attempts stay under .incomplete-* and are never valid reports.
+    Consumers require a run-* directory AND COMPLETE.json with artifact hashes.
+    """
+    output.mkdir(parents=True, exist_ok=True)
+    identifier = uuid.uuid4().hex
+    staging = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=output))
+    generated = datetime.now(UTC).isoformat()
+    _write_research_report(result, staging, identifier, generated)
+    artifacts = {
+        str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(staging.rglob("*"))
+        if path.is_file()
+    }
+    (staging / "COMPLETE.json").write_text(
+        json.dumps(
+            {
+                "status": "complete",
+                "run_id": identifier,
+                "report_generated_at_utc": generated,
+                "artifacts_sha256": artifacts,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    published = output / f"run-{identifier}"
+    if published.exists():
+        raise BacktestError("report identity collision; previous report preserved")
+    staging.rename(published)
+    return published / "research.json"
+
+
+def _write_research_report(
+    result: ResearchResult, output: Path, identifier: str, generated: str
+) -> None:
+    provenance = json.loads(result.provenance_json)
+    configuration = provenance["configuration"]
     write_report(result.backtest, output / "strategy")
     comparisons = []
     for reference in result.benchmarks:
@@ -338,25 +439,27 @@ def write_research_report(result: ResearchResult, output: Path) -> Path:
             }
         )
     summary = {
+        "run_id": identifier,
+        "report_generated_at_utc": generated,
+        "provenance": provenance,
         "label": "Illustrative synthetic research"
         if result.backtest.source.illustrative
         else "Historical research; unvalidated signals, no profitability claim",
-        "strategy": result.spec.strategy.name,
-        "parameters": asdict(result.spec.strategy),
-        "specification": result.spec,
+        "strategy": configuration["strategy_name"],
+        "parameters": configuration["specification"]["strategy"],
+        "specification": configuration["specification"],
         "window": result.window,
         "metrics": result.metrics,
         "benchmarks": comparisons,
         "input_frame_sha256": dict(result.input_hashes),
         "hash_semantics": "Parquet representation of supplied frames, not vendor HTTP bytes",
         "source": result.backtest.source,
-        "software": software_versions(),
-        "strategy_implementation": type(result.spec.strategy).__module__
-        + "."
-        + type(result.spec.strategy).__qualname__,
+        "software": provenance["software"],
+        "strategy_implementation": configuration["strategy_implementation"],
         "implementation_sha256": {
-            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(Path(__file__).parent.glob("*.py"))
+            name.removeprefix("strategies/"): value
+            for name, value in provenance["implementation_sha256"].items()
+            if name.startswith("strategies/")
         },
         "metric_conventions": {
             "annual_sessions": 252,
@@ -372,6 +475,5 @@ def write_research_report(result: ResearchResult, output: Path) -> Path:
     }
     for name, value in (("research", summary), ("signals", result.signals)):
         (output / f"{name}.json").write_text(
-            json.dumps(value, default=_encode, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+            json.dumps(value, default=encode, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
-    return output / "research.json"

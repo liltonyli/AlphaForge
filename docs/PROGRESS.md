@@ -1,5 +1,71 @@
 # Progress
 
+## Phase 2B — audit remediation, 2026-11-06
+
+Explicitly authorized targeted remediation of the three confirmed Phase 2B audit
+findings. Verified Darwin, clean `feature/phase2b-strategy-engine` at
+`e8decf509dd976c207210609cbb9f9dd0ec53b21`; created local branch
+`fix/phase2b-strategy-audit`. Read engineering/backtesting/strategy instructions
+and the independent temporary audit report. No main change, push or merge.
+
+Added three regression tests before changing implementation. Actual pre-fix run:
+**3 failed, 19 known warnings, 7.73 seconds**. Reproduced $400 rather than feasible
+$600 aggregate holdings, retained QQQ artifacts after a SPY-only export, and an
+export-time rather than run-time source digest. These failures were not suppressed.
+
+Corrections:
+
+- Close-marked portfolio-aware entry sizing includes existing holdings, queued
+  buys, costs, all-symbol weights and gross exposure. Sales reserve costs without
+  lending unfilled proceeds/exposure capacity. Phase 2A remains final authority.
+- Reports stage under `.incomplete-*`, then publish complete isolated `run-*`
+  directories with artifact hashes and a completion manifest. Previous exports
+  remain untouched; unavailable references are explicit. Interrupted attempts
+  cannot be treated as published results.
+- Frozen run-time provenance includes Git HEAD/dirty status, all project source
+  hashes, custom strategy source availability, lock/dependency identity, canonical
+  configuration, data source/hash/coverage and execution assumptions. Exports add
+  their real UTC generation timestamp and unique identity without re-reading code.
+
+Targeted actual run: **71 passed, 349 known warnings, 15.92 seconds**. All three
+original regressions now pass. Additional cases cover multi-asset costs, existing
+and pending holdings, maximal feasible quantities against independent executor
+enumeration, sale-cost reservation, interrupted export/retry, artifact integrity,
+Git clean/dirty/unavailable state and provenance freezing. One original Phase 2B
+test was updated for intentionally unique report paths/timestamps while preserving
+economic/report-artifact determinism assertions. Phase 1/1.5/2A files unchanged.
+
+Final actual verification:
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **392 passed, 425 warnings, 12.21 seconds**. All prior 365 tests remain present;
+  27 new regression cases were added. Accounting, causal prefixes, next-open
+  timing, terminal IDs and corporate-action rejection regressions still pass.
+- Warnings remain at the two existing exchange-calendars/pandas generic-timedelta
+  deprecation sites. Occurrence counts depend on calendar cache reuse; no warning
+  suppression, new category or project-owned warning was introduced.
+- Ruff lint passed; formatting passed for **49 Python files**. `git diff --check`
+  passed. No dependency changes. Scoped Git comparison against `e8decf5` confirmed
+  no changes to Phase 2A source/tests, data ingestion, original CLI/configuration
+  or lockfile.
+- Four offline strategy examples completed with all five synthetic symbols and
+  both reference benchmarks. Each new export's manifest verified all **23**
+  artifacts; dataset coverage and installed-source/checkout identity matched.
+  The snapshots truthfully record the pre-commit dirty working tree. Previous
+  report artifacts were preserved; generated reports remain Git-ignored.
+- Hand-calculated accounting regression still ends at **$1,994.80**, fees **$5**,
+  net P&L **-$5.20**. The repaired exposure example buys QQQ=4 and SPY=2 at $100,
+  holdings **$600** and equity **$2,000**, with no rejected/repeated orders.
+
+Remaining limits: sizing is a close-price estimate, conservative around pending
+sales, and cannot guarantee execution after gaps. Report identities/timestamps
+vary intentionally; financial payloads remain deterministic. Incomplete staging
+directories are retained for diagnosis and require manual retention decisions.
+Provenance is not a sandbox for arbitrary custom callback state or monkey patches.
+Existing adjusted-price/corporate-action prohibitions, settlement/liquidity limits
+and the Phase 3 boundary remain unchanged. Verified fixes are for local commit
+only; no push, merge, spending or broker connection is authorized by this milestone.
+
 ## Phase 2B — strategy framework implemented and verified, 2026-11-06
 
 The user explicitly authorized Phase 2B via the task attachment. Verified Darwin,

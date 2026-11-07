@@ -386,20 +386,26 @@ def test_repeated_runs_and_reports_are_reproducible_without_future_state(tmp_pat
         context.rounding = ROUND_DOWN
         repeated = run_research({"SPY": data}, SOURCE, window(data), spec)
     assert result == repeated
-    write_research_report(result, tmp_path / "a")
-    write_research_report(repeated, tmp_path / "b")
-    for path in (tmp_path / "a").rglob("*"):
-        if path.is_file():
+    first = write_research_report(result, tmp_path / "a")
+    second = write_research_report(repeated, tmp_path / "b")
+    for path in first.parent.rglob("*"):
+        if path.is_file() and path.name not in ("COMPLETE.json", "research.json"):
             assert (
-                path.read_bytes()
-                == (tmp_path / "b" / path.relative_to(tmp_path / "a")).read_bytes()
+                path.read_bytes() == (second.parent / path.relative_to(first.parent)).read_bytes()
             )
-    summary = json.loads((tmp_path / "a" / "research.json").read_text())
+    summary = json.loads(first.read_text())
+    repeated_summary = json.loads(second.read_text())
+    # Export identity/time intentionally differ; economic results and frozen
+    # provenance remain reproducible. Each manifest independently hashes its run.
+    for name in ("run_id", "report_generated_at_utc"):
+        summary.pop(name)
+        repeated_summary.pop(name)
+    assert summary == repeated_summary
     assert summary["label"] == "Illustrative synthetic research"
     assert summary["window"]["holdout_start"] == "2027-01-01"
     assert summary["parameters"]["window"] == 2
     assert summary["input_frame_sha256"]["SPY"]
-    assert (tmp_path / "a" / "signals.json").exists()
+    assert (first.parent / "signals.json").exists()
 
 
 @pytest.mark.parametrize(
