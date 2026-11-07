@@ -59,6 +59,20 @@ def write_report(
         },
         "limitations": "No settlement, corporate actions, liquidity or intraday risk model",
     }
+    if result.data_contract_json is not None:
+        summary.update(
+            data_contract=json.loads(result.data_contract_json),
+            dividend_income=result.snapshots[-1].dividend_income,
+            dividend_receivables=result.snapshots[-1].dividend_receivables,
+            reconciliation=(
+                "equity = cash + holdings + receivables = "
+                "initial + realized + unrealized + dividend_income"
+            ),
+            limitations=(
+                "Only verified ordinary cash dividends and integer-result splits; "
+                "no settlement/liquidity model"
+            ),
+        )
     if benchmark is not None:
         summary["comparison"] = compare_benchmark(
             sessions, result.limits.starting_cash, equity, benchmark
@@ -74,11 +88,25 @@ def write_report(
         (output / f"{name}.json").write_text(
             json.dumps(_json_value(data), indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
+    if result.data_contract_json is not None:
+        (output / "corporate_actions.json").write_text(
+            json.dumps(_json_value(result.corporate_actions), indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
     with (output / "equity.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("session", "cash", "holdings", "equity"))
+        extra = ("dividend_receivables", "dividend_income") if result.data_contract_json else ()
+        writer.writerow(("session", "cash", "holdings", "equity", *extra))
         for snapshot in result.snapshots:
-            writer.writerow((snapshot.session, snapshot.cash, snapshot.holdings, snapshot.equity))
+            writer.writerow(
+                (
+                    snapshot.session,
+                    snapshot.cash,
+                    snapshot.holdings,
+                    snapshot.equity,
+                    *(getattr(snapshot, field) for field in extra),
+                )
+            )
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 

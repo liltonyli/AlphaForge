@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
+from alphaforge.backtesting.actions import ActionRecord
 from alphaforge.backtesting.engine import BacktestResult
 from alphaforge.backtesting.metrics import performance
 from alphaforge.backtesting.models import Side, decimal_math
@@ -30,6 +31,8 @@ def evaluate(result: BacktestResult) -> dict[str, Measure | int]:
         "transaction_fees": Measure(result.snapshots[-1].fees),
         "realized_pnl": Measure(result.snapshots[-1].realized_pnl),
         "unrealized_pnl": Measure(result.snapshots[-1].unrealized_pnl),
+        "dividend_income": Measure(result.snapshots[-1].dividend_income),
+        "dividend_receivables": Measure(result.snapshots[-1].dividend_receivables),
     }
     previous = [initial, *equity[:-1]]
     if any(value == 0 for value in previous):
@@ -69,7 +72,20 @@ def evaluate(result: BacktestResult) -> dict[str, Measure | int]:
     episode_pnl: dict[str, Decimal] = {}
     completed: list[Decimal] = []
     slippage = Decimal(0)
-    for trade in result.trades:
+    timeline = sorted(
+        [(a.session, 0, index, a) for index, a in enumerate(result.corporate_actions)]
+        + [(t.fill.session, 1, index, t) for index, t in enumerate(result.trades)],
+        key=lambda item: item[:3],
+    )
+    for _, _, _, trade in timeline:
+        if isinstance(trade, ActionRecord):
+            if trade.kind == "split" and trade.quantity_before:
+                quantities[trade.symbol] = trade.quantity_after
+            elif trade.kind == "dividend_entitlement" and trade.quantity_before:
+                episode_pnl[trade.symbol] = (
+                    episode_pnl.get(trade.symbol, Decimal(0)) + trade.dividend_income
+                )
+            continue
         request = trade.fill.order.request
         symbol = request.symbol
         direction = 1 if request.side == Side.BUY else -1

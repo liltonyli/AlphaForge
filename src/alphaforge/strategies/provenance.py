@@ -112,7 +112,8 @@ def capture_provenance(configuration: dict, strategy: Any) -> dict:
                 "cent-rounded per-order fees"
             ),
             "unsupported": (
-                "adjusted-price execution, corporate actions, settlement, liquidity, "
+                "adjusted-price execution, undeclared/unsupported corporate actions, "
+                "settlement, liquidity, "
                 "partial fills, latency"
             ),
         },

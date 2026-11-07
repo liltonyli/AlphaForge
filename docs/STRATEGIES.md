@@ -163,11 +163,21 @@ required compatibility column but is not a strategy context or executable price.
 
 **Current Yahoo history cannot be realistically executed by this engine.** Split-
 and distribution-adjusted prices, declared Yahoo/yfinance sources, and any nonzero
-split/dividend/capital-gain event are explicitly rejected by Phase 2A. No adapter
+embedded split/dividend/capital-gain event are explicitly rejected. No adapter
 renames adjusted columns or invents actions/quotes. Standalone indicators can
 describe a supplied research-price series, but that is not a realistic executable
 backtest or a point-in-time information guarantee. Demonstrations use synthetic
 raw fixtures with explicit provider/version labels and zero synthetic actions.
+
+Phase 2C extends `run_research(..., corporate_data=...)` with a separate explicit
+action schedule, evidenced raw execution frames and optional separately evidenced
+point-in-time indicator frames. The default adapter causally normalizes its observed
+history at effective splits; previously emitted decisions remain unchanged. Sizing
+and fills always use raw prices. Receivables enter equity but never available cash
+or gross stock exposure. Benchmarks receive matching symbol-subset contracts;
+closed-episode statistics track split quantities and dividend income at entitlement.
+See [CORPORATE_ACTIONS.md](CORPORATE_ACTIONS.md) for financial conventions,
+availability requirements, boundary behavior and unsupported corporate actions.
 
 Settlement, liquidity, partial order fills, exact opening-auction availability,
 intraday risks and vendor truth remain outside the model. Daily zero-volume data

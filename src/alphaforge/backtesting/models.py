@@ -179,6 +179,15 @@ class Snapshot:
     unrealized_pnl: Decimal
     fees: Decimal
     positions: tuple[PositionValue, ...]
+    dividend_receivables: Decimal = ZERO
+    dividend_income: Decimal = ZERO
+
+
+@dataclass(frozen=True)
+class SplitNotice:
+    symbol: str
+    numerator: int
+    denominator: int
 
 
 @dataclass(frozen=True)
@@ -197,6 +206,8 @@ class CloseContext:
     session: date
     bars: Mapping[str, Bar]
     portfolio: Snapshot
+    applied_splits: tuple[SplitNotice, ...] = ()
+    indicator_bars: Mapping[str, Bar] | None = None
 
 
 @dataclass(frozen=True)
@@ -204,3 +215,4 @@ class Event:
     session: date
     kind: str
     order_id: str | None = None
+    action_id: str | None = None

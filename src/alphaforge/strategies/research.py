@@ -1,4 +1,4 @@
-"""Prefix-only strategies integrated with the unchanged Phase 2A engine."""
+"""Prefix-only strategies using audited execution and opt-in corporate-action accounting."""
 
 import hashlib
 import io
@@ -14,6 +14,7 @@ from pathlib import Path
 import exchange_calendars as xcals
 import pandas as pd
 
+from alphaforge.backtesting.contracts import CorporateData
 from alphaforge.backtesting.engine import BacktestEngine, BacktestResult
 from alphaforge.backtesting.execution import ExecutionCosts, RiskLimits
 from alphaforge.backtesting.metrics import BenchmarkCurve, compare_benchmark
@@ -155,7 +156,28 @@ class StrategyAdapter:
         if self.last_session is not None and context.session <= self.last_session:
             raise BacktestError("strategy context must advance strictly by session")
         self.last_session = context.session
-        for symbol, bar in context.bars.items():
+        input_bars = context.indicator_bars if context.indicator_bars is not None else context.bars
+        if set(input_bars) != set(context.bars) or any(
+            bar.session != context.session for bar in input_bars.values()
+        ):
+            raise BacktestError("indicator context must match current execution symbols/session")
+        if context.indicator_bars is None:
+            # Rebase only the already observed prefix, when a split becomes
+            # effective and known. Prior signal records remain immutable.
+            for split in context.applied_splits:
+                factor = Decimal(split.denominator) / split.numerator
+                self.history[split.symbol] = [
+                    replace(
+                        bar,
+                        open=bar.open * factor,
+                        high=bar.high * factor,
+                        low=bar.low * factor,
+                        close=bar.close * factor,
+                        volume=bar.volume / factor,
+                    )
+                    for bar in self.history.get(split.symbol, ())
+                ]
+        for symbol, bar in input_bars.items():
             self.history.setdefault(symbol, []).append(bar)
         regime = None
         if self.spec.regime is not None:
@@ -209,6 +231,7 @@ class StrategyAdapter:
                         self.costs,
                         position_values=projected_values,
                         symbol=symbol,
+                        noncash_assets=context.portfolio.dividend_receivables,
                     )
                     if available > 0 and projected_equity > 0
                     else 0
@@ -264,6 +287,7 @@ def _benchmark(
     limits: RiskLimits,
     costs: ExecutionCosts,
     strategy_result: BacktestResult,
+    corporate_data: CorporateData | None = None,
 ) -> BenchmarkResult:
     if symbol not in frames:
         return BenchmarkResult(
@@ -286,7 +310,12 @@ def _benchmark(
         return (OrderRequest(symbol, Side.BUY, quantity),) if quantity else ()
 
     result = BacktestEngine(limits, costs).run(
-        {symbol: frames[symbol]}, source, window.start, window.end, signal
+        {symbol: frames[symbol]},
+        source,
+        window.start,
+        window.end,
+        signal,
+        corporate_data=corporate_data.subset({symbol}) if corporate_data else None,
     )
     if not result.trades:
         return BenchmarkResult(
@@ -314,6 +343,7 @@ def run_research(
     *,
     limits: RiskLimits | None = None,
     costs: ExecutionCosts | None = None,
+    corporate_data: CorporateData | None = None,
 ) -> ResearchResult:
     limits = limits if limits is not None else RiskLimits()
     costs = costs if costs is not None else ExecutionCosts()
@@ -339,12 +369,15 @@ def run_research(
         "caller_limits": limits,
         "effective_limits": effective,
         "costs": costs,
+        "corporate_data": corporate_data.description() if corporate_data else None,
     }
     provenance = capture_provenance(configuration, spec.strategy)
     adapter = StrategyAdapter(spec, window, effective, costs)
-    result = BacktestEngine(effective, costs).run(inputs, source, window.start, window.end, adapter)
+    result = BacktestEngine(effective, costs).run(
+        inputs, source, window.start, window.end, adapter, corporate_data=corporate_data
+    )
     references = tuple(
-        _benchmark(symbol, inputs, source, window, limits, costs, result)
+        _benchmark(symbol, inputs, source, window, limits, costs, result, corporate_data)
         for symbol in ("SPY", "QQQ")
     )
     hashes = []

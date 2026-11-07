@@ -185,12 +185,20 @@ quotes. Total-return-adjusted close also incorporates distributions. Both adjust
 price bases are explicitly rejected, and a declared Yahoo/yfinance provider is
 rejected even if labelled raw. No automatic conversion or renaming is provided.
 
-Full corporate-action simulation is deferred. Any nonzero `stock_splits`,
-`dividends` or `capital_gains` in the entire input interval causes
-`UnsupportedDataError` before signals, fills or P&L. This deliberately prevents
-artificial split P&L and duplicate dividend adjustment; tests verify rejection
-rather than claim successful action simulation. Listing changes, fractional split
-entitlements, dividend payment dates/receivables and cash in lieu are unsupported.
+The default Phase 2A path still rejects any nonzero embedded `stock_splits`,
+`dividends` or `capital_gains` before signals, fills or P&L. Phase 2C adds an
+explicit, separate `corporate_data` contract for raw execution frames plus a
+verified action schedule; embedded action columns must still be zero. Supported
+integer-result splits and ordinary USD cash dividends use the existing ledger.
+See [CORPORATE_ACTIONS.md](CORPORATE_ACTIONS.md) for schemas, ordering, hand-worked
+examples and unsupported cases. Yahoo rejection is unchanged.
+
+With that opt-in contract, equity additionally includes unpaid dividend receivables
+and reconciles to initial cash plus trading realized/unrealized P&L plus dividend
+income. Receivables are not buying power or stock exposure. Splits preserve total
+booked cost and re-anchor the remaining allocation pool in new share units.
+Payment converts a receivable to cash, never adding income a second time. The
+Phase 2A identities above remain exact when these additional balances are zero.
 
 ## Reporting and reproducibility
 
