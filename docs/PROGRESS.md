@@ -1,5 +1,136 @@
 # Progress
 
+## Phase 2D-D — canonical comparison audit remediation, 2026-11-07
+
+Verified Darwin, clean `feature/phase2dd-admission-adapter` at `56b125d`, and
+unchanged main at `1ba8803`. Read AGENTS and the independent Low-severity finding,
+then created `fix/phase2dd-audit`. No real credential values or network endpoints
+were accessed.
+
+Reproduced the MSFT defect before editing implementation: replace normalized rate
+string `"0.75"` with JSON number `0.75` and recompute dependent hashes; inspection
+incorrectly returned RESEARCH_ONLY. The first 41 added cases ran against the old
+implementation: **26 failed, 15 passed, 85 deselected, 8 warnings, 0.96 seconds**.
+These include new policy/boundary checks as well as the original reproduction.
+
+Replaced Decimal-to-string fallback with a deterministic type-tagged comparison
+encoding for JSON strings, numbers, booleans, null, arrays and objects. Bounded
+int/Decimal numbers use exact sign/coefficient/exponent tuples, removing trailing
+zeros without context-dependent arithmetic. Numerically equal representations
+and signed zero agree; strings remain distinct from numbers. Unsupported types,
+binary floats, nonfinite values and out-of-bound precision/exponents fail closed.
+The original MSFT mutation now returns REJECTED / normalized_divergence. Captured
+bytes, artifact hashes and acquisition times are not rewritten. Dataset identity
+keeps its existing JSON-native encoding, with a separate compatibility assertion.
+
+Actual verification using the existing locked Python 3.12 environment:
+
+- Final new regressions: **42 passed, 85 deselected, 18 warnings, 0.67 seconds**.
+  Cases cover the full evidence mutation, JSON types, nested financial records,
+  exact numeric equivalence/distinctions, large integers, extreme exponents,
+  hostile Decimal contexts, unsupported values and stable dataset identities.
+- An independent Fraction oracle agreed for **169 numeric pairs** at Decimal
+  precision 3 and exponent bounds +/-9, including 64-bit-plus integers and
+  Decimal exponents +/-1000. No float conversion or production hash was the oracle.
+- Full `PYTHONPATH=src .venv/bin/python -B -m pytest -q -p no:cacheprovider`:
+  **928 passed, 2,110 warnings, 59.76 seconds**. All previous 886 cases remain;
+  the original 801 tests are byte-identical to main. AST comparison confirms all
+  30 existing admission test functions are unchanged. Warnings remain existing,
+  unsuppressed exchange_calendars/NumPy generic-timedelta deprecations.
+- Ruff lint/format and `git diff --check` passed. Final formatting changed only
+  line wrapping in the added test. No dependencies or lockfile changed.
+- Rebuilt the existing non-editable local project package offline with
+  `UV_NO_EDITABLE=1 uv run --offline --locked --reinstall-package alphaforge
+  python -m pytest -q`: **928 passed, 2,110 warnings, 53.81 seconds**. All 39
+  installed Python files match source bytes; no dependency download was needed.
+
+Only admission comparison/identity serialization, its tests, ADMISSION documentation
+and this progress record changed. Ledgers, strategies, execution/admission guards,
+provider verifiers, publication, ingestion and configs are unchanged. Historical
+first availability/authenticity stay UNVERIFIED; no execution permission is issued.
+The documented concurrent-filesystem boundary and existing vendor/date/currency/
+volume evidence gaps remain. No push, PR, merge, purchase, broker call, trade or
+Phase 3 work occurred. Recommend independent focused verification before PR #7;
+this remediation does not itself assert independent approval.
+
+## Phase 2D-D — read-only evidence admission inspection, 2026-11-07
+
+Verified Darwin, clean main synchronized with freshly fetched origin/main at
+`1ba880371f2836dc84dd5592dc8a6f948e277c05` (Phase 2D-C merged through PR #6).
+Read AGENTS, existing execution/action/indicator contracts, verifier/publication
+code, relevant tests and documentation. Created `feature/phase2dd-admission-adapter`
+from that baseline. No financial or execution interface change was required.
+
+Added `verification.admission` with frozen request, decision, evidence-reference
+and event-timing records. Explicit states are REJECTED and descriptive
+RESEARCH_ONLY; EXECUTION_VERIFIED is reserved and cannot be constructed as a
+Phase 2D-D decision. Execution eligibility is always false. The adapter returns
+no frames, executable contracts or action schedules and is not connected to the
+historical engine/research entry points. Those existing fail-closed guards remain
+authoritative even for manually constructed contracts and forged source labels.
+
+Inspection requires an isolated run directory, final COMPLETE marker, exact
+inventory, bounded regular files, valid hashes, known legacy/v1 schemas and safe
+paths without symlinks. PENDING, FAILED, malformed/ambiguous evidence and unsafe
+paths are rejected. Provider pages are rebuilt in memory using existing bounded
+JSON/numeric primitives; pagination, source/convention, query/time/provenance and
+normalized/report consistency are checked without network, credential access or
+filesystem writes. The hardened publisher and credential scanner are unchanged.
+
+Prices reuse the existing XNYS/OHLCV validator and require exact requested sessions,
+exact integer volumes and normalized Parquet agreement. Scheduled closes, DST,
+early closes and next New York midnight are recomputed separately. Vendor daily
+finalization remains unverified; missing old completion metadata is not repaired.
+Company actions reuse existing normalization and issuer comparisons, reject
+conflicts/missing required fields and retain process-date versus economic-date
+distinctions. Issuer dates for the target event are never attached to another
+quarter's event. The shared helper and sidecar identify different source files;
+their source hashes are validated separately rather than incorrectly equated.
+
+Every decision binds request/content identity, fixed source identifiers, artifact
+references, timestamps and limitations. Optional independently retained manifest
+pins detect otherwise consistent local provenance rewrites. A newly calculated
+hash, self-consistent fabricated package, COMPLETE marker or claimed acquisition
+mode does not authenticate a vendor. Historical first availability/authenticity
+remain UNVERIFIED; unknown timestamps stay absent. Action coverage, NVDA date/
+due-bill semantics, MSFT currency/declaration/gross-net uncertainties and SPY volume
+differences remain explicit. No source discrepancy or vendor data was changed.
+
+Actual verification:
+
+- New deterministic/adversarial tests: **85 passed, 503 warnings, 11.87 seconds**.
+  Tests exercise hashes/pins, forged reports/manifests, incomplete publications,
+  paths/symlinks, duplicate JSON/events/sessions, missing/invalid observations,
+  early close/DST, raw/normalized divergence, event date/ratio/currency issues,
+  schema versions, future availability claims, read-only byte preservation and
+  historical engine rejection before ledger/callback construction.
+- Full `PYTHONPATH=src .venv/bin/python -B -m pytest -q -p no:cacheprovider`:
+  **886 passed, 2,102 warnings, 60.53 seconds**. All 801 baseline tests remain
+  unchanged/passing. Warnings are existing unsuppressed exchange_calendars/NumPy
+  timedelta deprecations, triggered by the additional calendar-based checks.
+- Ruff lint and format checks passed. No dependencies or lockfile changed.
+- Rebuilt only the local project package offline with the locked environment;
+  all 39 installed Python files match the tested worktree byte-for-byte. The new
+  adapter imports from the separate site-packages installation without PYTHONPATH.
+- Independently inspected the existing captured NVDA and MSFT packages: both
+  REJECTED/failed_publication. The captured SPY package is REJECTED with
+  daily_completion_evidence_missing. Forged EXECUTION_VERIFIED source labels
+  reached no callbacks. Hashes of all 14 original files remained unchanged.
+- Ledger, strategies, sizing, orders, risk, admission guard, existing verifier/
+  publication modules, ingestion, configuration and all baseline tests are
+  byte-identical to main. .env is ignored/untracked and its contents were not read.
+
+See `docs/ADMISSION.md` for the architecture, consumer restrictions, reason codes,
+version compatibility, temporal axes and security assumptions. No live API,
+broker, purchase, trade, push, PR, merge or Phase 3 action was performed.
+
+Remaining limits: structural research inspection is not independent market truth
+or causal backtest permission. Fully rewritten unpinned evidence cannot be
+authenticated. Static path/no-follow checks do not sandbox hostile concurrent
+filesystem/process mutation or native Parquet exploits. Recommend independent
+Astra review of these boundaries and adversarial tests before any PR; no
+independent approval of Phase 2D-D or historical execution is implied here.
+
 ## Phase 2D-C — mixed-escape and final-marker remediation, 2026-11-07
 
 Continued on clean `fix/phase2dc-audit` at `6b3699e`, with main `5224357`
