@@ -121,7 +121,7 @@ class ExecutionSimulator:
             + direction * reference * request.quantity
         )
         gross = sum(projected_values.values(), Decimal(0))
-        equity = projected_cash + gross
+        equity = projected_cash + gross + current.dividend_receivables
         # Buys must satisfy every limit. Sales can reduce a passive breach, but
         # cannot introduce or worsen one (including through fees on other holdings).
         buying = request.side == Side.BUY

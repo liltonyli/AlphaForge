@@ -9,7 +9,7 @@ merged Phase 2A and financial fixes `03d0f30`. Work is on
 
 The `alphaforge.strategies` package adds fixed-configuration research models,
 indicators, a descriptive regime filter, sizing, evaluation and report composition.
-It reuses the unchanged Phase 2A engine, accounting, risk checks and reporting.
+It reuses the audited Phase 2A accounting and risk checks with explicit simulation admission.
 There is no live order API, broker, download, optimization or parameter search.
 Capital defaults to USD 2,000; the development budget remains separate and no
 spending is authorized. The universe remains SPY, QQQ, NVDA, AMD and MSFT.
@@ -18,7 +18,12 @@ spending is authorized. The universe remains SPY, QQQ, NVDA, AMD and MSFT.
 from pathlib import Path
 
 from alphaforge.backtesting.models import DataSource, PriceBasis
-from alphaforge.strategies import MovingAverageTrend, ResearchSpec, ResearchWindow, run_research
+from alphaforge.strategies import (
+    MovingAverageTrend,
+    ResearchSpec,
+    ResearchWindow,
+    run_synthetic_research,
+)
 from alphaforge.strategies.research import write_research_report
 
 # frames must already contain validated raw, action-free daily observations.
@@ -26,12 +31,17 @@ from alphaforge.strategies.research import write_research_report
 source = DataSource("synthetic", "my-explicit-fixture-v1", PriceBasis.RAW, True)
 window = ResearchWindow("2024-01-02", "2024-05-01", holdout_start="2027-01-01")
 spec = ResearchSpec(MovingAverageTrend(), symbols=("SPY", "QQQ"))
-result = run_research(frames, source, window, spec)
+result = run_synthetic_research(frames, source, window, spec)
 ```
 
 Use `write_research_report(result, Path("reports/my-research"))` to export locally.
 The output argument is a container for isolated exports; use the returned
 `reports/my-research/run-<id>/research.json` path to locate this report.
+Historical `run_research` remains fail-closed even with self-declared source labels
+or contracts: no independently approved historical adapter exists. Synthetic entry
+points are explicitly illustrative; they do not authenticate the origin of supplied
+numbers. See the trust boundary in `CORPORATE_ACTIONS.md`.
+
 No existing CLI or data configuration is changed. Library callers provide frames,
 source/version metadata, an explicit date window, optional Phase 2A `RiskLimits`
 and `ExecutionCosts`, and a frozen dataclass strategy configuration.
@@ -163,11 +173,21 @@ required compatibility column but is not a strategy context or executable price.
 
 **Current Yahoo history cannot be realistically executed by this engine.** Split-
 and distribution-adjusted prices, declared Yahoo/yfinance sources, and any nonzero
-split/dividend/capital-gain event are explicitly rejected by Phase 2A. No adapter
+embedded split/dividend/capital-gain event are explicitly rejected. No adapter
 renames adjusted columns or invents actions/quotes. Standalone indicators can
 describe a supplied research-price series, but that is not a realistic executable
 backtest or a point-in-time information guarantee. Demonstrations use synthetic
 raw fixtures with explicit provider/version labels and zero synthetic actions.
+
+Phase 2C extends `run_synthetic_research(..., corporate_data=...)` with a separate explicit
+action schedule, evidenced raw execution frames and optional separately evidenced
+point-in-time indicator frames. The default adapter causally normalizes its observed
+history at effective splits; previously emitted decisions remain unchanged. Sizing
+and fills always use raw prices. Receivables enter equity but never available cash
+or gross stock exposure. Benchmarks receive matching symbol-subset contracts;
+closed-episode statistics track split quantities and dividend income at entitlement.
+See [CORPORATE_ACTIONS.md](CORPORATE_ACTIONS.md) for financial conventions,
+availability requirements, boundary behavior and unsupported corporate actions.
 
 Settlement, liquidity, partial order fills, exact opening-auction availability,
 intraday risks and vendor truth remain outside the model. Daily zero-volume data
@@ -220,7 +240,8 @@ or removed. Missing/unfilled comparisons remain explicit with a reason; absent
 benchmarks have no copied artifact directory in the new run.
 
 Files are first written under `.incomplete-*` in the same output container. A
-`COMPLETE.json` manifest records the export ID, UTC report-generation timestamp,
+`COMPLETE.json` manifest records the predefined expected artifact inventory, export ID,
+UTC report-generation timestamp,
 and SHA-256 of every other artifact. Only then is the directory renamed atomically
 to `run-<uuid>`. A valid published report requires **both** the `run-*` directory
 name and a complete, matching manifest. Never discover results by recursively

@@ -14,7 +14,7 @@ from alphaforge.strategies.regimes import RegimeConfig
 from alphaforge.strategies.research import (
     ResearchSpec,
     ResearchWindow,
-    run_research,
+    run_synthetic_research,
     write_research_report,
 )
 
@@ -61,7 +61,7 @@ def main() -> None:
             if isinstance(strategy, MovingAverageTrend)
             else None,
         )
-        result = run_research(
+        result = run_synthetic_research(
             frames,
             source,
             window,

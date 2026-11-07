@@ -1,20 +1,24 @@
-"""Prefix-only strategies integrated with the unchanged Phase 2A engine."""
+"""Prefix-only strategies using audited execution and opt-in corporate-action accounting."""
 
 import hashlib
 import io
 import json
-import tempfile
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import exchange_calendars as xcals
 import pandas as pd
 
-from alphaforge.backtesting.engine import BacktestEngine, BacktestResult
+from alphaforge.backtesting.contracts import CorporateData
+from alphaforge.backtesting.engine import (
+    BacktestEngine,
+    BacktestResult,
+    _historical_preflight,
+    _require_synthetic_source,
+)
 from alphaforge.backtesting.execution import ExecutionCosts, RiskLimits
 from alphaforge.backtesting.metrics import BenchmarkCurve, compare_benchmark
 from alphaforge.backtesting.models import (
@@ -29,7 +33,8 @@ from alphaforge.backtesting.models import (
     money,
     price,
 )
-from alphaforge.backtesting.reporting import write_report
+from alphaforge.backtesting.publication import publish_report
+from alphaforge.backtesting.reporting import _report_artifacts, _write_report
 from alphaforge.data.validation import expected_sessions
 from alphaforge.strategies.base import Decision, SignalRecord, Strategy, Target
 from alphaforge.strategies.evaluation import Measure, evaluate
@@ -155,7 +160,28 @@ class StrategyAdapter:
         if self.last_session is not None and context.session <= self.last_session:
             raise BacktestError("strategy context must advance strictly by session")
         self.last_session = context.session
-        for symbol, bar in context.bars.items():
+        input_bars = context.indicator_bars if context.indicator_bars is not None else context.bars
+        if set(input_bars) != set(context.bars) or any(
+            bar.session != context.session for bar in input_bars.values()
+        ):
+            raise BacktestError("indicator context must match current execution symbols/session")
+        if context.indicator_bars is None:
+            # Rebase only the already observed prefix, when a split becomes
+            # effective and known. Prior signal records remain immutable.
+            for split in context.applied_splits:
+                factor = Decimal(split.denominator) / split.numerator
+                self.history[split.symbol] = [
+                    replace(
+                        bar,
+                        open=bar.open * factor,
+                        high=bar.high * factor,
+                        low=bar.low * factor,
+                        close=bar.close * factor,
+                        volume=bar.volume / factor,
+                    )
+                    for bar in self.history.get(split.symbol, ())
+                ]
+        for symbol, bar in input_bars.items():
             self.history.setdefault(symbol, []).append(bar)
         regime = None
         if self.spec.regime is not None:
@@ -209,6 +235,7 @@ class StrategyAdapter:
                         self.costs,
                         position_values=projected_values,
                         symbol=symbol,
+                        noncash_assets=context.portfolio.dividend_receivables,
                     )
                     if available > 0 and projected_equity > 0
                     else 0
@@ -264,6 +291,7 @@ def _benchmark(
     limits: RiskLimits,
     costs: ExecutionCosts,
     strategy_result: BacktestResult,
+    corporate_data: CorporateData | None = None,
 ) -> BenchmarkResult:
     if symbol not in frames:
         return BenchmarkResult(
@@ -285,8 +313,13 @@ def _benchmark(
         )
         return (OrderRequest(symbol, Side.BUY, quantity),) if quantity else ()
 
-    result = BacktestEngine(limits, costs).run(
-        {symbol: frames[symbol]}, source, window.start, window.end, signal
+    result = BacktestEngine(limits, costs).run_synthetic(
+        {symbol: frames[symbol]},
+        source,
+        window.start,
+        window.end,
+        signal,
+        corporate_data=corporate_data.subset({symbol}) if corporate_data else None,
     )
     if not result.trades:
         return BenchmarkResult(
@@ -314,7 +347,23 @@ def run_research(
     *,
     limits: RiskLimits | None = None,
     costs: ExecutionCosts | None = None,
+    corporate_data: CorporateData | None = None,
 ) -> ResearchResult:
+    """Historical research is closed until an independently reviewed adapter exists."""
+    _historical_preflight(frames, source, window.start, window.end, corporate_data)
+
+
+def run_synthetic_research(
+    frames: Mapping[str, pd.DataFrame],
+    source: DataSource,
+    window: ResearchWindow,
+    spec: ResearchSpec,
+    *,
+    limits: RiskLimits | None = None,
+    costs: ExecutionCosts | None = None,
+    corporate_data: CorporateData | None = None,
+) -> ResearchResult:
+    _require_synthetic_source(source)
     limits = limits if limits is not None else RiskLimits()
     costs = costs if costs is not None else ExecutionCosts()
     if not set(spec.symbols).issubset(frames):
@@ -329,6 +378,7 @@ def run_research(
     )
     inputs = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
     configuration = {
+        "execution_mode": "synthetic_demonstration_only",
         "strategy_implementation": type(spec.strategy).__module__
         + "."
         + type(spec.strategy).__qualname__,
@@ -339,12 +389,15 @@ def run_research(
         "caller_limits": limits,
         "effective_limits": effective,
         "costs": costs,
+        "corporate_data": corporate_data.description() if corporate_data else None,
     }
     provenance = capture_provenance(configuration, spec.strategy)
     adapter = StrategyAdapter(spec, window, effective, costs)
-    result = BacktestEngine(effective, costs).run(inputs, source, window.start, window.end, adapter)
+    result = BacktestEngine(effective, costs).run_synthetic(
+        inputs, source, window.start, window.end, adapter, corporate_data=corporate_data
+    )
     references = tuple(
-        _benchmark(symbol, inputs, source, window, limits, costs, result)
+        _benchmark(symbol, inputs, source, window, limits, costs, result, corporate_data)
         for symbol in ("SPY", "QQQ")
     )
     hashes = []
@@ -391,33 +444,21 @@ def write_research_report(result: ResearchResult, output: Path) -> Path:
     Interrupted attempts stay under .incomplete-* and are never valid reports.
     Consumers require a run-* directory AND COMPLETE.json with artifact hashes.
     """
-    output.mkdir(parents=True, exist_ok=True)
-    identifier = uuid.uuid4().hex
-    staging = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=output))
-    generated = datetime.now(UTC).isoformat()
-    _write_research_report(result, staging, identifier, generated)
-    artifacts = {
-        str(path.relative_to(staging)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(staging.rglob("*"))
-        if path.is_file()
-    }
-    (staging / "COMPLETE.json").write_text(
-        json.dumps(
-            {
-                "status": "complete",
-                "run_id": identifier,
-                "report_generated_at_utc": generated,
-                "artifacts_sha256": artifacts,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    published = output / f"run-{identifier}"
-    if published.exists():
-        raise BacktestError("report identity collision; previous report preserved")
-    staging.rename(published)
+    _require_synthetic_source(result.backtest.source)
+    expected = {"research.json", "signals.json"}
+    expected.update("strategy/" + name for name in _report_artifacts(result.backtest))
+    for reference in result.benchmarks:
+        if reference.backtest is not None:
+            _require_synthetic_source(reference.backtest.source)
+            expected.update(
+                f"benchmarks/{reference.symbol}/" + name
+                for name in _report_artifacts(reference.backtest)
+            )
+
+    def writer(staging: Path, identifier: str, generated: str) -> None:
+        _write_research_report(result, staging, identifier, generated)
+
+    published = publish_report(output, expected, writer)
     return published / "research.json"
 
 
@@ -426,11 +467,11 @@ def _write_research_report(
 ) -> None:
     provenance = json.loads(result.provenance_json)
     configuration = provenance["configuration"]
-    write_report(result.backtest, output / "strategy")
+    _write_report(result.backtest, output / "strategy")
     comparisons = []
     for reference in result.benchmarks:
         if reference.backtest is not None:
-            write_report(reference.backtest, output / "benchmarks" / reference.symbol)
+            _write_report(reference.backtest, output / "benchmarks" / reference.symbol)
         comparisons.append(
             {
                 "symbol": reference.symbol,

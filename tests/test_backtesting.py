@@ -55,7 +55,7 @@ def scheduled(plan):
 
 
 def run(plan=None, frames=None, costs=None, limits=None):
-    return BacktestEngine(limits, costs).run(
+    return BacktestEngine(limits, costs).run_synthetic(
         {"SPY": synthetic_frame()} if frames is None else frames,
         SOURCE,
         START,
@@ -274,7 +274,7 @@ def test_invalid_prices_abort_before_signals(column, value):
     frame.loc[2, column] = value
     called = []
     with pytest.raises(DataValidationError):
-        BacktestEngine().run({"SPY": frame}, SOURCE, START, END, called.append)
+        BacktestEngine().run_synthetic({"SPY": frame}, SOURCE, START, END, called.append)
     assert not called
 
 
@@ -315,14 +315,14 @@ def test_unsupported_corporate_actions_rejected_before_any_pnl(column, value):
     frame.loc[2, column] = value
     calls = []
     with pytest.raises(UnsupportedDataError, match="unsupported"):
-        BacktestEngine().run({"SPY": frame}, SOURCE, START, END, calls.append)
+        BacktestEngine().run_synthetic({"SPY": frame}, SOURCE, START, END, calls.append)
     assert not calls  # No split-created P&L and no double-counted dividend can be reported.
 
 
 @pytest.mark.parametrize("basis", [PriceBasis.SPLIT_ADJUSTED, PriceBasis.TOTAL_RETURN])
 def test_adjusted_execution_prices_rejected(basis):
     with pytest.raises(UnsupportedDataError, match="raw executable"):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             {"SPY": synthetic_frame()},
             replace(SOURCE, price_basis=basis),
             START,
@@ -334,7 +334,7 @@ def test_adjusted_execution_prices_rejected(basis):
 @pytest.mark.parametrize("provider", ["Yahoo", "yfinance", "Yahoo via yfinance"])
 def test_yahoo_cannot_be_relabelled_raw(provider):
     with pytest.raises(UnsupportedDataError, match="Yahoo"):
-        BacktestEngine().run(
+        BacktestEngine().run_synthetic(
             {"SPY": synthetic_frame()},
             replace(SOURCE, provider=provider),
             START,
@@ -356,7 +356,7 @@ def test_close_context_is_immutable_and_contains_no_future_bars():
             context.portfolio.cash = D("100000")
         return [request()] if context.session == DAYS[0] else []
 
-    result = BacktestEngine().run({"SPY": synthetic_frame()}, SOURCE, START, END, signal)
+    result = BacktestEngine().run_synthetic({"SPY": synthetic_frame()}, SOURCE, START, END, signal)
     assert tuple(seen) == DAYS
     assert result.snapshots[0].cash == 2000  # Signal cannot mutate first-session holdings.
     day_events = [event.kind for event in result.events if event.session == DAYS[1]]
@@ -372,7 +372,7 @@ def test_frame_mutation_during_signal_cannot_rewrite_prepared_future():
             return [request()]
         return []
 
-    result = BacktestEngine().run({"SPY": frame}, SOURCE, START, END, signal)
+    result = BacktestEngine().run_synthetic({"SPY": frame}, SOURCE, START, END, signal)
     assert result.trades[0].fill.execution_price == 10
 
 
@@ -384,8 +384,10 @@ def test_repeated_runs_and_decimal_context_are_deterministic():
         context.rounding = ROUND_DOWN
         assert baseline == run(plan, costs=ExecutionCosts(D("0.01"), D("0.002"), D("1.5")))
     engine = BacktestEngine()
-    first = engine.run({"SPY": synthetic_frame()}, SOURCE, START, END, scheduled(plan))
-    assert first == engine.run({"SPY": synthetic_frame()}, SOURCE, START, END, scheduled(plan))
+    first = engine.run_synthetic({"SPY": synthetic_frame()}, SOURCE, START, END, scheduled(plan))
+    assert first == engine.run_synthetic(
+        {"SPY": synthetic_frame()}, SOURCE, START, END, scheduled(plan)
+    )
 
 
 def test_known_return_and_drawdown_include_initial_equity_anchor():
@@ -415,7 +417,7 @@ def test_report_artifacts_and_decimal_serialization(tmp_path):
         "Synthetic benchmark", D("2000"), tuple((day, D("2000")) for day in DAYS)
     )
     output = tmp_path / "reports"
-    write_report(result, output, benchmark)
+    output = write_report(result, output, benchmark).parent
     summary = json.loads((output / "summary.json").read_text())
     assert summary["label"] == "Illustrative synthetic backtest"
     assert D(summary["performance"]["total_return"]) == D("0.01")
@@ -424,6 +426,7 @@ def test_report_artifacts_and_decimal_serialization(tmp_path):
     assert (output / "equity.png").read_bytes().startswith(b"\x89PNG")
     assert len((output / "equity.csv").read_text().splitlines()) == 5
     assert {path.name for path in output.iterdir()} == {
+        "COMPLETE.json",
         "summary.json",
         "orders.json",
         "trades.json",
@@ -515,7 +518,9 @@ def test_close_signal_uses_tomorrows_open_after_a_gap():
 
 def test_invalid_callback_output_fails_explicitly():
     with pytest.raises(BacktestError, match="OrderRequest"):
-        BacktestEngine().run({"SPY": synthetic_frame()}, SOURCE, START, END, lambda ctx: ["buy"])
+        BacktestEngine().run_synthetic(
+            {"SPY": synthetic_frame()}, SOURCE, START, END, lambda ctx: ["buy"]
+        )
 
 
 @pytest.mark.parametrize("values", [[], [D("NaN")], [D("-1")]])
@@ -531,7 +536,8 @@ def test_synthetic_inputs_require_illustrative_label():
 
 def test_report_repeated_exports_are_byte_identical(tmp_path):
     result = run({DAYS[0]: [request()]})
-    write_report(result, tmp_path / "a")
-    write_report(result, tmp_path / "b")
-    for artifact in (tmp_path / "a").iterdir():
-        assert artifact.read_bytes() == (tmp_path / "b" / artifact.name).read_bytes()
+    first = write_report(result, tmp_path / "a").parent
+    second = write_report(result, tmp_path / "b").parent
+    for artifact in first.iterdir():
+        if artifact.name != "COMPLETE.json":  # publication identity/time intentionally differ
+            assert artifact.read_bytes() == (second / artifact.name).read_bytes()

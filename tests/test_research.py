@@ -32,7 +32,7 @@ from alphaforge.strategies.research import (
     ResearchSpec,
     ResearchWindow,
     StrategyAdapter,
-    run_research,
+    run_synthetic_research,
     write_research_report,
 )
 from alphaforge.strategies.sizing import Allocation, entry_size
@@ -100,7 +100,7 @@ def window(data):
 def research(model=None, data=None, **kwargs):
     data = frame() if data is None else data
     spec = ResearchSpec(FixedTarget() if model is None else model, allocation=ALLOCATION)
-    return run_research({"SPY": data}, SOURCE, window(data), spec, **kwargs)
+    return run_synthetic_research({"SPY": data}, SOURCE, window(data), spec, **kwargs)
 
 
 def test_known_trend_warmup_and_next_open_not_current_close():
@@ -168,7 +168,7 @@ def test_regime_prefix_is_causal_and_filter_blocks_unready_or_bearish_entries():
         regime=RegimeConfig(3, 2, 3, D(100)),
         permitted_regimes=(Regime.BULLISH,),
     )
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     assert not result.backtest.trades
     assert all(record.effective_target == Target.FLAT for record in result.signals)
     assert result.signals[-1].regime == Regime.BEARISH
@@ -180,7 +180,7 @@ def test_regime_reference_is_spy_not_the_traded_symbol():
     spec = ResearchSpec(
         FixedTarget(), symbols=("QQQ",), allocation=ALLOCATION, regime=RegimeConfig(3, 2, 3, D(100))
     )
-    result = run_research({"SPY": spy, "QQQ": qqq}, SOURCE, window(spy), spec)
+    result = run_synthetic_research({"SPY": spy, "QQQ": qqq}, SOURCE, window(spy), spec)
     assert not result.backtest.trades
     assert result.signals[-1].regime == Regime.BEARISH
 
@@ -190,7 +190,7 @@ def test_regime_filter_exits_existing_exposure():
     spec = ResearchSpec(
         FixedTarget(), allocation=ALLOCATION, regime=RegimeConfig(3, 2, 3, D(100), D("0.001"))
     )
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     assert any(record.regime == Regime.BULLISH for record in result.signals)
     assert any(trade.fill.order.request.side == "sell" for trade in result.backtest.trades)
 
@@ -215,7 +215,7 @@ def test_multiple_symbols_reserve_estimated_cash_and_use_deterministic_order():
     spec = ResearchSpec(
         FixedTarget(), symbols=("SPY", "QQQ"), allocation=Allocation(D(1), 100, D(2000))
     )
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": data, "QQQ": frame([100, 100, 100], "QQQ")}, SOURCE, window(data), spec
     )
     first = [record for record in result.signals if record.session == data.date.iloc[0].date()]
@@ -226,7 +226,7 @@ def test_multiple_symbols_reserve_estimated_cash_and_use_deterministic_order():
 def test_unsupported_next_open_gap_remains_a_logged_rejection_not_a_fill():
     data = frame([10, 30, 30], opens=[10, 30, 30])
     spec = ResearchSpec(FixedTarget(), allocation=Allocation(D(1), 1000, D(2000)))
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     assert result.signals[0].quantity == 200
     assert result.backtest.orders[0].status == "rejected"
     assert result.backtest.orders[0].order.order_id == result.signals[0].order_id
@@ -237,7 +237,7 @@ def test_exit_target_persists_across_order_size_limited_partial_sales():
     # A changing order notional cap need not be bypassed to flatten an episode.
     data = frame([10, 10, 30, 30, 30, 30, 30])
     spec = ResearchSpec(OneRound(), allocation=Allocation(D(1), 10, D(100)))
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     sales = [
         trade.fill.order.request.quantity
         for trade in result.backtest.trades
@@ -302,7 +302,7 @@ def test_undefined_statistics_are_explicit_not_zero_or_infinity():
 def test_spy_and_qqq_benchmarks_use_same_costs_and_next_open_policy():
     data = frame([10, 11, 12, 13], opens=[10, 10, 11, 12])
     costs = ExecutionCosts(flat_fee=D(1), slippage_bps=D(10))
-    result = run_research(
+    result = run_synthetic_research(
         {"SPY": data, "QQQ": frame([20, 21, 22, 23], "QQQ", opens=[20, 20, 21, 22])},
         SOURCE,
         window(data),
@@ -349,7 +349,7 @@ def test_corporate_actions_remain_explicitly_unsupported(column):
 def test_adjusted_prices_are_not_relabelled_for_execution(source):
     data = frame()
     with pytest.raises(UnsupportedDataError):
-        run_research({"SPY": data}, source, window(data), ResearchSpec(FixedTarget()))
+        run_synthetic_research({"SPY": data}, source, window(data), ResearchSpec(FixedTarget()))
 
 
 @pytest.mark.parametrize("defect", ["missing", "duplicate", "nan", "nonfinite", "negative"])
@@ -365,7 +365,7 @@ def test_invalid_data_cannot_be_silently_repaired(defect):
             defect
         ]
     with pytest.raises(DataValidationError):
-        run_research({"SPY": data}, SOURCE, request_window, ResearchSpec(FixedTarget()))
+        run_synthetic_research({"SPY": data}, SOURCE, request_window, ResearchSpec(FixedTarget()))
 
 
 def test_holdout_is_reserved_and_extra_future_rows_are_not_silently_sliced():
@@ -374,17 +374,17 @@ def test_holdout_is_reserved_and_extra_future_rows_are_not_silently_sliced():
     data = frame()
     short = window(data.iloc[:2])
     with pytest.raises(DataValidationError, match="unexpected"):
-        run_research({"SPY": data}, SOURCE, short, ResearchSpec(FixedTarget()))
+        run_synthetic_research({"SPY": data}, SOURCE, short, ResearchSpec(FixedTarget()))
 
 
 def test_repeated_runs_and_reports_are_reproducible_without_future_state(tmp_path):
     data = frame([10, 9, 8, 9, 10, 12])
     spec = ResearchSpec(RSIMeanReversion(2), allocation=ALLOCATION)
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     with localcontext() as context:
         context.prec = 6
         context.rounding = ROUND_DOWN
-        repeated = run_research({"SPY": data}, SOURCE, window(data), spec)
+        repeated = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     assert result == repeated
     first = write_research_report(result, tmp_path / "a")
     second = write_research_report(repeated, tmp_path / "b")
@@ -427,8 +427,8 @@ def test_invalid_research_configuration(factory):
 def test_five_symbol_support_and_symbol_order_do_not_change_execution():
     frames = {symbol: frame([10, 10, 10], symbol) for symbol in UNIVERSE}
     spec = ResearchSpec(FixedTarget(), symbols=UNIVERSE)
-    result = run_research(frames, SOURCE, window(frames["SPY"]), spec)
-    reverse = run_research(
+    result = run_synthetic_research(frames, SOURCE, window(frames["SPY"]), spec)
+    reverse = run_synthetic_research(
         dict(reversed(list(frames.items()))),
         SOURCE,
         window(frames["SPY"]),
@@ -470,7 +470,7 @@ def test_adapter_rejects_future_bar_and_nonchronological_context():
 def test_partial_sales_contribute_one_completed_round_trip():
     data = frame([10, 10, 30, 30, 30, 30, 30])
     spec = ResearchSpec(OneRound(), allocation=Allocation(D(1), 10, D(100)))
-    result = run_research({"SPY": data}, SOURCE, window(data), spec)
+    result = run_synthetic_research({"SPY": data}, SOURCE, window(data), spec)
     assert result.metrics["executed_fills"] == 5
     assert result.metrics["closed_round_trips"] == 1
     assert result.metrics["win_rate_closed_round_trips"].value == 1

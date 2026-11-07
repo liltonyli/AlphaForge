@@ -50,7 +50,7 @@ def run_partition(buy_parts: list[int], sell_parts: list[int], value: float = 1.
         DAYS[0]: [OrderRequest("SPY", Side.BUY, q) for q in buy_parts],
         DAYS[1]: [OrderRequest("SPY", Side.SELL, q) for q in sell_parts],
     }
-    return BacktestEngine().run(
+    return BacktestEngine().run_synthetic(
         {"SPY": frame("SPY", value)},
         SOURCE,
         "2024-07-02",
@@ -74,7 +74,7 @@ def test_p1_existing_position_weight_reproduction():
     }
     result = BacktestEngine(
         RiskLimits(max_position_weight=D("0.5")), ExecutionCosts(flat_fee=D("1"))
-    ).run(
+    ).run_synthetic(
         {"SPY": frame("SPY", 99.95), "QQQ": frame("QQQ", 100)},
         SOURCE,
         "2024-07-02",
@@ -134,7 +134,7 @@ def test_fractional_cent_gain_is_not_lost_or_amplified(sell_parts):
         DAYS[0]: [OrderRequest("SPY", Side.BUY, 1000)],
         DAYS[1]: [OrderRequest("SPY", Side.SELL, q) for q in sell_parts],
     }
-    result = BacktestEngine().run(
+    result = BacktestEngine().run_synthetic(
         {"SPY": data},
         SOURCE,
         "2024-07-02",
@@ -204,15 +204,15 @@ def test_subcent_available_cash_is_preserved_and_cannot_be_overdrawn():
 def test_report_cash_rounding_discloses_and_preserves_residual(tmp_path):
     data = frame("SPY", 1.005)
     plan = {DAYS[0]: [OrderRequest("SPY", Side.BUY, 1)]}
-    result = BacktestEngine().run(
+    result = BacktestEngine().run_synthetic(
         {"SPY": data},
         SOURCE,
         "2024-07-02",
         "2024-07-09",
         lambda context: plan.get(context.session, ()),
     )
-    write_report(result, tmp_path)
-    presentation = json.loads((tmp_path / "summary.json").read_text())["final_cash_presentation"]
+    summary = write_report(result, tmp_path)
+    presentation = json.loads(summary.read_text())["final_cash_presentation"]
     assert D(presentation["exact"]) == D("1998.995")
     assert D(presentation["rounded_cents"]) == D("1999.00")
     assert D(presentation["retained_residual"]) == D("-0.005")
@@ -349,7 +349,7 @@ def test_engine_and_direct_execution_share_terminal_registry(monkeypatch):
         DAYS[0]: [OrderRequest("SPY", Side.BUY, 1), OrderRequest("QQQ", Side.BUY, 1)],
         DAYS[-1]: [OrderRequest("SPY", Side.SELL, 1)],
     }
-    result = BacktestEngine().run(
+    result = BacktestEngine().run_synthetic(
         {"SPY": frame("SPY", 10)},
         SOURCE,
         "2024-07-02",
@@ -380,7 +380,7 @@ def test_independent_hand_calculated_reconciliation():
     }
     result = BacktestEngine(
         RiskLimits(max_order_notional=D("10000")), ExecutionCosts(D("1"), D("0.10"), D("100"))
-    ).run(
+    ).run_synthetic(
         {"SPY": data},
         SOURCE,
         "2024-07-02",

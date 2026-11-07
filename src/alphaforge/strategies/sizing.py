@@ -39,6 +39,7 @@ def entry_size(
     *,
     position_values: Mapping[str, Decimal] | None = None,
     symbol: str | None = None,
+    noncash_assets: Decimal = Decimal(0),
 ) -> int:
     """Largest feasible estimate including fees/slippage, with logarithmic search.
 
@@ -48,16 +49,17 @@ def entry_size(
     """
     mark = price(close)
     equity, cash = number(equity), number(cash)
-    if not 0 <= cash <= equity:
-        raise BacktestError("sizing requires 0 <= cash <= equity")
+    noncash_assets = number(noncash_assets)
+    if cash < 0 or noncash_assets < 0 or cash + noncash_assets > equity:
+        raise BacktestError("sizing requires nonnegative cash/receivables within equity")
     values = {key: number(value) for key, value in (position_values or {}).items()}
     if position_values is not None and (
         not symbol
         or any(value < 0 for value in values.values())
-        or cash + sum(values.values()) != equity
+        or cash + noncash_assets + sum(values.values()) != equity
     ):
         raise BacktestError("projected positions must reconcile with equity and cash")
-    gross = equity - cash
+    gross = equity - cash - noncash_assets
     execution = price(mark * (1 + costs.slippage_bps / 10000))
     if cash <= 0 or equity <= 0:
         return 0

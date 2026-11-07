@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from types import MappingProxyType
 
+from alphaforge.backtesting.actions import ActionRecord, CashDividend, Receivable, Split
 from alphaforge.backtesting.models import (
     COST_TICK,
     ZERO,
@@ -26,7 +27,7 @@ from alphaforge.backtesting.models import (
 
 
 class Portfolio:
-    """Single-run ledger; all mutations go through atomic apply_fill checks."""
+    """Single-run ledger; fills and corporate actions validate before mutation."""
 
     def __init__(self, starting_cash: Decimal = Decimal("2000")) -> None:
         self._starting_cash = money(starting_cash)
@@ -34,7 +35,7 @@ class Portfolio:
             raise BacktestError("starting cash must be positive")
         self._cash = self._starting_cash
         self._positions: dict[str, Position] = {}
-        # Reset on buys only. Partial-sale allocations use this fixed pool rather
+        # Reset on buys and splits. Partial-sale allocations use this fixed pool rather
         # than repeatedly dividing an already rounded remaining cost.
         self._cost_pools: dict[str, tuple[Decimal, int]] = {}
         self._realized = ZERO
@@ -42,6 +43,11 @@ class Portfolio:
         self._orders: dict[str, Order] = {}
         self._order_states: dict[str, OrderStatus] = {}
         self._last_fill: date | None = None
+        self._action_ids: set[str] = set()
+        self._action_keys: set[tuple[str, str, date]] = set()
+        self._receivables: dict[str, Receivable] = {}
+        self._paid_dividends: set[str] = set()
+        self._dividend_income = ZERO
 
     @property
     def cash(self) -> Decimal:
@@ -54,6 +60,101 @@ class Portfolio:
     @property
     def positions(self) -> Mapping[str, Position]:
         return MappingProxyType(self._positions.copy())
+
+    @property
+    def receivables(self) -> Mapping[str, Receivable]:
+        return MappingProxyType(self._receivables.copy())
+
+    def _prepare_action(self, identifier: str, session: date, kind: str, symbol: str) -> None:
+        if identifier in self._action_ids or (kind, symbol, session) in self._action_keys:
+            raise BacktestError("corporate action already applied")
+        if self._last_fill is not None and session < self._last_fill:
+            raise BacktestError("corporate action violates chronological ledger order")
+
+    @decimal_math
+    def apply_split(self, event: Split) -> ActionRecord:
+        self._prepare_action(event.event_id, event.session, "split", event.symbol)
+        old = self._positions.get(event.symbol, Position(event.symbol, 0, ZERO))
+        product = old.quantity * event.numerator
+        if product % event.denominator:
+            raise BacktestError(
+                "fractional split entitlement unsupported; no ownership rounded away"
+            )
+        quantity = product // event.denominator
+        if quantity > 10**9:
+            raise BacktestError("post-split quantity exceeds supported bounds")
+        if quantity:
+            self._positions[event.symbol] = Position(event.symbol, quantity, old.total_cost)
+            # Re-anchor remaining booked cost in the new share units. No cost,
+            # realized P&L, cash or allocation residual is discarded.
+            self._cost_pools[event.symbol] = (old.total_cost, quantity)
+        self._action_ids.add(event.event_id)
+        self._action_keys.add(("split", event.symbol, event.session))
+        self._last_fill = event.session
+        return ActionRecord(
+            event.event_id,
+            event.symbol,
+            event.session,
+            "split",
+            old.quantity,
+            quantity,
+            old.total_cost,
+            old.total_cost,
+        )
+
+    @decimal_math
+    def accrue_dividend(self, event: CashDividend) -> ActionRecord:
+        self._prepare_action(event.event_id, event.session, "dividend", event.symbol)
+        position = self._positions.get(event.symbol, Position(event.symbol, 0, ZERO))
+        amount = number(event.amount_per_share * position.quantity)
+        self._receivables[event.event_id] = Receivable(event, position.quantity, amount)
+        self._dividend_income += amount
+        self._action_ids.add(event.event_id)
+        self._action_keys.add(("dividend", event.symbol, event.session))
+        self._last_fill = event.session
+        return ActionRecord(
+            event.event_id,
+            event.symbol,
+            event.session,
+            "dividend_entitlement",
+            position.quantity,
+            position.quantity,
+            position.total_cost,
+            position.total_cost,
+            receivable_change=amount,
+            dividend_income=amount,
+        )
+
+    @decimal_math
+    def pay_dividend(self, event_id: str, session: date) -> ActionRecord:
+        if event_id in self._paid_dividends or event_id not in self._receivables:
+            raise BacktestError("dividend payment is duplicate or has no entitlement event")
+        receivable = self._receivables[event_id]
+        if session != receivable.dividend.payment_date or (
+            self._last_fill is not None and session < self._last_fill
+        ):
+            raise BacktestError(
+                "dividend must be paid on its explicit payment date in ledger order"
+            )
+        self._cash += receivable.amount
+        self._receivables.pop(event_id)
+        self._paid_dividends.add(event_id)
+        self._last_fill = session
+        position = self._positions.get(
+            receivable.dividend.symbol, Position(receivable.dividend.symbol, 0, ZERO)
+        )
+        return ActionRecord(
+            event_id,
+            receivable.dividend.symbol,
+            session,
+            "dividend_payment",
+            position.quantity,
+            position.quantity,
+            position.total_cost,
+            position.total_cost,
+            cash_change=receivable.amount,
+            receivable_change=-receivable.amount,
+        )
 
     def has_filled(self, order_id: str) -> bool:
         return self.order_status(order_id) == OrderStatus.FILLED
@@ -172,8 +273,9 @@ class Portfolio:
             values.append(PositionValue(position, mark, value, value - position.total_cost))
         holdings = sum((value.market_value for value in values), ZERO)
         unrealized = sum((value.unrealized_pnl for value in values), ZERO)
-        equity = self._cash + holdings
-        if equity != self._starting_cash + self._realized + unrealized:
+        receivables = sum((value.amount for value in self._receivables.values()), ZERO)
+        equity = self._cash + holdings + receivables
+        if equity != self._starting_cash + self._realized + unrealized + self._dividend_income:
             raise BacktestError("ledger reconciliation failed")
         return Snapshot(
             session,
@@ -184,4 +286,6 @@ class Portfolio:
             unrealized,
             self._fees,
             tuple(values),
+            receivables,
+            self._dividend_income,
         )

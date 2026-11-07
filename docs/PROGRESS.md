@@ -1,5 +1,134 @@
 # Progress
 
+## Phase 2C — security and audit remediation, 2026-11-07
+
+Verified Darwin and a clean `feature/phase2c-real-data` at audited commit
+`0287041092a4423c869b31830660e0445e7676be`. Read AGENTS, corporate-action docs,
+source/tests and both independent audit findings. Created `fix/phase2c-audit`
+from that commit; main is unchanged. No push, merge or new development phase.
+
+Added the two original reproductions before implementation: **2 failed, 18 known
+warnings, 7.37 seconds**. Unverified CSV execution did not raise; successive
+corporate/plain exports shared one directory. After correction the same tests
+passed: **2 passed, 15 known warnings, 7.23 seconds**.
+
+P0: The former optional-contract path admitted arbitrary source labels. Labels,
+hashes and URLs cannot authenticate origin inside Python. Introduced explicit
+`run_synthetic` / `run_synthetic_research` demonstration APIs; their source checks
+are consistency checks, not proof that numbers are synthetic. Historical `run`
+and `run_research` share fail-closed preflight: require/validate a full contract,
+then reject because no independently approved historical adapter exists. Forged
+synthetic labels and self-authored HTTPS evidence cannot unlock historical mode.
+No ledger or strategy callback is constructed/invoked on that path. Synthetic
+reports/provenance are explicitly demonstration-only; public publishers refuse
+historical source relabelling. The documented boundary does not pretend to prevent
+malicious in-process Python code from feeding real numbers into a demo function,
+constructing dataclasses, or changing private implementation.
+
+P1: The low-level exporter overwrote common files but retained conditional files
+such as corporate_actions.json. Extracted the existing Phase 2B staging/rename
+protocol into shared `backtesting.publication`, used by both public exporters.
+Every export has a unique run directory. Before publication, files must exactly
+match a predefined inventory; missing/extra files and symlinks reject publication.
+COMPLETE.json records expected paths, hashes, run ID and UTC timestamp. Interrupted
+attempts remain .incomplete-*; old experiments and legacy root files are preserved.
+Callers follow the returned summary/research path instead of assuming a flat output.
+
+Verification actually executed:
+
+- Targeted original financial/strategy/corporate suites plus new regressions:
+  **311 passed, 1,011 warnings, 31.02 seconds**.
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q
+  --junitxml=reports/phase2c-audit-tests.xml`: **508 passed, 1,089 warnings,
+  26.68 seconds**. This retains all 472 previous cases and adds 36 regressions.
+  Existing tests were migrated to explicit synthetic calls, returned report paths
+  and the new completion manifest; financial numerical assertions were retained.
+- All warnings are existing exchange-calendars/NumPy timedelta deprecations;
+  none were suppressed. The sandbox initially blocked uv cache locking; the
+  approved retry completed without dependency upgrades.
+- Ruff lint passed. Formatting initially flagged the longer synthetic API import
+  in a Markdown code example; after correction the final check passed (57 files).
+- Phase 1 ingestion/configuration and uv.lock are unchanged. Audited Portfolio,
+  ExecutionSimulator, corporate-action contracts/accounting, sizing, indicators
+  and performance mathematics are unchanged. The event loop only gains explicit
+  admission; its economic ordering remains intact. Original accounting, terminal
+  order, concentration, prefix-invariance and isolated research tests all pass.
+- The standalone accounting example produced the expected $2,018 final cash in
+  an isolated report. AST comparison confirmed the original event-loop body is
+  unchanged after the new admission check/docstring. A hash-verified local NVDA
+  snapshot was rejected before callbacks by both public engine paths, with both
+  its truthful split-adjusted basis and a forged raw basis. No data was changed.
+
+Real historical execution remains unavailable, including Yahoo snapshots. Review
+this explicit API migration and publication protocol before PR integration. Future
+historical enablement requires independent source/action verification and a reviewed
+adapter bound to immutable evidence, not a caller-supplied trust flag. No broker,
+live order, leverage, paid service, optimization or Phase 3 work was added.
+
+## Phase 2C — explicit corporate actions and real-data gate, 2026-11-06
+
+Explicit user authorization in the Phase 2C attachment. Verified Darwin, read the
+engineering/backtesting/strategy rules and source, fetched origin/main, and started
+from clean main `53de0ec78e5eef8fe67315dd855efdf7bdc4b925` on the new local branch
+`feature/phase2c-real-data`. Main is unchanged; no push or merge was performed.
+
+Implemented separate hashed execution/indicator/action contracts, integer-result
+forward/reverse splits with explicit fractional rejection, terminal rejection of
+old-unit pending orders, and ordinary USD dividend entitlement/receivables/payment.
+The ledger, risk checks, strategy sizing, causal split-normalized history, benchmarks
+and reporting reconcile the additional noncash asset and dividend income exactly
+under the documented Decimal policy. Source revisions, ambiguous timestamps,
+missing payment dates, mixed conventions and unexplained large gaps reject runs.
+See `docs/CORPORATE_ACTIONS.md` for independent hand-calculated tables and limitations.
+
+Actual verification:
+
+- Focused original accounting/execution/research suites: **198 passed**, 352 known
+  third-party warnings, 16.48 seconds.
+- Initial new tests: 67 passed, 4 failed. All four differences were truncated
+  windows' terminal `eligible_open_at_utc=None`, not changed historical decisions.
+  Tests now compare every signal field except that explicit terminal-boundary
+  eligibility difference; price-mutation comparisons still require exact equality.
+  The corrected first batch passed all 71 tests; further cases increased new coverage
+  to 80 tests, including separate compatibility-publication tests.
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q
+  --junitxml=reports/phase2c-tests.xml`: **472 passed, 962 warnings, 23.98 seconds**.
+  All original 392 tests remain and every original test file is byte-identical.
+  All warnings are the existing exchange-calendars/NumPy generic-timedelta
+  deprecations; more calendar cases exercise the same paths. No warning suppression.
+- Ruff lint passed; Ruff format check passed (**55 files**). `git diff --check`
+  passed. AST comparisons confirmed audited `apply_fill`, `register_order`,
+  `prepare_order`, and `finish_order` logic unchanged. Phase 1 source/configuration,
+  ingestion, dependencies and uv.lock have no changes. The execution-risk change
+  adds receivables to post-trade equity without adding buying power or stock exposure.
+- The first sandboxed uv invocation could not write its existing cache; the
+  approved invocation completed. No dependency upgrades or paid services were used.
+
+Inspected installed yfinance parsing/adjustment code and original manifests,
+cross-checked NVIDIA issuer documents, then ran the offline compatibility command
+after synthetic tests passed. All five source/output hash checks passed: each
+snapshot has 1,722 sessions, 2020-01-02 through 2026-11-06, zero missing/duplicate
+sessions. Original files and dataset identities remain unchanged. NVDA's narrow
+2024-06-06 through 2024-06-12 interval has five valid sessions and reported split
+and dividend events, but its truthful split-adjusted price basis was rejected
+before any signal or fill. Performance is explicitly unavailable.
+
+**Real-data blocker:** no independently verified as-traded OHLCV series is available.
+Yahoo `auto_adjust=False` does not restore original quotes; the issuer split/payment
+dates do not supply missing price evidence or a full point-in-time dataset. No
+back-adjustment reversal, raw relabelling or payment-date invention was attempted.
+`python -m alphaforge.backtesting.compatibility --test-results reports/phase2c-tests.xml`
+publishes isolated, Git-ignored reports with actual data/code hashes, Git dirty state,
+acquisition/coverage, JUnit identity, source findings and the refusal. Rerunning
+after the local commit records the final clean commit without changing source.
+
+Unsupported cases include cash-in-lieu/fractional ownership, special distributions,
+mergers/spinoffs, taxes, non-session payments and settlement. The new contracts are
+caller attestations, not automatic authentication of vendor truth. The next step
+is independent review of the synthetic implementation and sourcing verified raw
+prices plus complete action/availability evidence; real backtesting is not ready.
+No broker, live trade, leverage, optimization or Phase 3 implementation was added.
+
 ## Phase 2B — audit remediation, 2026-11-06
 
 Explicitly authorized targeted remediation of the three confirmed Phase 2B audit

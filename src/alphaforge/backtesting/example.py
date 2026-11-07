@@ -49,7 +49,7 @@ def main() -> None:
         return ()
 
     source = DataSource("synthetic", "illustrative-accounting-v1", PriceBasis.RAW, True)
-    result = BacktestEngine(costs=ExecutionCosts(flat_fee=Decimal("1"))).run(
+    result = BacktestEngine(costs=ExecutionCosts(flat_fee=Decimal("1"))).run_synthetic(
         {"SPY": frame}, source, "2024-07-02", "2024-07-09", signal
     )
     benchmark = BenchmarkCurve(

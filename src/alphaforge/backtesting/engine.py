@@ -1,12 +1,16 @@
 """Daily event loop: next-open fills, close marks, then immutable signal inputs."""
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
+from typing import Never
 
 import pandas as pd
 
+from alphaforge.backtesting.actions import ActionRecord, CashDividend, Split
+from alphaforge.backtesting.contracts import CorporateData
 from alphaforge.backtesting.execution import ExecutionCosts, ExecutionSimulator, RiskLimits
 from alphaforge.backtesting.models import (
     UNIVERSE,
@@ -21,6 +25,7 @@ from alphaforge.backtesting.models import (
     OrderStatus,
     PriceBasis,
     Snapshot,
+    SplitNotice,
     Trade,
     UnsupportedDataError,
     decimal_math,
@@ -44,6 +49,44 @@ class BacktestResult:
     orders: tuple[OrderRecord, ...]
     trades: tuple[Trade, ...]
     events: tuple[Event, ...]
+    corporate_actions: tuple[ActionRecord, ...] = ()
+    data_contract_json: str | None = None
+
+
+def _validate_source(source: DataSource) -> None:
+    if not isinstance(source, DataSource) or source.price_basis != PriceBasis.RAW:
+        raise UnsupportedDataError("only explicitly declared raw executable OHLC is supported")
+    if not source.provider.strip() or not source.dataset_id.strip():
+        raise BacktestError("provider and dataset version are required")
+    if any(name in source.provider.lower() for name in ("yahoo", "yfinance")):
+        raise UnsupportedDataError("Yahoo historical OHLC is split-adjusted, not raw executable")
+
+
+def _require_synthetic_source(source: DataSource) -> None:
+    """Check consistency of an explicit demo call, never authenticate market data."""
+    _validate_source(source)
+    if source.provider != "synthetic" or source.illustrative is not True:
+        raise UnsupportedDataError("synthetic demonstration requires explicit synthetic source")
+
+
+def _historical_preflight(
+    frames: Mapping[str, pd.DataFrame],
+    source: DataSource,
+    start: str,
+    end: str,
+    corporate_data: CorporateData | None,
+) -> Never:
+    """No approved historical adapter exists. Labels, URLs and hashes cannot unlock one."""
+    _validate_source(source)
+    if corporate_data is None:
+        raise UnsupportedDataError("historical execution requires a complete execution contract")
+    inputs = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
+    _prepare(inputs, source, start, end)
+    corporate_data.prepare(inputs, source, start, end)
+    raise UnsupportedDataError(
+        "historical execution disabled: no independently approved data adapter; "
+        "caller attestations cannot authorize execution"
+    )
 
 
 def _prepare(
@@ -52,12 +95,7 @@ def _prepare(
     start: str,
     end: str,
 ) -> tuple[tuple[date, ...], dict[date, Mapping[str, Bar]]]:
-    if not isinstance(source, DataSource) or source.price_basis != PriceBasis.RAW:
-        raise UnsupportedDataError("only explicitly declared raw executable OHLC is supported")
-    if not source.provider.strip() or not source.dataset_id.strip():
-        raise BacktestError("provider and dataset version are required")
-    if any(name in source.provider.lower() for name in ("yahoo", "yfinance")):
-        raise UnsupportedDataError("Yahoo historical OHLC is split-adjusted, not raw executable")
+    _validate_source(source)
     if not frames or not set(frames).issubset(UNIVERSE):
         raise BacktestError("frames must use the initial US equity/ETF universe")
     sessions = tuple(timestamp.date() for timestamp in expected_sessions(start, end))
@@ -105,8 +143,39 @@ class BacktestEngine:
         start: str,
         end: str,
         signal: Signal,
+        *,
+        corporate_data: CorporateData | None = None,
     ) -> BacktestResult:
+        """Historical entry point: fail closed, including forged synthetic labels.
+
+        Use run_synthetic explicitly for illustrative simulations. No callable,
+        order, ledger or report is created by this disabled historical path.
+        """
+        _historical_preflight(frames, source, start, end, corporate_data)
+
+    @decimal_math
+    def run_synthetic(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        source: DataSource,
+        start: str,
+        end: str,
+        signal: Signal,
+        *,
+        corporate_data: CorporateData | None = None,
+    ) -> BacktestResult:
+        """Explicit test/demo API; supplied numbers are NOT verified historical data.
+
+        DataFrame origin cannot be authenticated in-process. This separate API
+        never upgrades caller-supplied labels to historical execution permission.
+        """
+        _require_synthetic_source(source)
+        frames = {symbol: frame.copy(deep=True) for symbol, frame in frames.items()}
         sessions, history = _prepare(frames, source, start, end)
+        indicator_history = (
+            corporate_data.prepare(frames, source, start, end) if corporate_data else None
+        )
+        schedule = corporate_data.actions.events if corporate_data else ()
         portfolio = Portfolio(self.limits.starting_cash)
         executor = ExecutionSimulator(self.limits, self.costs)
         orders: list[OrderRecord] = []
@@ -114,9 +183,47 @@ class BacktestEngine:
         trades: list[Trade] = []
         snapshots: list[Snapshot] = []
         events: list[Event] = []
+        actions: list[ActionRecord] = []
         sequence = 0
         for index, session in enumerate(sessions):
             bars = history[session]
+            splits = sorted(
+                (
+                    event
+                    for event in schedule
+                    if isinstance(event, Split) and event.session == session
+                ),
+                key=lambda event: event.event_id,
+            )
+            dividends = sorted(
+                (event for event in schedule if isinstance(event, CashDividend)),
+                key=lambda event: event.event_id,
+            )
+            for split in splits:
+                actions.append(portfolio.apply_split(split))
+                events.append(Event(session, "split", action_id=split.event_id))
+                retained = []
+                for order in pending:
+                    if order.request.symbol == split.symbol:
+                        portfolio.finish_order(order.order_id, OrderStatus.REJECTED)
+                        orders.append(
+                            OrderRecord(
+                                order,
+                                OrderStatus.REJECTED,
+                                "split invalidated order units; create a fresh post-split intent",
+                                session,
+                            )
+                        )
+                        events.append(Event(session, "order_rejected", order.order_id))
+                    else:
+                        retained.append(order)
+                pending = retained
+            for dividend in dividends:
+                if dividend.session == session:
+                    actions.append(portfolio.accrue_dividend(dividend))
+                    events.append(
+                        Event(session, "dividend_entitlement", action_id=dividend.event_id)
+                    )
             opens = {symbol: bar.open for symbol, bar in bars.items()}
             volumes = {symbol: bar.volume for symbol, bar in bars.items()}
             events.append(Event(session, "open"))
@@ -131,12 +238,23 @@ class BacktestEngine:
                     orders.append(OrderRecord(order, OrderStatus.FILLED, "next-open fill", session))
                     events.append(Event(session, "fill", order.order_id))
             pending = []
+            # A payment date is not proof of pre-open cash availability. Credit
+            # at the modeled end of that exact date, after opening executions.
+            for dividend in dividends:
+                if dividend.payment_date == session:
+                    actions.append(portfolio.pay_dividend(dividend.event_id, session))
+                    events.append(Event(session, "dividend_payment", action_id=dividend.event_id))
             snapshot = portfolio.snapshot(
                 session, {symbol: bar.close for symbol, bar in bars.items()}
             )
-            snapshots.append(snapshot)
             events.extend((Event(session, "close_valuation"), Event(session, "signal")))
-            context = CloseContext(session, bars, snapshot)
+            context = CloseContext(
+                session,
+                bars,
+                snapshot,
+                tuple(SplitNotice(e.symbol, e.numerator, e.denominator) for e in splits),
+                indicator_history[session] if indicator_history is not None else None,
+            )
             for request in signal(context):
                 if not isinstance(request, OrderRequest):
                     raise BacktestError("signal must return OrderRequest instances")
@@ -163,6 +281,9 @@ class BacktestEngine:
                     events.append(Event(session, "order_expired", order.order_id))
                 else:
                     pending.append(order)
+            snapshots.append(snapshot)
+            if corporate_data is not None:
+                events.append(Event(session, "snapshot"))
         # Records are returned in creation order, independent of resolution time.
         orders.sort(key=lambda record: record.order.order_id)
         return BacktestResult(
@@ -175,4 +296,12 @@ class BacktestEngine:
             tuple(orders),
             tuple(trades),
             tuple(events),
+            tuple(actions),
+            json.dumps(
+                corporate_data.description(),
+                sort_keys=True,
+                default=lambda value: value.isoformat() if isinstance(value, date) else str(value),
+            )
+            if corporate_data
+            else None,
         )
