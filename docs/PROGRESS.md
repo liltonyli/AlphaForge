@@ -1,5 +1,137 @@
 # Progress
 
+## Phase 2B — audit remediation, 2026-11-06
+
+Explicitly authorized targeted remediation of the three confirmed Phase 2B audit
+findings. Verified Darwin, clean `feature/phase2b-strategy-engine` at
+`e8decf509dd976c207210609cbb9f9dd0ec53b21`; created local branch
+`fix/phase2b-strategy-audit`. Read engineering/backtesting/strategy instructions
+and the independent temporary audit report. No main change, push or merge.
+
+Added three regression tests before changing implementation. Actual pre-fix run:
+**3 failed, 19 known warnings, 7.73 seconds**. Reproduced $400 rather than feasible
+$600 aggregate holdings, retained QQQ artifacts after a SPY-only export, and an
+export-time rather than run-time source digest. These failures were not suppressed.
+
+Corrections:
+
+- Close-marked portfolio-aware entry sizing includes existing holdings, queued
+  buys, costs, all-symbol weights and gross exposure. Sales reserve costs without
+  lending unfilled proceeds/exposure capacity. Phase 2A remains final authority.
+- Reports stage under `.incomplete-*`, then publish complete isolated `run-*`
+  directories with artifact hashes and a completion manifest. Previous exports
+  remain untouched; unavailable references are explicit. Interrupted attempts
+  cannot be treated as published results.
+- Frozen run-time provenance includes Git HEAD/dirty status, all project source
+  hashes, custom strategy source availability, lock/dependency identity, canonical
+  configuration, data source/hash/coverage and execution assumptions. Exports add
+  their real UTC generation timestamp and unique identity without re-reading code.
+
+Targeted actual run: **71 passed, 349 known warnings, 15.92 seconds**. All three
+original regressions now pass. Additional cases cover multi-asset costs, existing
+and pending holdings, maximal feasible quantities against independent executor
+enumeration, sale-cost reservation, interrupted export/retry, artifact integrity,
+Git clean/dirty/unavailable state and provenance freezing. One original Phase 2B
+test was updated for intentionally unique report paths/timestamps while preserving
+economic/report-artifact determinism assertions. Phase 1/1.5/2A files unchanged.
+
+Final actual verification:
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **392 passed, 425 warnings, 12.21 seconds**. All prior 365 tests remain present;
+  27 new regression cases were added. Accounting, causal prefixes, next-open
+  timing, terminal IDs and corporate-action rejection regressions still pass.
+- Warnings remain at the two existing exchange-calendars/pandas generic-timedelta
+  deprecation sites. Occurrence counts depend on calendar cache reuse; no warning
+  suppression, new category or project-owned warning was introduced.
+- Ruff lint passed; formatting passed for **49 Python files**. `git diff --check`
+  passed. No dependency changes. Scoped Git comparison against `e8decf5` confirmed
+  no changes to Phase 2A source/tests, data ingestion, original CLI/configuration
+  or lockfile.
+- Four offline strategy examples completed with all five synthetic symbols and
+  both reference benchmarks. Each new export's manifest verified all **23**
+  artifacts; dataset coverage and installed-source/checkout identity matched.
+  The snapshots truthfully record the pre-commit dirty working tree. Previous
+  report artifacts were preserved; generated reports remain Git-ignored.
+- Hand-calculated accounting regression still ends at **$1,994.80**, fees **$5**,
+  net P&L **-$5.20**. The repaired exposure example buys QQQ=4 and SPY=2 at $100,
+  holdings **$600** and equity **$2,000**, with no rejected/repeated orders.
+
+Remaining limits: sizing is a close-price estimate, conservative around pending
+sales, and cannot guarantee execution after gaps. Report identities/timestamps
+vary intentionally; financial payloads remain deterministic. Incomplete staging
+directories are retained for diagnosis and require manual retention decisions.
+Provenance is not a sandbox for arbitrary custom callback state or monkey patches.
+Existing adjusted-price/corporate-action prohibitions, settlement/liquidity limits
+and the Phase 3 boundary remain unchanged. Verified fixes are for local commit
+only; no push, merge, spending or broker connection is authorized by this milestone.
+
+## Phase 2B — strategy framework implemented and verified, 2026-11-06
+
+The user explicitly authorized Phase 2B via the task attachment. Verified Darwin,
+repository root and Python 3.12.16; clean main at `22c848d` includes merged Phase
+2A and `03d0f30`. Created `feature/phase2b-strategy-engine`. No Phase 3 approval
+is inferred. Phase 1/1.5 and Phase 2A modules, tests, configurations and lockfile
+remain unchanged.
+
+Added causal SMA trend, prior-high breakout/prior-low exit, Wilder RSI and sample
+z-score mean-reversion models, independent descriptive SPY regime classification,
+close-only whole-share sizing, the existing engine callback integration, explicit
+XNYS signal/eligibility timestamps, descriptive metrics and benchmark reporting.
+Yahoo adjusted data and corporate actions still fail at the original engine
+boundary. Default holdout begins 2027-01-01; this period is not evaluated.
+
+Targeted actual verification before final boundary additions: **99 passed, 217
+known third-party warnings**, 4.02 seconds. An initial test left one too few
+sessions for liquidation after an expected opening-gap rejection; the fixture
+was extended rather than bypassing engine limits. Unfilled benchmark entries now
+produce explicit unavailable comparisons instead of mislabelling cash as exposure.
+
+The offline four-model, five-symbol fixed synthetic demonstration actually ran
+and generated reports under ignored `reports/strategies/`, including SPY/QQQ
+reference runs. These results are illustrations, not market evidence or parameter
+optimization. Detailed math, API, timing and methodology are in `docs/STRATEGIES.md`.
+New spending: USD 0.
+
+### Final actual verification
+
+- `UV_NO_EDITABLE=1 uv run --reinstall-package alphaforge python -m pytest -q`:
+  **365 passed, 320 warnings, 6.80 seconds**. The original 259 tests remain
+  unchanged and passing; 106 new cases exercise indicator math, strategy rules,
+  timing, sizing, regime filters, metrics, rejection behavior and reproducibility.
+- All warnings were inspected: 240 additional occurrences come from the same
+  existing exchange-calendars/pandas timedelta-construction path while testing
+  different calendar windows. The other 80 are the pre-existing warnings. No new
+  category or project-owned warning was introduced; no warnings were suppressed.
+- `UV_NO_EDITABLE=1 uv run ruff check .`: passed.
+- `UV_NO_EDITABLE=1 uv run ruff format --check .`: passed, 47 Python files.
+- `git diff --check`: passed. Scoped comparison against main found no changes
+  to Phase 1/1.5, Phase 2A, original tests, configurations or dependencies.
+- `UV_NO_EDITABLE=1 uv run python -m alphaforge.strategies.example`: passed for
+  all four fixed models using all five symbols and both reference benchmarks.
+  Reports were refreshed after the final source build and remain Git-ignored.
+- Prefix truncation and future-suffix mutation tests passed for all four models.
+  Signal times include July 3's early close and skip July 4 for next-open eligibility.
+  Repeated research runs, caller Decimal-context changes and report byte-identity
+  tests passed. The reserved 2027 period was not accessed by demonstration or tests.
+- Independent return/Sharpe/Sortino/episode-statistic checks use synthetic known
+  cash flows and Python's standard mathematical/statistical functions. Partial
+  position sales count as one completed episode, not multiple artificial trades.
+
+### Limits and next action
+
+Current Yahoo adjusted data and all nonzero corporate actions remain rejected
+for executable research. Results are synthetic functional demonstrations only;
+no profitability, parameter optimality or statistical significance is claimed.
+Annualization assumes 252 sessions, zero risk-free/target returns and daily-close
+sampling; undefined metrics and missing/unfilled references report explicit reasons.
+Opening gaps can reject close-sized orders, and model targets do not guarantee fills.
+Settlement, liquidity and partial execution fills retain Phase 2A limitations.
+
+Review the local implementation and methodology before authorizing a push. Phase 3
+statistical validation or holdout evaluation requires separate authorization. No
+broker, live trade, paid service, parameter search, push or merge was introduced.
+
 ## Phase 2A — financial audit remediation verified, 2026-11-06
 
 Verified Darwin and implementation HEAD `80dc5af`; created local branch
