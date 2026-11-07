@@ -1,5 +1,88 @@
 # Progress
 
+## Phase 2D-C — corporate-action research prototype, 2026-11-07
+
+Explicitly authorized this research-only phase. Verified Darwin, clean synchronized
+main/origin/main `5224357fd2034f6ce3600e4becf755c443dc4cf8`, read AGENTS and the
+corporate-action/backtesting/Alpaca documentation, and inspected the existing
+financial modules. Created `feature/phase2dc-corporate-actions` from that baseline.
+No existing financial/admission, strategy, ingestion, dependency or lockfile code
+was changed. No historical adapter, broker/trading endpoint or new service added.
+
+Added `verification.corporate_actions`, reusing the existing safe credential loader,
+GET-only/no-redirect transport, bounded client configuration, numeric parser and
+isolated report publisher. Scoped requests are the official Market Data
+`/v1/corporate-actions`, with NVDA forward splits for June 2024 and MSFT cash
+dividends for March-June 2024. Dates filter inclusive provider process_date, not
+announcement/ex-date. `data_quality=all` exposes incomplete records for explicit
+checking; even the documented complete filter does not guarantee complete fields.
+Pagination, duplicate identities, unsupported types/terms, malformed dates/numbers,
+currency, security identifiers, source conflicts and failures are handled without
+repair or fabricated observations. CUSIP syntax/check digit and ISIN consistency
+are mechanical checks, not independent issuer identity authentication.
+
+Reports preserve raw bytes/page hashes, aware UTC acquisition, parameters,
+normalized hashes, Git/software/source identity, issuer references and per-field
+comparisons. Historical availability is always UNVERIFIED; schedule completeness
+and execution admission are false. No provider process_date is turned into a
+declaration or known_at timestamp. The documented API does not supply declaration
+date. Failure reports use FAILED inventories, not successful COMPLETE manifests.
+
+Actual bounded live reads: **two authenticated GET requests, both HTTP 200**, one
+attempt/page each. No authenticated retry, follow-up or broker endpoint call:
+
+- NVDA acquired `2026-11-07T21:17:56.293390+00:00`: one event, ratio 10:1 and
+  ex/new-unit trading date June 10 agree. Provider record_date is June 7 versus
+  issuer FAQ June 6. Provider payable June 10 is not silently equated with issuer
+  distribution after June 7 close; nonempty due-bill terms are unsupported. Result
+  FAILED, with individual matches/conflicts preserved.
+- MSFT acquired `2026-11-07T21:17:56.572867+00:00`: two records; target selected
+  by May 15 ex-date. Rate 0.75, May 16 record and June 13 payment agree with the
+  issuer. Currency is absent (shown as null by the comparison) and declaration is
+  absent from the documented schema;
+  no USD/declaration default was inferred. Result FAILED. Gross/net cash semantics
+  and withholding remain unverified.
+
+Local ignored provider evidence:
+`reports/corporate-action-verification/run-804cc07bb69247848de2365f3f851f3e/`
+and `run-dd2e417fe7dd4627962a026a8df9d371/`. The acquisition-time dirty source
+identity is retained; subsequent code/commit changes do not rewrite these records.
+The original captured client records pages only after HTTP 200; the later aggregate
+index makes that status evidence explicit without repeating or backdating requests.
+Public issuer PDF/HTML and API documentation were separately acquired and hashed
+under `reports/phase2dc-issuer-evidence/run-eec248acb0cd41498e373b58ff3e162d/`.
+
+Added explicitly synthetic reconciliations using the unchanged low-level ledger,
+not provider-created actions or BacktestEngine. Ten shares at 100 become 100 at 10,
+retaining basis 1,000 and equity 2,000. For the dividend, 10*0.75=7.50 entitlement
+remains receivable after an intervening sale; payment returns final cash to 2,000,
+with realized -7.50 plus dividend income 7.50. Early/duplicate payments are rejected,
+and an ex-open purchase earns no entitlement. Fractional split quantities and
+mixed pre/post share-price units fail the neutral synthetic check. No claim is
+made about original NVDA executable quotes or real account settlement/net cash.
+
+Actual verification:
+
+- Targeted offline tests: **86 passed, 3 warnings, 1.36 seconds**.
+- `PYTHONPATH=src UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **699 passed, 1,547 warnings, 37.93 seconds**. All original 613 tests remain
+  unchanged/passing. Warnings are existing third-party NumPy timedelta deprecations.
+- Ruff lint/format checks passed. No new dependencies were installed.
+- Offline project-package rebuild succeeded; installed new modules match the
+  tested source byte-for-byte. No extra market-data call or dependency download.
+- Original raw/normalized/provider/issuer inventories and hashes verified. Mocked
+  repeated normalized outputs are byte-identical; prior experiments are preserved.
+
+Concise report, separate synthetic accounting tables and evidence index:
+`reports/phase2dc-summary/run-005d4984f769471ba5d9fb6a0be63c3b/`.
+The earlier summary is preserved; the later clarification distinguishes an absent
+currency key in the raw response from null in the field-comparison representation.
+See `docs/CORPORATE_ACTION_VERIFICATION.md` for semantics and reproducible commands.
+Next: independent Astra audit; obtain supplier clarification for the NVDA record
+date/due-bill semantics and MSFT currency, plus independent security/publication
+evidence. No current historical execution admission is justified. No push, PR,
+merge, Phase 3, purchases or real trades were performed.
+
 ## Phase 2D-B — independent audit remediation, 2026-11-07
 
 Verified Darwin, clean `feature/phase2d-alpaca-validation` at audited commit
