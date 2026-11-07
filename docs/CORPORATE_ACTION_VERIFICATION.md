@@ -66,8 +66,12 @@ Invalid date/identity/currency strings, including isolated Unicode surrogates,
 produce structured failure reports. Only Markdown display values are escaped;
 original response bytes and normalized JSON field values are preserved. Filesystem
 publication errors raise the fixed `report_publication_failed` code. Guarded
-verification removes its own failed staging, including manifests written before a
-failed rename and Python-level interrupts. Prior published runs are preserved.
+verification removes its own failed staging and handles Python-level interrupts.
+It writes a guarded PENDING.json, renames the directory, then atomically promotes
+that marker to COMPLETE.json or FAILED.json as the last commit step. Rename or
+marker-promotion failures cannot leave a final marker in an incomplete run, even
+when cleanup is denied. Such directories may remain with PENDING.json only.
+Prior published runs are preserved.
 Consumers must read only `run-*` directories and their manifests.
 
 The synthetic split check bounds positive Decimal prices to at most 24 coefficient
@@ -81,6 +85,12 @@ Base64 forms. Pair-preserving parsing rejects duplicate names at every level,
 including Unicode-equivalent keys and objects inside serialized strings. No earlier
 value can be overwritten before inspection. Malformed nested serialized objects
 and excessive nesting fail closed. Both verification parsers use this guard.
+Plain string contents are decoded token by token, so ordinary embedded quotes,
+newlines and mixed literal/Unicode escapes cannot invalidate a whole-string wrapper
+and bypass inspection. Invalid text escape representations are rejected, while
+harmless Unicode/financial text is preserved. Binary containers such as Parquet
+are searched for recoverable text/escapes without interpreting unrelated binary
+control bytes as malformed JSON. This is not a claim to decrypt arbitrary encodings.
 Detected secrets or ambiguous responses are never persisted, even for FAILED runs.
 All assembled artifacts are checked before writes; persisted bytes are rechecked
 and COMPLETE/FAILED manifest bytes checked before publication. Tests use independent

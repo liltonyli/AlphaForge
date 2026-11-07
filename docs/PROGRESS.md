@@ -1,5 +1,69 @@
 # Progress
 
+## Phase 2D-C — mixed-escape and final-marker remediation, 2026-11-07
+
+Continued on clean `fix/phase2dc-audit` at `6b3699e`, with main `5224357`
+unchanged. Read AGENTS, the independent final P4 finding and verification/publication
+modules. No real credential-file read, authenticated API, broker endpoint, paid
+service, push, PR action or merge was performed.
+
+Two regressions were added before editing implementation: **2 failed, 32
+deselected, 1 warning, 0.59 seconds**. The independent recovery oracle showed that
+`echo "<mixed literal/Unicode-escaped dummy credential>" end` remained recoverable
+in normalized output. A separate rename-plus-cleanup denial left COMPLETE.json
+inside an incomplete directory. These were failures beyond the existing suite.
+
+String-content scanning now decodes JSON escape tokens without wrapping the entire
+value in quotes. Ordinary quotes and newlines cannot cause a failed wrapper parse
+to skip mixed escapes. Unsafe text escape representations fail closed; harmless
+Unicode and financial text are retained without changing provider bytes or values.
+Pair-preserving duplicate rejection and nested/double-serialized checks remain.
+Binary containers are searched for recoverable textual representations without
+asserting that binary control bytes are JSON. Existing Parquet output regressions
+and independent positive/negative synthetic binary-envelope cases pass.
+
+Guarded evidence publication writes a scanned PENDING.json, publishes the directory,
+and atomically promotes that marker to COMPLETE.json or FAILED.json last. Failure
+before either rename cannot leave a final marker. Cleanup denial may leave safe
+files and PENDING.json, including in a run-* directory after the first rename;
+neither directory name nor a pending marker establishes completed publication.
+Tests verify no new COMPLETE/FAILED marker survives these failures and that prior
+valid reports remain byte-identical. Default unguarded research/backtest protocol
+is unchanged. Failed manifest-write injection now targets PENDING.json.
+
+Added 25 cases to the security module (57 total), covering the exact audit example,
+mixed escapes in quotes/newlines/keys/nested and double-serialized data through both
+verification entry points, malformed escapes, harmless Unicode/financial data,
+synthetic binary content, and directory/marker rename with cleanup permitted or
+denied. The independent test oracle scans actual file bytes, retains object pairs
+and separately recovers Unicode escape tokens. It does not use production scanning
+to determine whether output contains credentials.
+
+Final verification:
+
+- Security tests: **57 passed, 61 warnings, 3.06 seconds**.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **801 passed, 1,607 warnings, 41.97 seconds**. All previous 776 cases are retained
+  and passing; no test function was removed. Warnings remain unsuppressed existing
+  NumPy timedelta deprecations, with 20 additional occurrences from new tests.
+- Ruff lint/format and `git diff --check` passed.
+- Local non-editable package rebuilt offline and checked byte-identical to current
+  source. No dependency, lockfile or project configuration change.
+- P1 raw/cache binding, P2 malformed Unicode and P3 extreme Decimal regressions
+  pass. Financial ledger, strategy, ingestion and historical admission files remain
+  unchanged. Historical availability stays UNVERIFIED and execution admission false.
+- Original NVDA/MSFT raw/normalized evidence hashes remain unchanged. .env remains
+  ignored/untracked and was not opened. No generated evidence is included in Git.
+
+Limitations: the scanner supports the documented representations, not arbitrary
+encryption/obfuscation or hostile in-process mutation. Forced termination or an
+unavailable filesystem can prevent deletion; the new pending-marker protocol avoids
+asserting completion before the final rename. No historical source authenticity,
+first-publication evidence or execution authorization is established. Recommend an
+independent readiness review of the exact mixed-escape case and final-marker
+failure paths before PR #6 integration; local verification is not independent
+approval or merge authorization.
+
 ## Phase 2D-C — P4 duplicate-key security remediation, 2026-11-07
 
 Continued on clean local `fix/phase2dc-audit` at `ce1a78a`, with main unchanged at

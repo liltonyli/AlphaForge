@@ -108,6 +108,9 @@ manifest (`status="failed"`), never a successful `COMPLETE.json`. Report publica
 failures and Python-level interruptions remove the guarded verification's own
 `.incomplete-*` staging. Prior reports are preserved. Existing backtest and research
 publishers retain their default publication protocol.
+Guarded evidence uses PENDING.json until directory publication succeeds; a final
+atomic rename commits COMPLETE.json or FAILED.json. If publication and cleanup both
+fail, any surviving directory has no final marker and cannot attest completion.
 A failure report contains only safe diagnostic codes, counts and HTTP status where
 available. Request failures do not publish partially downloaded datasets. A fully
 received but structurally invalid/empty response can be retained as rejected raw
@@ -119,6 +122,9 @@ can discard a value. All assembled artifacts and actual artifact bytes are check
 COMPLETE/FAILED manifest bytes are checked before they are written. Ambiguous or
 sensitive raw bytes are never kept as rejected evidence. No authentication headers
 or full Request objects are stored.
+Mixed escapes in plain text are inspected independently of surrounding ordinary
+quotes. Binary Parquet bytes are scanned without asserting that binary data is JSON;
+normal Unicode financial text and the existing normalized datasets remain supported.
 The tool is a local prototype, not protection against malicious in-process Python
 code or an adversary controlling the process/filesystem.
 

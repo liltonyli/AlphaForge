@@ -35,7 +35,7 @@ def publish_report(
     if not expected_artifacts or any(
         Path(name).is_absolute()
         or ".." in Path(name).parts
-        or name in {"COMPLETE.json", "FAILED.json"}
+        or name in {"COMPLETE.json", "FAILED.json", "PENDING.json"}
         for name in expected_artifacts
     ):
         raise BacktestError("invalid expected report inventory")
@@ -90,9 +90,17 @@ def _publish(
     ).encode("utf-8")
     if artifact_guard is not None:
         artifact_guard(manifest_data)
-    (staging / manifest).write_bytes(manifest_data)
+    pending = "PENDING.json" if artifact_guard is not None else manifest
+    (staging / pending).write_bytes(manifest_data)
     published = output / f"run-{identifier}"
     if published.exists():
         raise BacktestError("report identity collision; previous report preserved")
     staging.rename(published)
+    if artifact_guard is not None:
+        try:
+            (published / pending).rename(published / manifest)
+        except BaseException:
+            # The final marker was never committed; cleanup denial can leave only PENDING.
+            shutil.rmtree(published)
+            raise
     return published

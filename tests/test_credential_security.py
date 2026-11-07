@@ -1,6 +1,7 @@
 """P4 security regressions with independent, pair-preserving recovery checks."""
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,10 @@ def recovered(value):
         elif isinstance(item, str):
             if CREDS.key in item or CREDS.secret in item:
                 return True
+            # Independent token-level recovery; ordinary quotes are data here.
+            unescaped = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match[1], 16)), item)
+            if unescaped != item:
+                pending.append(unescaped)
             for text in (item, '"' + item + '"'):
                 try:
                     decoded = json.loads(text, object_pairs_hook=list)
@@ -196,7 +201,7 @@ def test_publication_failures_remove_staging_and_preserve_prior_runs(
 
     def bad_write(path, data):
         if (failure == "report" and path.name == "verification.json") or (
-            failure == "manifest" and path.name == "FAILED.json"
+            failure == "manifest" and path.name == "PENDING.json"
         ):
             raise OSError(CREDS.secret)
         return original(path, data)
@@ -236,3 +241,143 @@ def test_guarded_publication_interrupt_removes_partial_directory(tmp_path):
             tmp_path, {"public.json"}, writer, artifact_guard=CREDS.guard_artifact
         )
     assert list(tmp_path.iterdir()) == []
+
+
+def test_audit_mixed_escape_quoted_context_never_reaches_artifacts(tmp_path):
+    mixed = "".join(
+        char if index % 2 == 0 else f"\\u{ord(char):04x}" for index, char in enumerate(CREDS.secret)
+    )
+    body = response('echo "' + mixed + '" end')
+    assert recovered(body)
+    path = inspect(body, tmp_path)
+    for file in path.parent.rglob("*"):
+        if file.is_file():
+            assert not recovered(file.read_bytes())
+    assert json.loads(path.read_bytes())["error_code"] == "sensitive_response_rejected"
+    assert not (path.parent / "raw").exists()
+
+
+def test_cleanup_denial_cannot_leave_complete_manifest(tmp_path, monkeypatch):
+    def writer(staging, identifier, generated):
+        (staging / "public.json").write_bytes(b'{"public":true}')
+
+    def fail(*args):
+        raise PermissionError("synthetic filesystem denial")
+
+    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(publication.shutil, "rmtree", fail)
+    with pytest.raises(PermissionError):
+        publication.publish_report(
+            tmp_path, {"public.json"}, writer, artifact_guard=CREDS.guard_artifact
+        )
+    assert not list(tmp_path.rglob("COMPLETE.json"))
+    assert not list(tmp_path.rglob("FAILED.json"))
+    assert not list(tmp_path.glob("run-*"))
+
+
+@pytest.mark.parametrize("provider", ["actions", "bars"])
+@pytest.mark.parametrize("form", ["quotes", "newlines", "key", "nested", "double"])
+def test_mixed_escape_contexts_are_rejected_with_independent_byte_oracle(tmp_path, provider, form):
+    mixed = "".join(
+        char if index % 2 else f"\\u{ord(char):04x}" for index, char in enumerate(CREDS.secret)
+    )
+    context = '金融 USD 0.75; echo "' + mixed + '" end'
+    payload = {
+        "quotes": context,
+        "newlines": "USD\n" + mixed + "\tend",
+        "key": {context: "public"},
+        "nested": {"notes": [context]},
+        "double": json.dumps(json.dumps({"notes": [context]})),
+    }[form]
+    body = response(payload)
+    assert recovered(body)
+    if provider == "actions":
+        path = inspect(body, tmp_path)
+    else:
+        body = json.dumps({"symbol": "SPY", "bars": [], "extra": payload}).encode()
+        api = HistoricalClient(
+            CREDS,
+            transport=lambda *args: Reply(200, body),
+            clock=lambda: datetime(2026, 11, 7, tzinfo=UTC),
+        )
+        path = verify_bars(Query("2026-06-01", "2026-06-06"), api, tmp_path)
+    assert json.loads(path.read_bytes())["error_code"] == "sensitive_response_rejected"
+    assert not (path.parent / "raw").exists()
+    assert not list(path.parent.glob("normalized.*"))
+    assert not (path.parent / "COMPLETE.json").exists()
+    assert_safe_output(tmp_path)
+
+
+@pytest.mark.parametrize("content", ['note "\\u12ZZ"', "trailing\\", "literal\\q"])
+def test_unsafe_escape_representations_fail_closed(tmp_path, content):
+    path = inspect(response(content), tmp_path)
+    assert json.loads(path.read_bytes())["error_code"] == "sensitive_response_rejected"
+    assert not (path.parent / "raw").exists()
+    assert_safe_output(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "content", ["金融: USD 0.75, café, 😀", 'price "USD 0.75"', "USD\\u00200.75", "USD\n0.75"]
+)
+def test_harmless_unicode_and_financial_text_are_not_blanket_rejected(tmp_path, content):
+    body = response(content)
+    path = inspect(body, tmp_path)
+    report = json.loads(path.read_bytes())
+    # This optional unknown field is a schema failure, not a security failure.
+    assert report["status"] == "FAILED" and "error_code" not in report
+    assert (path.parent / "raw/page-001.json").read_bytes() == body
+    assert (
+        json.loads((path.parent / "normalized.json").read_bytes())[0]["fields"]["extra"] == content
+    )
+    assert_safe_output(tmp_path)
+
+
+@pytest.mark.parametrize("failure", ["directory", "marker"])
+@pytest.mark.parametrize("cleanup_denied", [False, True])
+def test_late_publication_failure_never_commits_complete_marker(
+    tmp_path, monkeypatch, failure, cleanup_denied
+):
+    data = json.loads(response("public"))
+    del data["corporate_actions"]["cash_dividends"][0]["extra"]
+    good_body = json.dumps(data).encode()
+    previous = inspect(good_body, tmp_path)
+    saved = {p: p.read_bytes() for p in previous.parent.rglob("*") if p.is_file()}
+    rename = Path.rename
+
+    def bad_rename(path, target):
+        if (failure == "directory" and path.name.startswith(".incomplete-")) or (
+            failure == "marker" and path.name == "PENDING.json"
+        ):
+            raise PermissionError("synthetic rename denied")
+        return rename(path, target)
+
+    def bad_cleanup(*args):
+        raise PermissionError("synthetic cleanup denied")
+
+    monkeypatch.setattr(Path, "rename", bad_rename)
+    if cleanup_denied:
+        monkeypatch.setattr(publication.shutil, "rmtree", bad_cleanup)
+    with pytest.raises(VerificationError, match="^report_publication_failed$"):
+        inspect(good_body, tmp_path)
+    assert {p: p.read_bytes() for p in saved} == saved
+    assert list(tmp_path.rglob("COMPLETE.json")) == [previous.parent / "COMPLETE.json"]
+    assert not list(tmp_path.rglob("FAILED.json"))
+    if cleanup_denied:
+        pending = list(tmp_path.rglob("PENDING.json"))
+        assert len(pending) == 1
+        assert not recovered(pending[0].read_bytes())
+    else:
+        assert list(tmp_path.iterdir()) == [previous.parent]
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+def test_binary_envelope_checks_recoverable_content_without_json_false_rejection(sensitive):
+    # Authored byte fixture, not a real Parquet dataset or executable market data.
+    text = 'echo "' + encode(CREDS.secret) + '"' if sensitive else "USD 0.75; café"
+    data = b"PAR1\x00\\q" + text.encode() + b"\xffPAR1"
+    assert recovered(data.decode("utf-8", errors="replace")) is sensitive
+    if sensitive:
+        with pytest.raises(VerificationError, match="^sensitive_artifact_publication_rejected$"):
+            CREDS.guard_artifact(data)
+    else:
+        CREDS.guard_artifact(data)

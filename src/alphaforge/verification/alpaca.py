@@ -58,6 +58,40 @@ def _security_pairs(pairs: list[tuple[str, object]]) -> list[tuple[str, object]]
     return pairs  # Never discard a key/value before the security traversal.
 
 
+def _decode_escape_content(text: str, *, strict: bool = True) -> str:
+    """Decode JSON escape tokens in string contents, without wrapping ordinary quotes.
+
+    This is inspection only: provider bytes and field values are never rewritten.
+    Invalid escape representations cannot establish safety and fail closed.
+    """
+    decoded, index = [], 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\":
+            decoded.append(char)
+            index += 1
+            continue
+        if index + 1 == len(text):
+            if strict:
+                raise _AmbiguousJSON
+            decoded.append(char)
+            break
+        code = text[index + 1]
+        length = 6 if code == "u" else 2
+        token = text[index : index + length]
+        try:
+            decoded.append(json.loads('"' + token + '"'))
+        except (ValueError, UnicodeError):
+            if strict:
+                raise _AmbiguousJSON from None
+            # Binary containers are searched, not asserted to be serialized JSON.
+            decoded.append(char)
+            index += 1
+            continue
+        index += length
+    return "".join(decoded)
+
+
 @dataclass(frozen=True)
 class Credentials:
     key: str = field(repr=False)
@@ -84,27 +118,32 @@ class Credentials:
                 json.dumps(secret)[1:-1],
             )
         }
-        pending = [(value, 0)]
+        pending = [(value, 0, True)]
         while pending:
-            item, depth = pending.pop()
+            item, depth, strict = pending.pop()
             if depth > 64:
                 return True  # Cannot safely inspect an excessively nested/cyclic artifact.
             if isinstance(item, bytes):
+                # Parquet is scanned for recoverable text without treating binary
+                # control bytes/backslashes as a malformed JSON representation.
+                strict = not (item.startswith(b"PAR1") and item.endswith(b"PAR1"))
+                try:
+                    item.decode("utf-8")
+                except UnicodeError:
+                    strict = False
                 item = item.decode("utf-8", errors="replace")
             if isinstance(item, dict):
-                pending.extend((v, depth + 1) for pair in item.items() for v in pair)
+                pending.extend((v, depth + 1, strict) for pair in item.items() for v in pair)
             elif isinstance(item, (list, tuple)):
-                pending.extend((v, depth + 1) for v in item)
+                pending.extend((v, depth + 1, strict) for v in item)
             elif isinstance(item, str):
                 if any(variant in item for variant in variants):
                     return True
                 serialized = item.lstrip().startswith(('"', "{", "["))
-                if serialized or "\\" in item:
+                if serialized:
                     try:
-                        # Only strings matter here; avoid unbounded numeric conversion.
-                        # Also inspect escaped JSON string contents without outer quotes.
                         decoded = json.loads(
-                            item if serialized else '"' + item + '"',
+                            item,
                             object_pairs_hook=_security_pairs,
                             parse_int=lambda _: None,
                             parse_float=lambda _: None,
@@ -114,12 +153,19 @@ class Credentials:
                     except (ValueError, UnicodeError):
                         # The primary response parser rejects malformed top-level JSON.
                         # Malformed nested serialized objects cannot safely be persisted.
-                        if serialized and depth > 0:
+                        if strict and depth > 0:
                             return True
                         continue
                     except RecursionError:
                         return True
-                    pending.append((decoded, depth + 1))
+                    pending.append((decoded, depth + 1, strict))
+                elif "\\" in item:
+                    try:
+                        decoded = _decode_escape_content(item, strict=strict)
+                    except _AmbiguousJSON:
+                        return True
+                    if decoded != item:
+                        pending.append((decoded, depth + 1, strict))
         return False
 
     def guard_artifact(self, data: object) -> None:
