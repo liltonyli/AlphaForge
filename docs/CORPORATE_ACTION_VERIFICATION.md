@@ -42,6 +42,49 @@ terms, special/foreign dividends and return of capital remain unsupported.
 
 ## Validation and evidence boundary
 
+### Independent audit remediation
+
+Publication now reparses the preserved raw page bytes and validates the exact
+query parameters, token chain, terminal page, page/attempt limits and ordered UTC
+acquisition timestamps before deriving normalized records or selecting an event.
+Mutable cached records must agree with that reconstruction, including numeric
+representation; divergence yields `FAILED/raw_record_divergence` without field
+comparisons. Raw bytes remain unchanged. Matching hashes alone still establish
+neither vendor authenticity nor historical availability.
+
+`verify(..., imported=download)` explicitly inspects offline evidence without
+calling the transport. Reports distinguish `offline_imported_evidence`,
+`injected_client_or_transport` and `online_official_endpoint`. Only the unchanged
+official client/transport path claims an observed HTTP status. Offline inspection
+records zero new request attempts, retains `source_request_attempts` and the
+original acquisition timestamp, and does not upgrade caller-supplied metadata to
+authenticated evidence. Mode detection is local provenance, not a security barrier
+against a malicious process replacing Python code. `vendor_authenticity` and
+historical availability remain UNVERIFIED in every mode.
+
+Invalid date/identity/currency strings, including isolated Unicode surrogates,
+produce structured failure reports. Only Markdown display values are escaped;
+original response bytes and normalized JSON field values are preserved. Filesystem
+publication errors raise the fixed `report_publication_failed` code. Staging
+directories, even if a manifest was written before a failed rename, are never
+published runs. Consumers must read only `run-*` directories and their manifests.
+
+The synthetic split check bounds positive Decimal prices to at most 24 coefficient
+digits, exponent -12 through 9 and value at most 1e9. Quantity and ratio terms
+remain bounded positive integers. Exact Fraction products test conservation;
+overflow, underflow and precision loss cannot turn unequal values into equality.
+
+Credential checks inspect decoded JSON keys/values, nested JSON strings and
+literal, JSON-escaped, URL-encoded and Base64 forms. Both verification parsers use
+the shared guard. Excessively nested input fails closed; responses with detected
+secrets are not persisted. Corporate-action publication also checks all assembled
+artifacts, including metadata and diagnostics, before writing any file. Tests use
+only authored credentials; no real .env values are needed for these checks.
+
+These changes leave the issuer comparisons, financial ledger, strategies and
+Phase 2C historical execution admission unchanged. No new authenticated read is
+required; existing provider evidence is retained, not silently regenerated.
+
 The client reuses Phase 2D-B credential loading, GET/no-redirect transport,
 configuration bounds, aware clock and JSON numeric safeguards. No real credentials
 are read on import or in unit tests. Authentication is header-only. 401/403 are

@@ -27,14 +27,18 @@ def neutral_split_check(
     if any(type(v) is not int or not 0 < v <= 10**9 for v in (quantity, numerator, denominator)):
         raise VerificationError("invalid_integer_split_inputs")
     if any(
-        type(v) is not Decimal or not v.is_finite() or not 0 < v <= Decimal("1e9")
+        type(v) is not Decimal
+        or not v.is_finite()
+        or not 0 < v <= Decimal("1e9")
+        or not -12 <= v.as_tuple().exponent <= 9
+        or len(v.as_tuple().digits) > 24
         for v in (before, after)
     ):
         raise VerificationError("invalid_split_price")
     shares = Fraction(quantity * numerator, denominator)
     if shares.denominator != 1 or shares.numerator > 10**9:
         raise VerificationError("fractional_or_out_of_range_split_shares")
-    if quantity * before != shares.numerator * after:
+    if quantity * Fraction(before) != shares.numerator * Fraction(after):
         raise VerificationError("neutral_fixture_price_and_share_units_mismatch")
     return shares.numerator
 

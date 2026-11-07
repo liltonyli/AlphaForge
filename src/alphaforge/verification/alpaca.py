@@ -59,8 +59,8 @@ class Credentials:
             ):
                 raise VerificationError("invalid_local_credentials")
 
-    def contains_secret(self, value: bytes | str) -> bool:
-        text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value
+    def contains_secret(self, value: object) -> bool:
+        """Inspect decoded keys/values and nested JSON strings, never log their contents."""
         variants = {
             variant
             for secret in (self.key, self.secret)
@@ -68,9 +68,39 @@ class Credentials:
                 secret,
                 quote(secret, safe=""),
                 base64.b64encode(secret.encode()).decode(),
+                json.dumps(secret)[1:-1],
             )
         }
-        return any(variant in text for variant in variants)
+        pending = [(value, 0)]
+        while pending:
+            item, depth = pending.pop()
+            if depth > 64:
+                return True  # Cannot safely inspect an excessively nested/cyclic artifact.
+            if isinstance(item, bytes):
+                item = item.decode("utf-8", errors="replace")
+            if isinstance(item, dict):
+                pending.extend((v, depth + 1) for pair in item.items() for v in pair)
+            elif isinstance(item, (list, tuple)):
+                pending.extend((v, depth + 1) for v in item)
+            elif isinstance(item, str):
+                if any(variant in item for variant in variants):
+                    return True
+                serialized = item.lstrip().startswith(('"', "{", "["))
+                if serialized or "\\" in item:
+                    try:
+                        # Only strings matter here; avoid unbounded numeric conversion.
+                        # Also inspect escaped JSON string contents without outer quotes.
+                        decoded = json.loads(
+                            item if serialized else '"' + item + '"',
+                            parse_int=lambda _: None,
+                            parse_float=lambda _: None,
+                        )
+                    except (ValueError, UnicodeError):
+                        continue
+                    except RecursionError:
+                        return True
+                    pending.append((decoded, depth + 1))
+        return False
 
 
 def load_credentials(path: Path = Path(".env")) -> Credentials:
@@ -247,7 +277,7 @@ def _parse(body: bytes, credentials: Credentials) -> dict:
         if not isinstance(result, dict):
             raise ValueError
         # Detect secrets even when JSON unicode escaping hid them in the wire bytes.
-        if credentials.contains_secret(json.dumps(result, default=str)):
+        if credentials.contains_secret(result):
             raise VerificationError("sensitive_response_rejected")
         if result.get("symbol") != "SPY" or not isinstance(result.get("bars"), list):
             raise ValueError

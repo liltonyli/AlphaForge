@@ -1,5 +1,67 @@
 # Progress
 
+## Phase 2D-C — independent audit remediation, 2026-11-07
+
+Verified clean Darwin repository at audited `39cd75690706544c40f1ef867a09f844d6571750`,
+with main unchanged at `5224357fd2034f6ce3600e4becf755c443dc4cf8`. Created local
+`fix/phase2dc-audit`. Read the independent audit findings and existing engineering,
+corporate-action and financial documentation. No broker, authenticated market-data
+request, credential-file read, purchase, push, PR update or merge was performed.
+
+Added four original reproductions before editing implementation: **4 failed,
+1 warning, 0.63 seconds**. The failures independently showed:
+
+| Defect | Before | After |
+| --- | --- | --- |
+| Raw rate 0.76, mutated cached rate 0.75 | PARTIAL with MATCH against changed cache | FAILED/raw_record_divergence; no comparisons; original raw retained |
+| Isolated Unicode surrogate in record date | Uncaught UnicodeEncodeError before publication | Structured FAILED; escaped display and byte-identical raw evidence |
+| Extreme subnormal Decimal split prices | Returned 100 despite unequal exact value | invalid_split_price; bounded inputs and exact Fraction products |
+| Escaped synthetic credential echo | Response persisted without sensitive-response rejection | sensitive_response_rejected; no raw or normalized payload published |
+
+Verification now rebuilds records from original page bytes, validates page/query/
+token/time metadata and rejects mutable-record divergence. Explicit offline import
+retains the supplied acquisition timestamp without network requests, records zero
+new attempts, and separates source attempts. Injected transports do not claim an
+observed live HTTP status. Authenticity and historical availability remain
+UNVERIFIED; source integrity is not market truth or execution admission.
+
+Only report display strings are escaped. Publication I/O failures use a fixed safe
+error code and leave isolated incomplete staging; prior completed reports survive.
+The shared credential guard checks decoded keys/values, nested serialized strings,
+JSON escapes, URL and Base64 forms, with bounded nesting and a final artifact check.
+An additional double-escaped Unicode-content case was reproduced as **1 failed,
+44 deselected** before extending the same guard; it now passes in both parsers.
+
+Final verification:
+
+- Targeted corporate-action and existing Alpaca suites: **236 passed, 459 warnings,
+  12.83 seconds**. New regression file contains 45 tests.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **744 passed, 1,547 warnings, 39.40 seconds**. All 699 original tests remain
+  byte-identical and passing. Warnings are existing third-party NumPy timedelta
+  deprecations, with no suppression.
+- Ruff lint, format and `git diff --check` passed.
+- A local editable reinstall was not recognized on a subsequent Python startup,
+  causing 18 collection errors, not test failures. Restored the prior non-editable
+  installation offline; all installed Python source files match the tested source.
+  No dependency, lockfile or project configuration was changed.
+- Financial ledger, corporate-action accounting, strategy, order execution and
+  Phase 2C admission files remain unchanged. Original NVDA/MSFT evidence hashes
+  were checked and preserved. .env remains ignored/untracked and was not opened.
+
+Ignored synthetic failure evidence under `reports/phase2dc-audit-remediation/`:
+`run-5e7e369c9bab49c2a8dd94f5aa4c20c3` (raw divergence),
+`run-ec6272b24c274087a183a38c5fa7cb96` (Unicode), and
+`run-757bad69e51741169991c30b4cb6d161` (credential echo).
+Each FAILED inventory/hash was verified; no synthetic credential was persisted.
+
+Remaining limitations: NVDA record-date/due-bill interpretation, MSFT missing
+provider currency/declaration, gross-versus-net withholding, source authenticity,
+complete action coverage and historical first availability remain unresolved.
+No historical execution authorization is introduced. Recommendation for PR #6:
+review this local remediation and its failing-before/passing-after evidence before
+integration; no claim of independent re-audit approval or merge readiness is made.
+
 ## Phase 2D-C — corporate-action research prototype, 2026-11-07
 
 Explicitly authorized this research-only phase. Verified Darwin, clean synchronized

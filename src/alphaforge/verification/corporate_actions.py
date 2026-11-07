@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
@@ -24,6 +24,7 @@ from alphaforge.verification.alpaca import (
     VerificationError,
     _code_identity,
     _decimal,
+    _http_get,
     _integer,
     _invalid_constant,
     _object,
@@ -163,7 +164,7 @@ def _parse(body: bytes, credentials: Credentials) -> dict:
             parse_float=_decimal,
             parse_constant=_invalid_constant,
         )
-        if credentials.contains_secret(json.dumps(parsed, default=str)):
+        if credentials.contains_secret(parsed):
             raise VerificationError("sensitive_response_rejected")
         if not isinstance(parsed, dict) or set(parsed) != {"corporate_actions", "next_page_token"}:
             raise ValueError
@@ -259,6 +260,76 @@ class CorporateActionClient(HistoricalClient):
         except VerificationError as error:
             error.attempts, error.completed_pages = attempts, len(pages)
             raise
+
+
+def _bind_raw(download: Download, query: ActionQuery, client: CorporateActionClient) -> Download:
+    """Reparse immutable page bytes; validate the entire query/token/time chain.
+
+    This binds evidence internally, not to authenticated historical market truth.
+    Cached acquisition timestamps are checked but remain caller assertions.
+    """
+    try:
+        if not 1 <= len(download.pages) <= client.max_pages:
+            raise ValueError
+        if type(download.attempts) is not int or not (
+            len(download.pages) <= download.attempts <= len(download.pages) * client.attempts
+        ):
+            raise ValueError
+        records, pages, seen = [], [], set()
+        token, previous = None, None
+        for index, page in enumerate(download.pages):
+            if type(page.body) is not bytes:
+                raise ValueError
+            params = dict(page.parameters)
+            if client._credentials.contains_secret((page.body, params, page.acquired_at_utc)):
+                raise VerificationError("sensitive_response_rejected")
+            expected = query.parameters()
+            if token is not None:
+                expected["page_token"] = token
+            if params != expected:
+                raise ValueError
+            acquired = datetime.fromisoformat(page.acquired_at_utc)
+            if acquired.utcoffset() != timedelta(0) or (previous and acquired < previous):
+                raise ValueError
+            if acquired > client._now():
+                raise ValueError
+            previous = acquired
+            parsed = _parse(page.body, client._credentials)
+            for group, events in parsed["corporate_actions"].items():
+                if events and group != query.kind + "s":
+                    raise VerificationError("unsupported_corporate_action_type")
+                for event in events:
+                    if not isinstance(event, dict):
+                        raise VerificationError("invalid_corporate_action_record")
+                    records.append({"event_type": query.kind, "fields": event})
+            token = parsed["next_page_token"]
+            if token is None:
+                if index != len(download.pages) - 1:
+                    raise ValueError
+            elif token in seen or index == len(download.pages) - 1:
+                raise ValueError
+            else:
+                seen.add(token)
+            pages.append(Page(page.body, page.acquired_at_utc, params))
+        return Download(tuple(pages), tuple(records), download.attempts)
+    except VerificationError:
+        raise
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        raise VerificationError("invalid_raw_evidence_chain") from None
+
+
+def _display(value: object) -> str:
+    """Escape display only: raw bytes and normalized JSON remain unchanged."""
+    return (
+        str(value)
+        .encode("utf-8", errors="backslashreplace")
+        .decode("utf-8")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("|", "\\|")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 def _positive(value: object) -> Decimal:
@@ -483,11 +554,26 @@ def compare(records: list[dict], query: ActionQuery) -> dict:
 
 
 def verify(
-    query: ActionQuery, client: CorporateActionClient, output: Path, *, blocked: bool = False
+    query: ActionQuery,
+    client: CorporateActionClient,
+    output: Path,
+    *,
+    blocked: bool = False,
+    imported: Download | None = None,
 ) -> Path:
+    mode = "offline_imported_evidence" if imported is not None else "injected_client_or_transport"
+    if (
+        imported is None
+        and type(client) is CorporateActionClient
+        and client._transport is _http_get
+        and getattr(client.fetch, "__func__", None) is CorporateActionClient.fetch
+    ):
+        mode = "online_official_endpoint"
     report = {
         "provider": "Alpaca Market Data Corporate Actions",
         "endpoint": ENDPOINT,
+        "acquisition_mode": mode,
+        "vendor_authenticity": "UNVERIFIED",
         "query": query.parameters(),
         "query_date_semantics": "inclusive process_date bounds",
         "generated_at_utc": datetime.now(UTC).isoformat(),
@@ -516,23 +602,32 @@ def verify(
     try:
         if blocked:
             raise VerificationError("not_attempted_after_access_failure")
-        download = client.fetch(query)
-        report.update(request_attempts=download.attempts, pagination_count=len(download.pages))
-        report["http_status"] = 200
-        for index, page in enumerate(download.pages, 1):
+        download = client.fetch(query) if imported is None else imported
+        source = _bind_raw(download, query, client)
+        report.update(
+            request_attempts=0 if imported is not None else download.attempts,
+            source_request_attempts=download.attempts,
+            pagination_count=len(source.pages),
+        )
+        report["http_status"] = 200 if mode == "online_official_endpoint" else None
+        for index, page in enumerate(source.pages, 1):
             name = f"raw/page-{index:03d}.json"
             artifacts[name] = page.body
             report["pages"].append(
                 {
                     "path": name,
-                    "http_status": 200,
+                    "http_status": report["http_status"],
                     "acquired_at_utc": page.acquired_at_utc,
                     "query": dict(page.parameters),
                     "sha256": hashlib.sha256(page.body).hexdigest(),
                 }
             )
-        report["acquired_at_utc"] = download.pages[-1].acquired_at_utc
-        records, issues = normalize(download, query)
+        report["acquired_at_utc"] = source.pages[-1].acquired_at_utc
+        if download.bars != source.bars or json.dumps(
+            download.bars, sort_keys=True, default=str, allow_nan=False
+        ) != json.dumps(source.bars, sort_keys=True, default=str, allow_nan=False):
+            raise VerificationError("raw_record_divergence")
+        records, issues = normalize(source, query)
         report["validation_issues"] = issues
         report["comparison"] = compare(records, query)
         report["status"] = "FAILED" if issues else report["comparison"]["status"]
@@ -543,6 +638,8 @@ def verify(
         report.update(error_code=str(error), api_error_status=error.status)
         if not report["request_attempts"]:
             report.update(request_attempts=error.attempts, pagination_count=error.completed_pages)
+    except (ValueError, TypeError, UnicodeError, RecursionError, DecimalException):
+        report.update(status="FAILED", error_code="invalid_verification_input")
     artifacts["verification.json"] = (json.dumps(report, indent=2, allow_nan=False) + "\n").encode()
     lines = [
         f"# {query.symbol} corporate-action inspection",
@@ -557,12 +654,16 @@ def verify(
     ]
     for item in report.get("comparison", {}).get("fields", []):
         lines.append(
-            f"| {item['field']} | {item.get('issuer', '')} | "
-            f"{item.get('provider', '')} | {item['status']} |"
+            f"| {_display(item['field'])} | {_display(item.get('issuer', ''))} | "
+            f"{_display(item.get('provider', ''))} | {_display(item['status'])} |"
         )
     if "error_code" in report:
         lines.extend(
-            ["", f"Safe error: {report['error_code']}; HTTP status: {report['api_error_status']}."]
+            [
+                "",
+                f"Safe error: {_display(report['error_code'])}; "
+                f"HTTP status: {_display(report['api_error_status'])}.",
+            ]
         )
     lines.extend(
         [
@@ -573,6 +674,9 @@ def verify(
         ]
     )
     artifacts["report.md"] = ("\n".join(lines) + "\n").encode()
+    # Final defense also covers imported metadata and unexpected exception text.
+    if client._credentials.contains_secret(artifacts):
+        raise VerificationError("sensitive_artifact_publication_rejected")
 
     def writer(staging: Path, identifier: str, generated: str) -> None:
         for name, data in artifacts.items():
@@ -581,7 +685,10 @@ def verify(
             path.write_bytes(data)
 
     status = "failed" if report["status"] == "FAILED" else "complete"
-    return publish_report(output, set(artifacts), writer, status=status) / "verification.json"
+    try:
+        return publish_report(output, set(artifacts), writer, status=status) / "verification.json"
+    except (OSError, UnicodeError):
+        raise VerificationError("report_publication_failed") from None
 
 
 def main() -> int:
