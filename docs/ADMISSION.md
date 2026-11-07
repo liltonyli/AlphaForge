@@ -119,6 +119,15 @@ these timestamps establishes historical availability to a strategy.
    evidence. Markdown is a human display artifact, hashed but never an authority
    for machine comparisons; decisions use reconstructed records and JSON.
 
+Evidence comparisons preserve JSON types: strings, numbers, booleans, null,
+arrays and objects are distinct. Exact numeric equivalents such as `1`, `1.0`
+and `1e0` compare equally, including signed zero; a string such as `"0.75"`
+never equals numeric `0.75`. Bounded int/Decimal values use context-independent
+coefficient/exponent encoding without binary float conversion. Unsupported types,
+nonfinite numbers and values outside the existing parser's precision/exponent
+bounds fail closed. This internal comparison encoding does not rewrite evidence,
+hashes, timestamps or the existing dataset identity format.
+
 An optional previously retained manifest pin detects changes even if an editor
 recomputes every artifact hash and rewrites otherwise plausible Git metadata.
 Without an independent anchor, a fully self-consistent fabricated or revised

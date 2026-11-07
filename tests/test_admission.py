@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from decimal import Decimal, localcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -485,6 +486,131 @@ def test_normalized_action_rate_cannot_disagree_with_raw(packages):
     write(path, data)
     edit_report(package, lambda r: r.update(normalized_sha256=sha(path.read_bytes())))
     assert_rejected(inspect(package, ACTION_REQUEST), Reason.NORMALIZED_DIVERGENCE)
+
+
+def test_canonical_normalized_rate_type_change_is_rejected(packages):
+    package = packages("actions")
+    path = package / "normalized.json"
+    data = read(path)
+    assert data[0]["fields"]["rate"] == "0.75"
+    assert inspect(package, ACTION_REQUEST).status == AdmissionStatus.RESEARCH_ONLY
+    raw = (package / "raw/page-001.json").read_bytes()
+    data[0]["fields"]["rate"] = 0.75
+    write(path, data)
+    # Recompute every dependent hash: type validation must detect this independently.
+    edit_report(package, lambda r: r.update(normalized_sha256=sha(path.read_bytes())))
+    before = {p: p.read_bytes() for p in package.rglob("*") if p.is_file()}
+    decision = inspect(package, ACTION_REQUEST)
+    assert_rejected(decision, Reason.NORMALIZED_DIVERGENCE)
+    assert (package / "raw/page-001.json").read_bytes() == raw
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (True, 1),
+        (False, 0),
+        (1, "1"),
+        (Decimal("0.75"), "0.75"),
+        (None, "null"),
+        ([1], {"0": 1}),
+        ([], {}),
+        ({"rate": Decimal("0.75")}, {"rate": "0.75"}),
+        ({"payments": [None, True]}, {"payments": ["null", 1]}),
+        (Decimal("0.7500000000000000000000000001"), Decimal("0.75")),
+        (2**63, 2**63 + 1),
+        (10**63, 10**63 + 1),
+        (Decimal("1e-1000"), 0),
+    ],
+)
+def test_canonical_distinct_json_values_remain_distinct(left, right):
+    with pytest.raises(admission._Rejected) as error:
+        admission._same(left, right, Reason.NORMALIZED_DIVERGENCE)
+    assert error.value.reason == Reason.NORMALIZED_DIVERGENCE
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (1, Decimal("1.000")),
+        (Decimal("1e0"), Decimal("1.00")),
+        (Decimal("0.7500"), Decimal("75e-2")),
+        (Decimal("-0.000"), 0),
+        (2**63 + 1, Decimal("9223372036854775809.0")),
+        (Decimal("1e1000"), Decimal("10e999")),
+        (Decimal("1e-1000"), Decimal("0.1e-999")),
+        ({"b": [True, None], "a": 1}, {"a": Decimal("1.0"), "b": [True, None]}),
+    ],
+)
+def test_canonical_exact_numeric_equivalence_is_context_independent(left, right):
+    # Decimal.normalize() at this precision would lose significant financial digits.
+    with localcontext() as context:
+        context.prec = 3
+        context.Emax = 9
+        context.Emin = -9
+        admission._same(left, right, Reason.NORMALIZED_DIVERGENCE)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        Decimal("1e1001"),
+        Decimal("1e-1001"),
+        Decimal("0e-1001"),
+        Decimal("1e999999999999999999"),
+        Decimal("1e-999999999999999999"),
+        Decimal("1." + "1" * 64),
+        10**64,
+        float("nan"),
+        float("inf"),
+        0.75,  # Binary floats are unsupported; JSON numbers are parsed as int/Decimal.
+        {1: "non-string key"},
+        ("not", "a JSON array"),
+        object(),
+        {"event": {"rate": Decimal("NaN")}},
+    ],
+)
+def test_canonical_unsupported_values_fail_closed(value):
+    with pytest.raises((ValueError, TypeError)):
+        admission._canonical(value)
+
+
+def test_canonical_nested_financial_record_has_unambiguous_type_tags():
+    numeric = admission._json(
+        b'{"symbol":"MSFT","payments":[{"rate":0.75,"shares":9223372036854775809}],'
+        b'"confirmed":true,"payment":null}'
+    )
+    textual = {
+        "symbol": "MSFT",
+        "payments": [{"rate": "0.75", "shares": "9223372036854775809"}],
+        "confirmed": True,
+        "payment": None,
+    }
+    assert numeric["payments"][0]["rate"] == Decimal("0.75")
+    assert numeric["payments"][0]["shares"] == 9223372036854775809
+    with pytest.raises(admission._Rejected):
+        admission._same(numeric, textual, Reason.NORMALIZED_DIVERGENCE)
+    # Canonical output must remain deterministic across JSON object insertion order.
+    assert admission._canonical(numeric) == admission._canonical(dict(reversed(numeric.items())))
+
+
+def test_canonical_fix_preserves_existing_dataset_identity(packages):
+    decision = inspect(packages())
+    assert decision.status == AdmissionStatus.RESEARCH_ONLY
+    # Independent legacy identity formula, using only fixed JSON-native fields.
+    payload = {
+        "kind": "prices",
+        "symbol": "SPY",
+        "start": "2026-06-01",
+        "end_exclusive": "2026-06-06",
+        "evidence": [{"artifact": ref.artifact, "sha256": ref.sha256} for ref in decision.evidence],
+    }
+    assert decision.dataset_id == "sha256:" + sha(json.dumps(payload, sort_keys=True).encode())
 
 
 @pytest.mark.parametrize("status", [AdmissionStatus.REJECTED, AdmissionStatus.RESEARCH_ONLY])

@@ -1,5 +1,58 @@
 # Progress
 
+## Phase 2D-D — canonical comparison audit remediation, 2026-11-07
+
+Verified Darwin, clean `feature/phase2dd-admission-adapter` at `56b125d`, and
+unchanged main at `1ba8803`. Read AGENTS and the independent Low-severity finding,
+then created `fix/phase2dd-audit`. No real credential values or network endpoints
+were accessed.
+
+Reproduced the MSFT defect before editing implementation: replace normalized rate
+string `"0.75"` with JSON number `0.75` and recompute dependent hashes; inspection
+incorrectly returned RESEARCH_ONLY. The first 41 added cases ran against the old
+implementation: **26 failed, 15 passed, 85 deselected, 8 warnings, 0.96 seconds**.
+These include new policy/boundary checks as well as the original reproduction.
+
+Replaced Decimal-to-string fallback with a deterministic type-tagged comparison
+encoding for JSON strings, numbers, booleans, null, arrays and objects. Bounded
+int/Decimal numbers use exact sign/coefficient/exponent tuples, removing trailing
+zeros without context-dependent arithmetic. Numerically equal representations
+and signed zero agree; strings remain distinct from numbers. Unsupported types,
+binary floats, nonfinite values and out-of-bound precision/exponents fail closed.
+The original MSFT mutation now returns REJECTED / normalized_divergence. Captured
+bytes, artifact hashes and acquisition times are not rewritten. Dataset identity
+keeps its existing JSON-native encoding, with a separate compatibility assertion.
+
+Actual verification using the existing locked Python 3.12 environment:
+
+- Final new regressions: **42 passed, 85 deselected, 18 warnings, 0.67 seconds**.
+  Cases cover the full evidence mutation, JSON types, nested financial records,
+  exact numeric equivalence/distinctions, large integers, extreme exponents,
+  hostile Decimal contexts, unsupported values and stable dataset identities.
+- An independent Fraction oracle agreed for **169 numeric pairs** at Decimal
+  precision 3 and exponent bounds +/-9, including 64-bit-plus integers and
+  Decimal exponents +/-1000. No float conversion or production hash was the oracle.
+- Full `PYTHONPATH=src .venv/bin/python -B -m pytest -q -p no:cacheprovider`:
+  **928 passed, 2,110 warnings, 59.76 seconds**. All previous 886 cases remain;
+  the original 801 tests are byte-identical to main. AST comparison confirms all
+  30 existing admission test functions are unchanged. Warnings remain existing,
+  unsuppressed exchange_calendars/NumPy generic-timedelta deprecations.
+- Ruff lint/format and `git diff --check` passed. Final formatting changed only
+  line wrapping in the added test. No dependencies or lockfile changed.
+- Rebuilt the existing non-editable local project package offline with
+  `UV_NO_EDITABLE=1 uv run --offline --locked --reinstall-package alphaforge
+  python -m pytest -q`: **928 passed, 2,110 warnings, 53.81 seconds**. All 39
+  installed Python files match source bytes; no dependency download was needed.
+
+Only admission comparison/identity serialization, its tests, ADMISSION documentation
+and this progress record changed. Ledgers, strategies, execution/admission guards,
+provider verifiers, publication, ingestion and configs are unchanged. Historical
+first availability/authenticity stay UNVERIFIED; no execution permission is issued.
+The documented concurrent-filesystem boundary and existing vendor/date/currency/
+volume evidence gaps remain. No push, PR, merge, purchase, broker call, trade or
+Phase 3 work occurred. Recommend independent focused verification before PR #7;
+this remediation does not itself assert independent approval.
+
 ## Phase 2D-D — read-only evidence admission inspection, 2026-11-07
 
 Verified Darwin, clean main synchronized with freshly fetched origin/main at

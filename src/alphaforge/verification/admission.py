@@ -8,7 +8,7 @@ import re
 import stat
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import DecimalException
+from decimal import Decimal, DecimalException
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
@@ -171,7 +171,39 @@ def _sha(data: bytes) -> str:
 
 
 def _canonical(value: object) -> str:
-    return json.dumps(value, sort_keys=True, allow_nan=False, default=str)
+    """Encode JSON types and exact numeric values without Decimal context rounding.
+
+    Equivalent JSON numbers share a representation; strings never become numbers.
+    Binary floats and non-JSON objects are unsupported. Numeric bounds match the
+    raw evidence parser; this encoding does not change captured artifact bytes.
+    """
+
+    def tagged(item: object) -> list:
+        if item is None:
+            return ["null"]
+        if type(item) is bool:
+            return ["boolean", item]
+        if isinstance(item, str):
+            return ["string", item]
+        if type(item) in (int, Decimal):
+            number = alpaca._decimal(str(item))
+            if number.is_zero():
+                return ["number", 0, "0", 0]
+            sign, coefficient, exponent = number.as_tuple()
+            digits = list(coefficient)
+            # Removing trailing zeros by tuple manipulation is exact at any context
+            # precision/Emax/Emin, unlike Decimal.normalize() or float conversion.
+            while digits[-1] == 0:
+                digits.pop()
+                exponent += 1
+            return ["number", sign, "".join(map(str, digits)), exponent]
+        if type(item) is list:
+            return ["array", [tagged(element) for element in item]]
+        if type(item) is dict and all(isinstance(key, str) for key in item):
+            return ["object", [[key, tagged(item[key])] for key in sorted(item)]]
+        raise TypeError("unsupported canonical JSON value")
+
+    return json.dumps(tagged(value), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
 def _same(left: object, right: object, reason: Reason) -> None:
@@ -784,14 +816,18 @@ def inspect_evidence(
     ):
         # No response values, request headers or filesystem exception messages escape.
         status, reasons = AdmissionStatus.REJECTED, (Reason.INVALID_EVIDENCE,)
-    identity = _canonical(
+    # Preserve the existing identity format: this fixed payload contains only
+    # JSON strings/arrays/objects, so it needs no Decimal fallback or type coercion.
+    identity = json.dumps(
         {
             "kind": request.kind,
             "symbol": request.symbol,
             "start": request.start,
             "end_exclusive": request.end_exclusive,
             "evidence": [asdict(r) for r in sorted(references, key=lambda r: r.artifact)],
-        }
+        },
+        sort_keys=True,
+        allow_nan=False,
     )
     return AdmissionDecision(
         status,
