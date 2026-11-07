@@ -1,5 +1,278 @@
 # Progress
 
+## Phase 2D-C — mixed-escape and final-marker remediation, 2026-11-07
+
+Continued on clean `fix/phase2dc-audit` at `6b3699e`, with main `5224357`
+unchanged. Read AGENTS, the independent final P4 finding and verification/publication
+modules. No real credential-file read, authenticated API, broker endpoint, paid
+service, push, PR action or merge was performed.
+
+Two regressions were added before editing implementation: **2 failed, 32
+deselected, 1 warning, 0.59 seconds**. The independent recovery oracle showed that
+`echo "<mixed literal/Unicode-escaped dummy credential>" end` remained recoverable
+in normalized output. A separate rename-plus-cleanup denial left COMPLETE.json
+inside an incomplete directory. These were failures beyond the existing suite.
+
+String-content scanning now decodes JSON escape tokens without wrapping the entire
+value in quotes. Ordinary quotes and newlines cannot cause a failed wrapper parse
+to skip mixed escapes. Unsafe text escape representations fail closed; harmless
+Unicode and financial text are retained without changing provider bytes or values.
+Pair-preserving duplicate rejection and nested/double-serialized checks remain.
+Binary containers are searched for recoverable textual representations without
+asserting that binary control bytes are JSON. Existing Parquet output regressions
+and independent positive/negative synthetic binary-envelope cases pass.
+
+Guarded evidence publication writes a scanned PENDING.json, publishes the directory,
+and atomically promotes that marker to COMPLETE.json or FAILED.json last. Failure
+before either rename cannot leave a final marker. Cleanup denial may leave safe
+files and PENDING.json, including in a run-* directory after the first rename;
+neither directory name nor a pending marker establishes completed publication.
+Tests verify no new COMPLETE/FAILED marker survives these failures and that prior
+valid reports remain byte-identical. Default unguarded research/backtest protocol
+is unchanged. Failed manifest-write injection now targets PENDING.json.
+
+Added 25 cases to the security module (57 total), covering the exact audit example,
+mixed escapes in quotes/newlines/keys/nested and double-serialized data through both
+verification entry points, malformed escapes, harmless Unicode/financial data,
+synthetic binary content, and directory/marker rename with cleanup permitted or
+denied. The independent test oracle scans actual file bytes, retains object pairs
+and separately recovers Unicode escape tokens. It does not use production scanning
+to determine whether output contains credentials.
+
+Final verification:
+
+- Security tests: **57 passed, 61 warnings, 3.06 seconds**.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **801 passed, 1,607 warnings, 41.97 seconds**. All previous 776 cases are retained
+  and passing; no test function was removed. Warnings remain unsuppressed existing
+  NumPy timedelta deprecations, with 20 additional occurrences from new tests.
+- Ruff lint/format and `git diff --check` passed.
+- Local non-editable package rebuilt offline and checked byte-identical to current
+  source. No dependency, lockfile or project configuration change.
+- P1 raw/cache binding, P2 malformed Unicode and P3 extreme Decimal regressions
+  pass. Financial ledger, strategy, ingestion and historical admission files remain
+  unchanged. Historical availability stays UNVERIFIED and execution admission false.
+- Original NVDA/MSFT raw/normalized evidence hashes remain unchanged. .env remains
+  ignored/untracked and was not opened. No generated evidence is included in Git.
+
+Limitations: the scanner supports the documented representations, not arbitrary
+encryption/obfuscation or hostile in-process mutation. Forced termination or an
+unavailable filesystem can prevent deletion; the new pending-marker protocol avoids
+asserting completion before the final rename. No historical source authenticity,
+first-publication evidence or execution authorization is established. Recommend an
+independent readiness review of the exact mixed-escape case and final-marker
+failure paths before PR #6 integration; local verification is not independent
+approval or merge authorization.
+
+## Phase 2D-C — P4 duplicate-key security remediation, 2026-11-07
+
+Continued on clean local `fix/phase2dc-audit` at `ce1a78a`, with main unchanged at
+`5224357`. Read AGENTS, the independent post-remediation finding and relevant
+verification/publication/tests. No real .env values, authenticated request, broker
+endpoint, paid service, push, PR action or merge was used.
+
+The independent regression was added before correction: **1 failed, 1 warning,
+0.54 seconds**. Its pair-preserving recovery oracle proved a Unicode-escaped dummy
+secret remained recoverable in normalized output despite FAILED status. The
+malformed nested JSON string contained an earlier sensitive value followed by a
+harmless value with the same key. Default json.loads discarded the earlier value
+before the security traversal could inspect it.
+
+The security parser now retains object pairs and rejects duplicate names, including
+Unicode-equivalent keys, at every parsed level. Nested/double-serialized objects
+are scanned before schema parsing; malformed nested objects fail closed. The
+primary parsers still reject malformed top-level JSON without persisting responses.
+Fixed diagnostics never copy the rejected response into reports.
+
+Both verification writers check all assembled artifacts and each write. The
+existing publisher gained an optional guard, used only by the verification tools:
+it rechecks actual artifact bytes and inspects COMPLETE/FAILED manifest bytes
+before writing the manifest. Guarded failure/rename errors and Python-level
+interrupts clean up their own staging directory; prior published runs survive.
+Default backtest/research publication behavior is preserved. Both verification
+entry points convert publication I/O errors to a fixed safe failure code.
+
+Added 32 tests covering root/nested/array duplicate keys, Unicode-equivalent names,
+keys/values containing dummy credentials, serialized/double-escaped strings,
+harmless overwrites, malformed input, safe valid JSON, manifest checks, I/O and
+rename failure, interruption cleanup and preservation of prior experiments. Output
+safety is asserted by an independent decoder that preserves all pairs, not by the
+implementation's own detection function. Tests check the raw, normalized,
+diagnostic and manifest artifacts and reject leftover partial directories.
+
+Actual final verification:
+
+- New security regressions: **32 passed, 41 warnings, 2.03 seconds**.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **776 passed, 1,587 warnings, 42.19 seconds**. All previous 744 test cases are
+  retained/passing. Three existing test files update assertions for the stronger
+  rejection code and removal of failed staging; no tests were removed.
+- Ruff lint/format and `git diff --check` passed. Existing NumPy timedelta
+  deprecation warnings remain unsuppressed; the new tests trigger 40 more.
+- Local non-editable project installation rebuilt offline; installed Python source
+  matches the worktree byte-for-byte. No dependencies or lockfile were changed.
+- P1 raw/cache divergence, P2 Unicode failure reporting and P3 extreme Decimal
+  regressions passed. Financial ledger, strategies, ingestion and Phase 2C
+  admission files remain unchanged. The publisher extension is scoped by its
+  optional guard. Historical availability remains UNVERIFIED.
+- Original NVDA/MSFT evidence hashes were preserved. .env remains ignored and
+  untracked and was not opened. Only intended code/tests/documentation are staged;
+  no credentials, raw data or generated artifacts are included.
+
+Limitations remain: field/hash consistency does not authenticate market truth,
+initial historical availability or complete corporate-action coverage. The guard
+does not authenticate an arbitrarily transformed/encrypted payload or defend
+against malicious in-process code. Cleanup handles tested Python-level failures;
+forced process termination or a filesystem refusing deletion cannot guarantee
+cleanup. No historical execution admission is authorized. Recommend independent
+PR #6 readiness review of the regression evidence and guarded publication path;
+no independent approval or merge readiness is implied by these local test results.
+
+## Phase 2D-C — independent audit remediation, 2026-11-07
+
+Verified clean Darwin repository at audited `39cd75690706544c40f1ef867a09f844d6571750`,
+with main unchanged at `5224357fd2034f6ce3600e4becf755c443dc4cf8`. Created local
+`fix/phase2dc-audit`. Read the independent audit findings and existing engineering,
+corporate-action and financial documentation. No broker, authenticated market-data
+request, credential-file read, purchase, push, PR update or merge was performed.
+
+Added four original reproductions before editing implementation: **4 failed,
+1 warning, 0.63 seconds**. The failures independently showed:
+
+| Defect | Before | After |
+| --- | --- | --- |
+| Raw rate 0.76, mutated cached rate 0.75 | PARTIAL with MATCH against changed cache | FAILED/raw_record_divergence; no comparisons; original raw retained |
+| Isolated Unicode surrogate in record date | Uncaught UnicodeEncodeError before publication | Structured FAILED; escaped display and byte-identical raw evidence |
+| Extreme subnormal Decimal split prices | Returned 100 despite unequal exact value | invalid_split_price; bounded inputs and exact Fraction products |
+| Escaped synthetic credential echo | Response persisted without sensitive-response rejection | sensitive_response_rejected; no raw or normalized payload published |
+
+Verification now rebuilds records from original page bytes, validates page/query/
+token/time metadata and rejects mutable-record divergence. Explicit offline import
+retains the supplied acquisition timestamp without network requests, records zero
+new attempts, and separates source attempts. Injected transports do not claim an
+observed live HTTP status. Authenticity and historical availability remain
+UNVERIFIED; source integrity is not market truth or execution admission.
+
+Only report display strings are escaped. Publication I/O failures use a fixed safe
+error code and leave isolated incomplete staging; prior completed reports survive.
+The shared credential guard checks decoded keys/values, nested serialized strings,
+JSON escapes, URL and Base64 forms, with bounded nesting and a final artifact check.
+An additional double-escaped Unicode-content case was reproduced as **1 failed,
+44 deselected** before extending the same guard; it now passes in both parsers.
+
+Final verification:
+
+- Targeted corporate-action and existing Alpaca suites: **236 passed, 459 warnings,
+  12.83 seconds**. New regression file contains 45 tests.
+- `UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **744 passed, 1,547 warnings, 39.40 seconds**. All 699 original tests remain
+  byte-identical and passing. Warnings are existing third-party NumPy timedelta
+  deprecations, with no suppression.
+- Ruff lint, format and `git diff --check` passed.
+- A local editable reinstall was not recognized on a subsequent Python startup,
+  causing 18 collection errors, not test failures. Restored the prior non-editable
+  installation offline; all installed Python source files match the tested source.
+  No dependency, lockfile or project configuration was changed.
+- Financial ledger, corporate-action accounting, strategy, order execution and
+  Phase 2C admission files remain unchanged. Original NVDA/MSFT evidence hashes
+  were checked and preserved. .env remains ignored/untracked and was not opened.
+
+Ignored synthetic failure evidence under `reports/phase2dc-audit-remediation/`:
+`run-5e7e369c9bab49c2a8dd94f5aa4c20c3` (raw divergence),
+`run-ec6272b24c274087a183a38c5fa7cb96` (Unicode), and
+`run-757bad69e51741169991c30b4cb6d161` (credential echo).
+Each FAILED inventory/hash was verified; no synthetic credential was persisted.
+
+Remaining limitations: NVDA record-date/due-bill interpretation, MSFT missing
+provider currency/declaration, gross-versus-net withholding, source authenticity,
+complete action coverage and historical first availability remain unresolved.
+No historical execution authorization is introduced. Recommendation for PR #6:
+review this local remediation and its failing-before/passing-after evidence before
+integration; no claim of independent re-audit approval or merge readiness is made.
+
+## Phase 2D-C — corporate-action research prototype, 2026-11-07
+
+Explicitly authorized this research-only phase. Verified Darwin, clean synchronized
+main/origin/main `5224357fd2034f6ce3600e4becf755c443dc4cf8`, read AGENTS and the
+corporate-action/backtesting/Alpaca documentation, and inspected the existing
+financial modules. Created `feature/phase2dc-corporate-actions` from that baseline.
+No existing financial/admission, strategy, ingestion, dependency or lockfile code
+was changed. No historical adapter, broker/trading endpoint or new service added.
+
+Added `verification.corporate_actions`, reusing the existing safe credential loader,
+GET-only/no-redirect transport, bounded client configuration, numeric parser and
+isolated report publisher. Scoped requests are the official Market Data
+`/v1/corporate-actions`, with NVDA forward splits for June 2024 and MSFT cash
+dividends for March-June 2024. Dates filter inclusive provider process_date, not
+announcement/ex-date. `data_quality=all` exposes incomplete records for explicit
+checking; even the documented complete filter does not guarantee complete fields.
+Pagination, duplicate identities, unsupported types/terms, malformed dates/numbers,
+currency, security identifiers, source conflicts and failures are handled without
+repair or fabricated observations. CUSIP syntax/check digit and ISIN consistency
+are mechanical checks, not independent issuer identity authentication.
+
+Reports preserve raw bytes/page hashes, aware UTC acquisition, parameters,
+normalized hashes, Git/software/source identity, issuer references and per-field
+comparisons. Historical availability is always UNVERIFIED; schedule completeness
+and execution admission are false. No provider process_date is turned into a
+declaration or known_at timestamp. The documented API does not supply declaration
+date. Failure reports use FAILED inventories, not successful COMPLETE manifests.
+
+Actual bounded live reads: **two authenticated GET requests, both HTTP 200**, one
+attempt/page each. No authenticated retry, follow-up or broker endpoint call:
+
+- NVDA acquired `2026-11-07T21:17:56.293390+00:00`: one event, ratio 10:1 and
+  ex/new-unit trading date June 10 agree. Provider record_date is June 7 versus
+  issuer FAQ June 6. Provider payable June 10 is not silently equated with issuer
+  distribution after June 7 close; nonempty due-bill terms are unsupported. Result
+  FAILED, with individual matches/conflicts preserved.
+- MSFT acquired `2026-11-07T21:17:56.572867+00:00`: two records; target selected
+  by May 15 ex-date. Rate 0.75, May 16 record and June 13 payment agree with the
+  issuer. Currency is absent (shown as null by the comparison) and declaration is
+  absent from the documented schema;
+  no USD/declaration default was inferred. Result FAILED. Gross/net cash semantics
+  and withholding remain unverified.
+
+Local ignored provider evidence:
+`reports/corporate-action-verification/run-804cc07bb69247848de2365f3f851f3e/`
+and `run-dd2e417fe7dd4627962a026a8df9d371/`. The acquisition-time dirty source
+identity is retained; subsequent code/commit changes do not rewrite these records.
+The original captured client records pages only after HTTP 200; the later aggregate
+index makes that status evidence explicit without repeating or backdating requests.
+Public issuer PDF/HTML and API documentation were separately acquired and hashed
+under `reports/phase2dc-issuer-evidence/run-eec248acb0cd41498e373b58ff3e162d/`.
+
+Added explicitly synthetic reconciliations using the unchanged low-level ledger,
+not provider-created actions or BacktestEngine. Ten shares at 100 become 100 at 10,
+retaining basis 1,000 and equity 2,000. For the dividend, 10*0.75=7.50 entitlement
+remains receivable after an intervening sale; payment returns final cash to 2,000,
+with realized -7.50 plus dividend income 7.50. Early/duplicate payments are rejected,
+and an ex-open purchase earns no entitlement. Fractional split quantities and
+mixed pre/post share-price units fail the neutral synthetic check. No claim is
+made about original NVDA executable quotes or real account settlement/net cash.
+
+Actual verification:
+
+- Targeted offline tests: **86 passed, 3 warnings, 1.36 seconds**.
+- `PYTHONPATH=src UV_NO_EDITABLE=1 uv run --offline --locked python -m pytest -q`:
+  **699 passed, 1,547 warnings, 37.93 seconds**. All original 613 tests remain
+  unchanged/passing. Warnings are existing third-party NumPy timedelta deprecations.
+- Ruff lint/format checks passed. No new dependencies were installed.
+- Offline project-package rebuild succeeded; installed new modules match the
+  tested source byte-for-byte. No extra market-data call or dependency download.
+- Original raw/normalized/provider/issuer inventories and hashes verified. Mocked
+  repeated normalized outputs are byte-identical; prior experiments are preserved.
+
+Concise report, separate synthetic accounting tables and evidence index:
+`reports/phase2dc-summary/run-005d4984f769471ba5d9fb6a0be63c3b/`.
+The earlier summary is preserved; the later clarification distinguishes an absent
+currency key in the raw response from null in the field-comparison representation.
+See `docs/CORPORATE_ACTION_VERIFICATION.md` for semantics and reproducible commands.
+Next: independent Astra audit; obtain supplier clarification for the NVDA record
+date/due-bill semantics and MSFT currency, plus independent security/publication
+evidence. No current historical execution admission is justified. No push, PR,
+merge, Phase 3, purchases or real trades were performed.
+
 ## Phase 2D-B — independent audit remediation, 2026-11-07
 
 Verified Darwin, clean `feature/phase2d-alpaca-validation` at audited commit

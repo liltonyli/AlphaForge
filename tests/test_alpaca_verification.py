@@ -213,7 +213,8 @@ def test_invalid_ohlcv_rejected(field, value):
 )
 def test_safe_json_parsing_rejects_malformed_payloads(body):
     api, _ = client(Reply(200, body))
-    with pytest.raises(VerificationError, match="invalid_json"):
+    expected = "sensitive_response_rejected" if body.count(b'"symbol"') > 1 else "invalid_json"
+    with pytest.raises(VerificationError, match=expected):
         api.fetch(QUERY)
 
 
