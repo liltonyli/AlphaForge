@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from alphaforge.backtesting.models import BacktestError
 
@@ -15,15 +16,23 @@ def publish_report(
     output: Path,
     expected_artifacts: set[str],
     writer: Callable[[Path, str, str], None],
+    *,
+    status: Literal["complete", "failed"] = "complete",
 ) -> Path:
-    """Only run-* directories with a matching COMPLETE manifest are published.
+    """Publish run-* directories with an exact COMPLETE or FAILED inventory.
 
-    Failures remain under .incomplete-* for inspection; prior experiments are
+    Publication failures remain under .incomplete-* for inspection; prior experiments are
     never modified. Writers cannot silently add logs/files or omit expected ones.
+    An explicitly failed inspection uses FAILED.json, never COMPLETE.json.
+    Existing successful backtest/research callers retain their default protocol.
     This is a local sequential publisher, not a hostile-process filesystem sandbox.
     """
+    if status not in {"complete", "failed"}:
+        raise BacktestError("invalid report publication status")
     if not expected_artifacts or any(
-        Path(name).is_absolute() or ".." in Path(name).parts or name == "COMPLETE.json"
+        Path(name).is_absolute()
+        or ".." in Path(name).parts
+        or name in {"COMPLETE.json", "FAILED.json"}
         for name in expected_artifacts
     ):
         raise BacktestError("invalid expected report inventory")
@@ -42,10 +51,11 @@ def publish_report(
     }
     if set(artifacts) != expected_artifacts:
         raise BacktestError("report artifact inventory differs from expected; publication aborted")
-    (staging / "COMPLETE.json").write_text(
+    manifest = "COMPLETE.json" if status == "complete" else "FAILED.json"
+    (staging / manifest).write_text(
         json.dumps(
             {
-                "status": "complete",
+                "status": status,
                 "run_id": identifier,
                 "report_generated_at_utc": generated,
                 "expected_artifacts": sorted(expected_artifacts),

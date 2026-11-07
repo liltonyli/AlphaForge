@@ -26,8 +26,17 @@ No caller-selectable hostname or redirect following is provided. Authentication
 uses headers only; URLs and saved request parameters contain no credentials.
 
 Supported intervals are canonical ISO `[start,end)` New York civil dates, at most
-31 days and containing an XNYS session. The tool rejects an interval whose last
-session has not completed. It maps the exclusive local end to one microsecond
+31 days and containing an XNYS session. An aware injected clock is compared first
+with the last XNYS scheduled close (including early closes), then with midnight
+after that session in America/New_York. Both boundaries must have elapsed before
+HTTP. DST is resolved separately at each local bound. Weekend/holiday padding in
+the requested interval does not postpone the last trading day's bucket end.
+Scheduled close alone does not finish the vendor daily volume aggregation: extended
+hours conditions may still add volume. Elapsed midnight also does not prove vendor
+finalization or exclude later corrections. Every report retains
+`vendor_finalization="unverified"` and `final_completeness=false`; successful
+responses include the checked UTC time, scheduled close and daily bucket end.
+The tool maps the exclusive local end to one microsecond
 before New York midnight at that bound because the API end is inclusive. For the
 five-session example the actual API bounds are:
 
@@ -53,10 +62,20 @@ The tool rejects naive/intraday timestamps instead of guessing their session.
 
 Validation reuses Phase 1's XNYS and OHLC checks: exact session coverage, strictly
 ascending unique dates, finite positive prices, consistent low/open/close/high,
-and finite nonnegative volume. Missing prices are never filled; records are never
-sorted, deduplicated, silently discarded or repaired. Empty data is distinct from
+and finite nonnegative integer volume in as-reported shares. Volume is checked on
+the original JSON integer/Decimal before any float conversion: negatives, fractional
+values, booleans, strings, nonfinite numbers and values outside `[0, 2**63-1]` fail.
+Valid integers, including those above `2**53`, are preserved exactly as signed
+int64 in pandas and Parquet. A mathematically integral decimal token such as
+`1000.0` or `1e3` is accepted without rounding. Missing prices are never filled;
+records are never sorted, deduplicated, silently discarded or repaired. Empty data is distinct from
 HTTP or validation failure. Safe JSON parsing rejects nonstandard NaN/Infinity,
-duplicate keys and malformed schemas. Contradictory response feed/adjustment/
+duplicate keys and malformed schemas. Numeric tokens are bounded to 128 characters,
+64 coefficient digits and absolute explicit/adjusted decimal exponents at most
+1000; integer tokens have at most 64 digits. Expected Decimal/conversion failures
+become fixed structured error codes without retaining the offending token.
+These limits are defensive representation bounds, not market plausibility claims.
+Contradictory response feed/adjustment/
 currency/timeframe metadata is rejected when supplied; the API response need not
 attest every requested convention, so those remain request-level declarations.
 
@@ -66,8 +85,8 @@ frame. A temporary in-memory validation view uses close as its compatibility
 adj_close and zero action placeholders solely to reuse structural checks. Those
 placeholders are not exported and are not observations or proof of no actions.
 Source numeric bytes are preserved separately; normalization uses pandas numeric
-values without six-decimal ledger rounding. Full source precision cannot be
-inferred beyond the vendor's response.
+prices without six-decimal ledger rounding, and exact int64 volumes. Full source
+precision cannot be inferred beyond the vendor's response.
 
 Each invocation publishes a new `reports/alpaca-validation/run-*/verification.json`
 using the existing isolated report publisher. Reports and raw responses are ignored
@@ -84,6 +103,10 @@ A successful structural inspection contains:
 - Explicit `execution_admission=false`, unknown corporate actions and pending
   independent-price verification.
 
+A failed inspection is published atomically with a `FAILED.json` inventory/hash
+manifest (`status="failed"`), never a successful `COMPLETE.json`. Report publication
+failures/interruption remain under `.incomplete-*`. Existing successful backtest
+and research publishers retain their unchanged default COMPLETE protocol.
 A failure report contains only safe diagnostic codes, counts and HTTP status where
 available. Request failures do not publish partially downloaded datasets. A fully
 received but structurally invalid/empty response can be retained as rejected raw
@@ -122,6 +145,12 @@ Evidence is local and ignored:
 This report retains the acquisition-time Git/dirty identity and source hash;
 a later local commit does not retroactively change those facts. Do not rerun the
 live request merely to replace provenance or make it appear clean.
+
+Audit remediation preserves this original run byte-for-byte. New normalized
+outputs use int64 rather than float64 volume, so their Parquet hashes intentionally
+differ from the earlier schema even though all five integer volumes are unchanged.
+Repeated normalization under the same software/schema remains byte-reproducible;
+source bytes/hashes and report manifests identify which representation was used.
 
 ## Separate-source corroboration and unresolved discrepancy
 
