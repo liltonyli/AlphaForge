@@ -20,10 +20,10 @@ jobs:
     timeout-minutes: 15
     env:
       MPLBACKEND: Agg
-      MPLCONFIGDIR: ${{ runner.temp }}/matplotlib
+      MPLCONFIGDIR: /tmp/alphaforge-matplotlib
       PYTHONNOUSERSITE: "1"
       TZ: UTC
-      UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+      UV_CACHE_DIR: /tmp/alphaforge-uv-cache
       UV_NO_PROGRESS: "1"
     steps:
       - name: Check out source
