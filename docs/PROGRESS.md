@@ -1,5 +1,131 @@
 # Progress
 
+## Phase 3B-B1 — bootstrap cleanup race remediation
+
+Started from audited `b539c2f67e7a5bab226d9ec23c95009d06365674` on
+`test/alpaca-paper-readonly-smoke`. Independently reproduced delayed cleanup
+deleting a newly published identity in a temporary repository before editing
+production code. Added two cross-process regressions first; both failed on the
+old implementation (2 failed, 7 deselected).
+
+`identity_directory` now holds the same nonblocking exclusive POSIX `flock` for
+all cooperating identity operations. The stable `.identity.lock` is a private,
+owner-only, regular 0600 file in the existing ignored 0700 directory. Links,
+unsafe metadata and changed named inodes are rejected. The critical section spans
+bootstrap preflight/account GET/publication, identity-file reads, or cleanup's
+validation through unlink/fsync. Lock contention and system errors fail closed
+without retries. Descriptor close or process exit releases the lock; cleanup never
+deletes/replaces its pathname. Existing atomic exclusive publication is unchanged.
+
+Actual verification:
+
+- The original independent stale-cleanup sequence now rejects both competing
+  operations while cleanup is active; a later explicit publication survives.
+- **11 new locking tests** cover real spawned processes, stale cleanup, paused
+  publication, four simultaneous publishers, process exit, stable lock inode,
+  normal cleanup, unsafe locks, replaced inode and fixed lock-error diagnostics.
+- Combined locking/identity/smoke/adapter suite: **375 passed, 1 existing warning**.
+- Full offline regression: **1480 passed, 2110 warnings in 68.07 seconds**,
+  preserving all prior 1469 tests. Existing exchange_calendars/NumPy deprecations
+  remain unsuppressed.
+- Ruff lint passed; formatting passed for **90 files**; diff whitespace checks passed.
+- Only the identity helper, new locking tests and documentation changed. Account-
+  number/UUID matching, adapter, smoke CLI, credential loader, SQLite, financial
+  ledger, orders/reservations, Kill Switch, historical admission and dependencies
+  remain unchanged. No credentials were accessed and no Alpaca calls were made.
+
+Guarantees require cooperating processes using the same stable path on a trusted
+local macOS/Linux filesystem. Do not manually delete the lock while operations
+may be active. NFS, root/same-user malicious tampering, ACL security and power-loss
+durability remain outside these guarantees. The identity pin remains operator
+configuration rather than signed broker evidence. No push, PR or merge is included.
+
+## Phase 3B-B1 — first-use Paper account identity bootstrap
+
+Extended the audited smoke entry point at `d88a5903bbbc06b55a1595d692e721b97c0e32e7`
+on `test/alpaca-paper-readonly-smoke`. No actual credential or authenticated
+request was accessed during implementation.
+
+- New `readonly_bootstrap` CLI defaults to an offline dry-run. A separate opt-in
+  and the literal Paper host are required before a hidden account-number prompt;
+  echo fallback fails closed. The input is not a command argument.
+- Added a separate immutable `PaperDiscoveryConfig`, accepted by the existing
+  transport only for account GET. Normal read configuration still requires its
+  expected UUID. Shared HTTP error classification/guarded JSON parsing was factored
+  without duplicating the transport or validation rules.
+- Exactly one account GET per opted-in bootstrap invocation; only an exact
+  operator account-number match and canonical nonzero UUID can produce a pin.
+  This establishes operator/response consistency, not independent broker identity,
+  trading authorization, reconciliation or full account-data validity.
+- Local UUID pin is Git ignored, owner-only (directory 0700/file 0600), atomically
+  published with exclusive creation and never overwritten. Unsafe paths, links,
+  permissions, duplicate keys and unknown schemas fail closed. No raw response,
+  account number or credentials are retained. Explicit offline cleanup is provided.
+- Existing smoke CLI can consume this private pin without UUID command arguments;
+  every normal expected-account match remains active. Discovery never automatically
+  chains into orders, positions or the smoke test.
+
+Actual verification:
+
+- **68 new mock-only identity tests**, combined identity/smoke/adapter checks:
+  **364 passed, 1 existing dependency warning**.
+- Full offline regression: **1469 passed, 2110 warnings in 63.98 seconds**,
+  preserving all previous 1401 tests. Existing exchange_calendars/NumPy timedelta
+  deprecations were not suppressed.
+- Ruff lint passed; format check passed for **89 files**; diff whitespace checks
+  passed. Existing tests were not modified.
+- Executed bootstrap default dry-run only: credentials_loaded=false and
+  requests_attempted=false. Authenticated transport is mocked in every test.
+- SQLite, orders/reservations, Kill Switch, financial ledger, strategies, historical
+  execution gates, credentials loader, dependencies and lockfile remain unchanged.
+
+Independent review is recommended before a first authenticated bootstrap. Real
+API permissions, actual Dashboard numbering format and runtime data remain
+unverified. The local pin is operator-controlled configuration, not signed evidence;
+same-user/root tampering, ACLs, hostile filesystems and power-loss durability are
+outside the implemented guarantees. Interrupted pending files are not consumed;
+broad filesystem failures may require manual cleanup. No push, PR, merge or next
+phase is part of this delivery.
+
+## Phase 3B-B1 — manual Paper read-only smoke entry point
+
+Started from clean merged main `99d57209bc2f17e9fcf52c6c8a5e9f0d3a73bf34`,
+matching the local `origin/main` reference. Work is isolated on
+`test/alpaca-paper-readonly-smoke`.
+
+Added `python -m alphaforge.paper.readonly_smoke`, reusing the existing observation
+adapter and its validation/transport unchanged. Default dry-run neither loads
+credentials nor constructs a client. Real reads require the full
+`--allow-paper-get` flag, exact Paper hostname and an independently supplied valid
+expected account UUID before the approved local credential loader is called.
+Only account/orders/positions reads are exposed; failures stop subsequent reads.
+Output contains fixed summary labels and booleans, including typed errors, schema
+validation and order traversal status. It never serializes financial responses,
+identifiers or exception messages, and always declares observations unreconciled
+and non-atomic. Argument errors also omit private supplied values.
+
+Actual verification:
+
+- New mock-only smoke tests: **37 passed, 1 existing dependency warning**.
+- Smoke plus existing adapter tests: **296 passed, 1 existing dependency warning**.
+- Full offline regression: **1401 passed, 2110 warnings in 64.40 seconds**,
+  preserving all 1364 existing tests. Warnings remain existing
+  exchange_calendars/NumPy timedelta deprecations, without suppression.
+- Ruff lint passed; format check passed for **86 files**; `git diff --check` passed.
+- Executed the default dry-run only: DRY_RUN, credentials_loaded=false,
+  requests_attempted=false. No authenticated API invocation occurred.
+- Existing adapter/models, SQLite, durable/offline core, reservations, Kill Switch,
+  historical admission, ledger, strategies, dependencies and lockfile are unchanged.
+- `.env` ignore/tracking status checked without opening its contents. No real
+  credentials, account responses or generated evidence were accessed or committed.
+
+Runtime broker compatibility and real authentication remain unverified. Bounded
+pagination exhaustion does not certify vendor history completeness, and validated
+GETs are not reconciliation or authorization. Any later manual network invocation
+requires separate operator authorization and independently confirmed Paper
+credentials/account identity. No push, PR, merge or next-phase work is authorized
+by this milestone.
+
 ## Phase 3B-B1 — targeted read-only audit remediation, 2026-11-07
 
 Started with a clean worktree on `feature/phase3bb1-alpaca-readonly` at audited

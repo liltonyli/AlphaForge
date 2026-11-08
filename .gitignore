@@ -9,6 +9,7 @@ dist/
 build/
 .env
 .env.*
+.paper-identity/
 !.env.example
 data/raw/*
 !data/raw/.gitkeep

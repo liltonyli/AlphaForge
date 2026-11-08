@@ -14,9 +14,178 @@ is not sandboxed by type checks.
 `paper.alpaca_readonly.AlpacaPaperReadOnly` is separate from `Broker`,
 `OfflinePaperCore`, `DurablePaperCore` and SQLite. It exposes `read_account()`,
 `read_orders(OrdersQuery(...))` and `read_positions()`. It does not submit, modify,
-cancel or liquidate orders. It has no polling loop, CLI entry point, credential
-discovery, report writer, automatic account-state conversion or reconciliation.
+cancel or liquidate orders. It has no polling loop, credential discovery, report
+writer, automatic account-state conversion or reconciliation. A separate manually
+opted-in smoke CLI is described below.
 The historical execution admission gates are unchanged.
+
+### Manual read-only smoke CLI
+
+First-time operators who only know the Dashboard account number can establish a
+local UUID pin using the separate bootstrap below. This does not remove the smoke
+adapter's expected-UUID check.
+
+Run from the repository root with the existing locked environment. The default
+command loads no credentials, constructs no client and makes no requests:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke
+```
+
+Only a later, separately authorized manual invocation should enable network reads:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke \
+  --allow-paper-get \
+  --paper-host paper-api.alpaca.markets \
+  --expected-account-id '<independently obtained Paper account UUID>'
+```
+
+Replace the placeholder with an independently obtained Paper account UUID, never
+with an identity inferred from the response being tested. Shell history/process
+arguments may retain this operator-supplied UUID; stdout/stderr redact it. The
+host must exactly match the literal hostname, without a scheme, port or path.
+Flag abbreviations are disabled. Invalid opt-in arguments fail before credentials
+are loaded. `uv --offline` controls dependency access; `--allow-paper-get` is the
+separate application network gate. No authenticated smoke invocation was performed
+during implementation.
+
+After all opt-in checks, the entry point calls only the existing approved
+`verification.alpaca.load_credentials()` mechanism: named assignments in the
+ignored, untracked local project `.env`, without shell evaluation. It does not
+accept credentials as CLI arguments, discover credentials or provide alternate
+configuration paths. Use only credentials independently confirmed as belonging to
+the intended Paper account. The entry point delegates every request and all data
+validation to `AlpacaPaperReadOnly`; it never implements HTTP or broker writes.
+
+It reads account, orders and positions in that order, stopping on the first error.
+Identity checks around order/position reads add account GETs. All three may be
+non-atomic observations of different moments. Existing limits (500 orders/page,
+10 pages, bounded socket timeouts, no retries) remain in effect. Unsupported
+account/order/position representations fail closed under the adapter's documented
+subset; this smoke test cannot broaden supported broker data.
+
+Output is one JSON summary containing only authored operation/status labels and
+booleans. No account/order/asset IDs, balances, symbols, quantities, raw response
+bodies, hashes or exception text are printed or written to files. Argument errors
+also omit the supplied values. `request_success` means the whole adapter read
+returned validated data; on error, the CLI does not infer whether individual HTTP
+requests succeeded. `schema_validation=not_confirmed` preserves that uncertainty.
+Order `pagination=traversal_exhausted` means bounded API traversal completed, not
+proof of complete vendor history. Failed order reads retain `not_confirmed` and
+a typed failure category. Prior successful checks remain visible when a later
+check fails; the overall status is FAILED. Exit codes are 0 for dry-run/validated
+reads, 1 for credential/read failures and 2 for invalid operator arguments.
+
+`reconciled` and `atomic` are always false. There is no report publication,
+SQLite access, local order/reservation update, Kill Switch change or execution
+authorization. Mocks exercise all automated tests; real authenticated runtime
+behavior remains unverified.
+
+### First-use Paper account identity bootstrap
+
+The [official account endpoint](https://docs.alpaca.markets/us/reference/getaccount-1)
+is `GET https://paper-api.alpaca.markets/v2/account`. The
+[official Python model](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/models.py)
+distinguishes the UUID `id` from string `account_number` (documentation consulted
+2026-11-08 UTC). A Dashboard number must never be substituted for the API UUID.
+Documentation is not evidence that any particular response is genuine.
+
+From the repository root, the bootstrap default is entirely offline: no prompt,
+credential loading, identity-directory creation or network connection:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap
+```
+
+Only after separate manual authorization, run:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap \
+  --allow-account-discovery --paper-host paper-api.alpaca.markets
+```
+
+At the hidden terminal prompt, type the **Paper account number independently
+displayed in the Dashboard**. It is not a command argument or environment variable
+and does not enter shell history; the program never prints it. Lack of a secure
+terminal input path fails rather than falling back to echoing input. Only the
+supported conservative ASCII alphanumeric subset (1–32 characters) is accepted;
+no case conversion, whitespace trimming, numbering-format inference or repair is
+performed. This subset is not a vendor guarantee about all account-number formats.
+
+After operator-input and private-directory checks, the existing approved loader
+reads the local ignored `.env`. The new frozen `PaperDiscoveryConfig` is a separate
+transport capability: it allows **one account GET per invocation** only. It cannot
+be passed to `AlpacaPaperReadOnly`, or used for orders/positions. The same audited
+TLS connection, literal Paper host, bounded response, no-redirect/no-proxy/no-retry
+transport and guarded JSON/credential checks are reused. The normal transport still
+requires its expected UUID. No placeholder UUID is supplied to bypass that rule.
+
+Missing/malformed fields, ambiguous JSON, sensitive payloads or an exact account-
+number mismatch fail before any UUID is accepted. A canonical, nonzero UUID is
+required. Discovery validates identity fields only, not balances, full account
+schema, readiness for trading or reconciliation. Success means consistency with
+the operator's expected account number over the TLS response; it is **not
+independent authentication of broker identity**, proof that a credential is a
+Paper-only key, or authorization to execute. Other account fields are discarded.
+
+The sole local record is `.paper-identity/account.json`. The directory is mode
+`0700`, the owner-only regular file is `0600`, and both must belong to the current
+OS user. Symlinks, hardlinked files, unsupported schemas, duplicate keys, oversized
+records and less restrictive modes are rejected. The whole directory is Git
+ignored, and the helper checks that the destination is ignored before access.
+Publication uses a private temporary file, fsync and an exclusive atomic name
+link; an existing pin is never overwritten. A failed write cannot be consumed as
+a partial JSON record. No raw response, account number, credential, financial data
+or identifier is written to stdout/stderr. Only the UUID, fixed host, schema version
+and account-number-match label are retained in the private file.
+
+All cooperating bootstrap, identity-read and cleanup operations acquire the same
+nonblocking exclusive `fcntl.flock` on `.paper-identity/.identity.lock`. This stable
+regular file is owned by the current user with mode `0600`; links, unsafe modes
+and a changed named inode at acquisition are rejected. The lock covers the whole
+directory context, including bootstrap's absence check, account GET and publication,
+or cleanup's read/check through unlink/fsync. A stale cleanup cannot overlap a new
+publication. Contention or lock errors fail closed with fixed configuration
+diagnostics, without waiting or automatic retries. An operator may explicitly
+retry after the current operation ends. Closing the descriptor or exiting the
+process releases the lock; the lock file itself is never removed by these commands.
+
+Use this pin in the existing smoke test, without any identifier in command history:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke \
+  --allow-paper-get --paper-host paper-api.alpaca.markets --use-local-paper-identity
+```
+
+This option is mutually exclusive with `--expected-account-id`. The pin is read
+and validated before credentials are loaded, then passed as `PaperReadConfig`'s
+expected UUID. Every existing account-identity match remains in force. There is
+no automatic bootstrap-to-smoke network chain. No first-use authenticated request
+was performed during development.
+
+To remove the pin locally without network access or credentials:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap \
+  --forget-local-identity
+```
+
+The cleanup command removes only the validated private fixed file; it never
+contacts a broker, follows a symlink or changes financial state. The ignored
+directory and stable lock file remain. Never manually remove/replace the lock
+file or directory while any process may be using them: doing so can create separate
+lock domains. After an interrupted filesystem operation, `.pending-*`
+files are never used as identity pins; inspect/remove leftovers locally without
+printing their contents before removing the directory. A pin is local operator
+configuration, not signed evidence: a malicious process running as the same OS
+user can alter it. POSIX permissions assume a trusted local filesystem and user;
+ACLs, root, hostile filesystem behavior, memory zeroization and power-loss
+durability are not guaranteed. Advisory lock guarantees require all participating
+processes to use this helper and the same stable local filesystem path; NFS,
+uncooperative same-user programs and malicious filesystem replacement are outside
+the guarantee. Normal publication failures are tested; broad
+filesystem failures can prevent cleanup and require operator intervention.
 
 ### Configuration and endpoint isolation
 
@@ -25,7 +194,7 @@ failures without constructing a connection. A future operator must explicitly
 provide `PaperReadConfig(enabled=True, credentials=..., account_id=...)`, including
 a known expected account UUID. Credentials are in-memory `Credentials` instances
 from the existing audited verification code. Only its validators/security guard
-are reused; the `.env` loader is never called. Config/credential representations
+are reused; the adapter itself never calls the `.env` loader. Config/credential representations
 hide keys, secrets and account IDs. No real credential environment variables/files,
 real account or authenticated endpoint was accessed while implementing/testing this phase.
 
