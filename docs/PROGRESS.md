@@ -1,5 +1,61 @@
 # Progress
 
+## Phase 3B-B3-A — architecture audit remediation, 2026-11-08
+
+Design-only remediation on `feature/phase3bb3a-execution-design`, starting clean
+at `65b066dc5333c9cb2a601993a4b3abe2e70d1d23`. The independent Astra architecture
+review returned CONDITIONAL PASS with two Medium design gaps and one Low lifecycle
+mapping gap. This milestone revises only the three authorized documentation files;
+it does not implement, test or authorize broker execution.
+
+- **Dispatch boundary:** DISPATCH_COMMITTED now claims one durable attempt but
+  does not exempt it from a last-chance account/intent/policy/ownership/session/
+  expiry/deadline/Kill Switch check. Consent has a unique ID and order/key binding.
+  Define local linearization at the trusted transport's first potentially emitting
+  operation, under the same gate as revocation and switch activation. Separate
+  NOT_SENT, POTENTIALLY_SENT and confirmed outcomes. Proven pre-handoff aborts need
+  a committed ABORTED_NOT_SENT record before reservation release; crashes without
+  that proof stay uncertain. No claim of a zero-width clock/network race, timely
+  remote receipt, successful rollback after handoff or blind retry.
+- **Account ownership:** distinguish the single-database lease from account-wide
+  fencing. Specify account/backend/database/path/process/policy-epoch registration,
+  restart re-registration, expiry/revocation and no automatic takeover. Future
+  operation is restricted to reviewed manual single-instance assumptions until
+  stronger ownership enforcement is validated. Copies, restored/rolled-back or
+  ambiguous registrations stay fenced. Unknown copies cannot be detected by a
+  file lock; reliable fencing needs independent non-rollback authority and an
+  actual egress/credential enforcement point that stale workers cannot bypass.
+  An independently retained journal watermark is required to detect rollback
+  within one epoch; session/registration update gaps fence dispatch rather than
+  pretending the two stores commit atomically.
+- **Lifecycle:** add an explicit external projection table for new/accepted,
+  partial/filled, pending_cancel, canceled, expired, rejected, replacement and
+  unknown states. Preserve expiry and replacement semantics instead of guessing
+  a Mock state. Specify terminality, admission, reservation and evidence rules;
+  stale DAY expiry and cancel requests never justify release. Late/conflicting
+  events quarantine readiness; duplicate cumulative updates never become fills.
+
+The design failure matrix covers the eight requested audit scenarios plus
+same-account competing processes and post-admission timing uncertainty. Each row
+states the expected outcome, submission fence, reservation policy and recovery
+evidence. Deterministic clocks/pause barriers and both stop/handoff interleavings
+are future B3-B/C acceptance requirements, not implemented concurrency tests.
+B3-E also requires independent review of the actual runtime transport; a fake-only
+audit cannot approve newly added network behavior.
+
+Actual lightweight validation: `tests/test_paper.py` and
+`tests/test_reconciliation.py` passed **251 tests, 1 existing dependency warning,
+in 0.65 seconds**, using offline uv/no-sync and current source. Ruff lint and format
+checks passed (**94 Python files**). Documentation UTF-8, code fences, local links
+and table structure were checked, as was `git diff --check`. No full regression or
+new runtime tests were needed for these documentation changes; these checks do
+not prove that the proposed dispatch/ownership mechanisms are implemented.
+
+Source/tests, credentials, SQLite, financial ledger, Kill Switch, reservations,
+historical admission and endpoint implementations have no changes. No credentials
+or broker API calls, spending, push, PR or merge. Independent focused Astra review
+of these three revised contracts is recommended before B3-B implementation.
+
 ## Phase 3B-B3-A — controlled Paper execution architecture, 2026-11-08
 
 Design-only / offline-only milestone on `feature/phase3bb3a-execution-design`.
