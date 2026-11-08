@@ -1,4 +1,4 @@
-# Phase 3A: offline paper order core
+# Offline paper order core: Phase 3A and Phase 3B-A
 
 This is an offline execution foundation, not an Alpaca connection or a historical
 data admission adapter. Only the concrete `MockBroker` is enabled. There is no
@@ -196,7 +196,7 @@ in IDs/keys. Audit entries include intent, limits, snapshots, event identity/tim
 state, quantity/notional/fees and decision codes; JSON emits financial values as
 strings. Audit export is not a completion/authentication manifest.
 
-**No durable storage or restore/reconcile API is implemented.** Audit, keys,
+**The Phase 3A `OfflinePaperCore` API remains memory-only.** Audit, keys,
 reservations and mock orders disappear with the process. Reattaching a new core
 to an already attached mock is refused. A new object starts killed/uninitialized;
 explicit `initialize_fresh` is only for a NEW isolated experiment, never restart
@@ -204,8 +204,191 @@ recovery. A newly created mock has no memory of previously accepted keys: explic
 fresh sessions can accept the same key again. Session namespaces must not be reused
 as a substitute for persisted identities. There is no crash-safe exactly-once,
 cross-process idempotency, durable audit guarantee or broker-side recovery claim.
+Phase 3B-A adds the separate `DurablePaperCore` facade below; opting into it is
+required to obtain its local SQLite guarantees. Existing Phase 3A callers retain
+their original behavior.
 
-## Future adapter and Phase 3B entry criteria
+## Phase 3B-A: durable offline sessions
+
+`DurablePaperCore.create(path, limits, session_id=..., clock=...)` exclusively
+creates a new `.sqlite3` file. It never overwrites an existing session.
+`DurablePaperCore.open(path, clock=...)` requires an existing, valid database;
+missing/corrupt/incompatible state never falls back to creating fresh capital.
+Both return context managers. The public order/account/Kill Switch methods reuse
+the existing core. `mock_fill(...)` authors a durable offline event, and
+`receive(event)` consumes it separately. `mock_events`, `mock_submit_calls`,
+`orders`, `audit` and `audit_json()` provide read-only observations.
+
+Order records expose `remaining_quantity`, `reserved_cash`, `reserved_shares`
+and `reserved_fees`. Open buys reserve remaining quantity times limit, open sales
+reserve remaining shares, and both reserve unspent fee budget. Terminal records
+reserve zero. These are materialized for consistency checks; the unchanged core
+still computes risk from current holdings, marks and pending orders. A persistence
+hook runs immediately before the existing mock submit/cancel calls. No second
+risk engine, cash ledger, basis calculation or settlement implementation is added.
+
+### Database and transactions
+
+Schema version **1** is in `PRAGMA user_version`, with a fixed application ID.
+There is no automatic migration. Unsupported versions, unexpected schemas,
+duplicate keys, noncanonical encodings, invalid typed values and failed integrity
+checks are rejected. Decimal values are exact tagged strings; tuples, records,
+enums, integers, booleans and timestamps preserve type identity. No floats,
+dynamic imports, pickle or executable deserialization are used.
+
+| Table | Content |
+| --- | --- |
+| header | Immutable initial limits, session ID, clock, mock failure mode and initial state |
+| journal | Ordered START / PREPARED / BROKER / DONE / INTERRUPTED / RECOVERY records, inputs, fixed outcomes and SHA-256 chain |
+| checkpoint | Last committed complete core/mock state and audit history |
+| orders | Stable IDs, unique client keys, typed records and remaining cash/share/fee reservations |
+
+Every journal append, checkpoint replacement and complete order/reservation
+projection is one `BEGIN IMMEDIATE` transaction. A result is returned only after
+its relevant commit succeeds. The phases of a submit/cancel are deliberately
+separate transactions:
+
+1. START commits the command, arguments and observed UTC time.
+2. Risk/state checks run in the existing core. Before transport, PREPARED commits
+   the accepted order identity, key, reservation and audit events together.
+3. The concrete in-memory MockBroker runs. BROKER independently commits its event,
+   journal/order state and fixed result before the result is given to the core.
+4. The core validates the event. DONE commits its resulting lifecycle, reservations
+   and audit. Risk rejections and fixed validation errors also commit DONE.
+
+`mock_fill` has a BROKER transaction and a later, separate receive transaction.
+There is **no single atomic transaction across SQLite and MockBroker**. A volatile
+mock mutation before BROKER commit is not a durable broker acknowledgment. Losing
+that outcome retains uncertainty; it never permits a retry or reservation release.
+The facade serializes its methods with a process lock. A lifetime advisory `flock`
+lease rejects a second cooperating process/owner; SQLite lock waits are bounded
+(default 0.1 seconds, configurable 0-5). A DB failure permanently fences the active
+owner, activates its in-memory stop and raises a fixed `StorageError`.
+
+### Recovery and uncertainty
+
+Open validates the schema, SQLite integrity, contiguous journal/hash chain,
+canonical typed records, checkpoint and order/reservation projection. It rebuilds
+state by running recorded commands through the same state machine on a **new
+private in-memory mock**, comparing every recorded boundary. Replaying a recorded
+mock acceptance reconstructs history; it appends no new BROKER submission. An
+absent broker record never invokes a submit/cancel, including during later opens.
+Hashes detect consistency changes, not vendor truth or an authenticated history.
+
+| Last durable boundary | Recovery behavior |
+| --- | --- |
+| No START | No accepted attempt exists |
+| START or PREPARED without BROKER | Rebuild stable intent/key and conservative reservation; persist unresolved transport; never resend or automatically release |
+| BROKER committed, DONE absent | Reconstruct the recorded result and complete local event handling without another durable broker command |
+| Partial fill committed but not consumed | Consume the existing event once, preserve remaining reservations and invalidate the account |
+| Known uncertain response with a committed mock acknowledgment | Reconcile that acknowledgment; retain the same order/key and require rearming |
+| Missing cancel result | Retain the open reservation and unresolved fence; an earlier submit acknowledgment does not resolve a cancellation |
+| Protocol/out-of-order/clock fault | Keep the recovery fence even when valid remaining events can be consumed |
+
+### Fault classification and schema-v1 compatibility
+
+`STALE_STATE` is a diagnostic code shared by ordinary stale account/quote rejection
+and a genuine clock failure. Recovery uses the typed `AuditEntry.recovery_fault`
+property rather than treating all historical occurrences as permanent failures.
+It does not parse diagnostic messages or trust a caller-provided safe label.
+
+| FaultKind | Recovery rule |
+| --- | --- |
+| STALE_INPUT_REJECTION | Nonfatal only for the precise recorded risk-rejection shape: REJECTED order, matching reason/creation time, no acknowledgment/fill/fees or unrelated context, validated by command replay |
+| CLOCK / PROTOCOL / STORAGE | Block recovery; a recorded hard fault cannot inherit a false legacy halt flag |
+| AMBIGUOUS | Block recovery; missing, conflicting or unrecognized fault provenance is never assumed safe |
+| TRANSPORT_UNCERTAIN | Existing durable mock evidence and all unresolved-order/transport guards still determine whether reconciliation can finish |
+| NONE | No fault classification; this does not bypass any account, Kill Switch, integrity or reservation check |
+
+A refreshed account/quote snapshot can therefore resolve an ordinary stale-input
+rejection before a later submission. If that later response is uncertain but its
+mock acknowledgment was committed, recovery confirms it without resending and
+preserves its reservations. Genuine clock/protocol faults remain fenced. Storage
+errors still fence the active owner; corrupt or unverifiable database state is
+rejected before a usable owner is returned.
+
+SQLite schema **v1** and serialized AuditEntry fields are unchanged. The fault
+classification is a derived property, not a new field inserted into old payloads.
+Legacy RECOVERY records without `policy` are replayed using `RecoveryPolicy.LEGACY_V1`
+to reproduce their original checkpoints exactly, including the original overly
+conservative stale-code rule. After history validation, current recovery uses
+`RecoveryPolicy.CLASSIFIED_V1` and appends that typed policy to new RECOVERY records.
+Existing bytes and SHA-256 chains are not rewritten. Unknown policy versions or
+malformed policy tags fail closed. Old application versions cannot read the new
+policy enum; downgrade compatibility is not provided.
+
+A frozen, explicitly synthetic legacy RECOVERY record from commit `582d9a2` tests
+old header/prefix hashes, exact payload/digest preservation and repeated reopening
+of mixed legacy/current history. Ambiguous legacy provenance is hard or rejected
+by replay, never silently upgraded to safe. Structural recovery still leaves the
+Kill Switch ON and account invalid; fresh account input and explicit enablement
+remain required before accepting a new order.
+
+An interrupted final command is recorded as INTERRUPTED. Recovery itself is
+committed as RECOVERY before `open` returns. If that publication fails, no usable
+owner is returned. An unresolved session can be inspected but cannot be rearmed;
+there is no manual override, invented rejection or force-release API in this phase.
+Corrupted state is rejected, not repaired into a plausible experiment.
+
+Every successful reopen **persists Kill Switch ON** and invalidates the old account,
+even when the last persisted switch was OFF. This is an intentional restart policy;
+switch changes and the restart override are auditable. Open orders remain open and
+can fill. After successful reconciliation, the caller must provide a newer,
+fresh snapshot covering the journal, then explicitly disable the switch. Account
+cash/holdings remain caller attestations, not authenticated or automatically settled
+balances. `recovery_required == False` means structural recovery completed; fresh
+account input and Kill Switch checks still apply before accepting a new order.
+
+### Minimal durable example
+
+```python
+from pathlib import Path
+from alphaforge.paper import DurablePaperCore
+
+# Reuse the explicitly synthetic at/account/limits/intent from the example above.
+directory = Path("data/paper")
+directory.mkdir(parents=True, exist_ok=True)
+path = directory / "authored-session.sqlite3"  # A new path, not an overwrite.
+with DurablePaperCore.create(path, limits, session_id="durable-example", clock=lambda: at) as core:
+    core.initialize_fresh(account)
+    core.set_kill_switch(False)
+    pending = core.submit(intent, "persistent-client-key")
+
+with DurablePaperCore.open(path, clock=lambda: at) as restored:
+    assert restored.kill_switch
+    assert restored.orders[0].order_id == pending.order_id
+    assert restored.submit(intent, "persistent-client-key") == pending  # No new submission.
+    # Supply a newer reconciled AccountState before explicitly rearming.
+```
+
+### Storage assumptions and remaining limits
+
+- macOS/Linux, standard-library SQLite, a trusted local directory, one stable
+  database/lease path and cooperating owners. Keep the DB, any hot journal and
+  lease together. Do not delete/replace the lease, copy active sessions or run from
+  NFS/cloud-sync folders. Symlink final paths, hard-linked DBs and detected path
+  replacement are rejected; this is not a hostile-filesystem/TOCTOU sandbox.
+- Rollback journal mode DELETE and synchronous FULL are required. Durability relies
+  on SQLite, OS/filesystem locking and truthful storage flushes. Tests cover actual
+  process exits and transactional faults, not physical power loss or faulty disks.
+  Preserve a failed file for diagnosis; do not replace it with a fresh session as
+  a recovery procedure. Failed initial creation can leave an unusable file.
+- IDs/keys are unique within one database. Copying a DB or creating another DB is
+  not a global uniqueness service. Audit data and hashes are local integrity
+  checks, not tamper-proof signatures or market-data admission evidence.
+- Full checkpoint/audit copies and replay favor a small research session over
+  throughput. Storage grows faster than a compact event-only journal. Canonical
+  encoded values above 16 million characters are rejected; no compaction, retention,
+  backup orchestration, schema migration or performance guarantee is implemented.
+  A future state-machine change that cannot reproduce prior outcomes fails closed
+  until a reviewed migration exists.
+- Snapshot reconciliation remains the caller's responsibility. No new automatic
+  ledger, external cash settlement, broker discovery, taxes or corporate actions
+  are implemented. Existing financial and historical admission gates are unchanged.
+- There is no network adapter, credential access or live fallback. This local mock
+  reconciliation does not satisfy future Alpaca Paper recovery requirements.
+
+## Future external paper adapter entry criteria
 
 Broker describes normalized submit/cancel results and a journal sequence. Phase
 3A rejects substitutes/subclasses instead of treating a mode label as permission.
@@ -222,7 +405,7 @@ changing that boundary, require separate approval and independent review coverin
 5. Broker API compatibility, timeout/rate-limit/reconnect behavior and separate
    reviewed ledger integration. Never silently reject or lose an actual broker fill.
 
-Those criteria do not authorize any endpoint or credential access in Phase 3A.
+Those criteria do not authorize any endpoint or credential access in Phase 3A/3B-A.
 Markets/auctions, routing, market orders, TIF/expiry, shorting, fractional shares,
-taxes, corporate actions, real fees/slippage/liquidity, funding, durable persistence
-and automatic restarts remain unsupported. No financial performance claim is made.
+taxes, corporate actions, real fees/slippage/liquidity, funding and external broker
+recovery remain unsupported. No financial performance claim is made.

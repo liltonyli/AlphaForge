@@ -20,4 +20,7 @@ data/research/
 reports/*
 !reports/.gitkeep
 *.log
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3.lock
 .DS_Store

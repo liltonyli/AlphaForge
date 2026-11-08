@@ -84,6 +84,9 @@ class OfflinePaperCore:
     def _record(self, now: datetime | None, code: Code, **fields) -> None:
         self._audit.append(AuditEntry(len(self._audit) + 1, now, code, **fields))
 
+    def _before_transport(self) -> None:
+        """Persistence extension point: commit reservations before any broker call."""
+
     @property
     @synchronized
     def orders(self) -> tuple[OrderRecord, ...]:
@@ -272,6 +275,7 @@ class OfflinePaperCore:
         self._orders[order.order_id] = order  # Reserve key/cash BEFORE any transport call.
         self._record(now, Code.SUBMITTED, order=order)
         try:
+            self._before_transport()
             event = self._broker.submit(order, now)
         except BaseException as error:
             self._halt(now, Code.BROKER_UNCERTAIN, order)
@@ -293,6 +297,7 @@ class OfflinePaperCore:
         require(self._broker.sequence == self._last_sequence, Code.RECOVERY_REQUIRED)
         # Kill switch/stale account do not block explicit mock cancellation.
         try:
+            self._before_transport()
             event = self._broker.cancel(order_id, now)
         except BaseException as error:
             self._halt(now, Code.BROKER_UNCERTAIN, order)
