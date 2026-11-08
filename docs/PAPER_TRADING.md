@@ -352,6 +352,210 @@ Official references consulted 2026-11-08 UTC (public documentation only):
 [RFC 3339 offset syntax](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6).
 Documentation is not evidence that runtime responses satisfy these contracts.
 
+## Phase 3B-B2: read-only reconciliation reports
+
+`paper.reconciliation.reconcile()` is an offline comparison function. It accepts
+explicit frozen `LocalSnapshot` and `RemoteSnapshot` values, an injected
+`evaluated_at`, and a `ReconciliationPolicy`. It does not acquire observations,
+load credentials, open SQLite, import fills, change orders/reservations, or touch
+the Kill Switch. There is no network/CLI integration in this phase.
+
+The model module defines `OrderBinding`, `EndpointFailure`, `LocalSnapshot`,
+`RemoteSnapshot`, `ReconciliationPolicy`, `Finding` and `ReconciliationReport`.
+The report's aggregate priority is ERROR > MISMATCH > INDETERMINATE > MATCHED:
+
+| Outcome | Meaning within the declared report scope |
+| --- | --- |
+| MATCHED | The specific compared input facts are consistent; never complete-account certification |
+| MISMATCH | A bound identity, supported order term or incompatible final outcome contradicts its counterpart |
+| INDETERMINATE | Missing/stale evidence, incomplete acquisition, evolving snapshots or incompatible semantics prevent a conclusion |
+| ERROR | Invalid/ambiguous input or a failed read invalidates the requested operation |
+
+Scopes are `IDENTITY` (expected account UUID only), `ORDERS` (identity plus scoped
+order comparisons), and default `FULL` (also account/position limitations). A narrow
+IDENTITY report can be entirely MATCHED. Current FULL reports always include
+INDETERMINATE facts for non-atomic acquisition, offline Mock origin and incompatible
+balance semantics unless superseded by ERROR/MISMATCH. `atomic`,
+`account_wide_reconciled`, and `trading_authorized` are always false in every scope.
+No consumer may infer authorization from MATCHED; there is no execution adapter.
+
+### Local persisted-state boundary
+
+Use `capture_local(already_open_core, account_id=expected_uuid,
+captured_at=explicit_time, bindings=explicit_bindings)` with an already-owned
+`DurablePaperCore`. This narrow helper takes its existing owner RLock, reads the
+immutable order/mock-event properties, and records recovery/Kill Switch flags.
+It performs no SQL or replay and deliberately does not infer current positions.
+It uses the private owner lock solely to avoid a torn multi-property capture;
+future changes to that lock/accessor contract require regression review.
+
+Do not call `DurablePaperCore.open()` merely to obtain a read-only report: open
+performs durable recovery and writes its journal. The comparison layer never does
+so. An owner can also explicitly supply validated `LocalSnapshot` records from its
+existing validated export. `recovery_complete` records recovery status, not fresh
+account state or permission to trade. The current local engine is a MockBroker
+simulation with no real broker identity history.
+
+Local order IDs (`paper-...`) and idempotency keys are not Alpaca UUIDs/client IDs.
+Each `OrderBinding` must explicitly supply a local order ID, remote client order
+ID, and optional known broker UUID. Missing bindings or broker UUIDs are unknown;
+the engine never guesses from string similarities or silently treats a key as a
+client ID. A binding is caller-supplied evidence, not authenticated provenance.
+
+### Acquisition, chronology and supported comparisons
+
+`RemoteSnapshot` takes the existing typed `Observation` values, an explicit
+`orders_complete` acquisition assertion (default false), and optional typed
+`EndpointFailure` values. It takes no API client or callable. Order comparisons
+require the captured `OrdersQuery` and explicit traversal completion; a missing
+record is always INDETERMINATE, even after pagination. Neither an empty response
+nor an ALL query proves all-time history completeness. An endpoint failure cannot
+be converted into an empty successful result. Duplicated IDs/client IDs, duplicate
+positions, malformed models and records outside the stated query are ERROR.
+Empty local/remote order sets do not constitute positive order reconciliation
+evidence. Known acquisition failures in the requested scope remain ERROR even
+when stale local state prevents comparison.
+
+Expected account identity is mandatory. A mismatching account quarantines the
+related comparisons. Snapshots are aged from acquisition **start**, not merely
+completion, against a positive maximum age (default 30 seconds, maximum 5 minutes).
+Future observations and malformed timestamps are invalid. Record retrieval times
+must lie within acquisition intervals. Historical order event times may be old;
+fresh retrieval is not a vendor freshness certificate. Missing/changed account
+bracket hashes produce an explicit unknown; equal hashes do not establish an
+atomic snapshot or prove that no intermediate activity occurred.
+
+Supported bound-order facts are identity, symbol, side, limit-order type, requested
+quantity, supported lifecycle state and cumulative fills. Local submitted maps to
+remote new/accepted/pending_new; partial, filled, canceled and broker-rejected
+states have explicit counterparts. Conflicting supported terminal outcomes are
+contradictions. Open-to-final or changing cumulative fills remain INDETERMINATE
+because observations can be from different moments. Replaced orders need lineage
+not present in the current view: replaced/pending-replace identity and term changes
+are not declared contradictory without that lineage. Expiry/daily pause/pending cancel
+and other unsupported states remain unknown. An unacknowledged/uncertain local
+submission remains explicit and is never retried. Unconsumed local mock events
+are flagged rather than imported. Extra remote orders are unexpected activity,
+not automatically adopted into local state.
+
+If filled quantities agree, exact rational multiplication compares local cumulative
+notional with reported average price times quantity. Example: 2 shares at 99.505
+correspond to 199.010 gross notional. Decimal context precision cannot create
+agreement through rounding. An unequal average remains INDETERMINATE because
+broker averaging/correction precision is not independently established. Fees are
+not inferred from average prices. The current `OrderView` does not retain limit
+price or fees, so those facts are explicitly unknown. Local request creation,
+mock events and broker lifecycle clocks are not silently assumed equivalent;
+cross-source event-time equivalence remains unknown while each source's timestamp
+and lifecycle consistency is validated.
+
+### Local event evidence and snapshot facts
+
+All supplied local events are checked **before any comparison**. Event IDs and
+global sequences must be unique and the tuple must be in sequence order. Times
+must be nondecreasing, no earlier than the order's creation and no later than
+capture. Quantities must fit the request and never decrease. Existing Phase 3A
+`TRANSITIONS` govern lifecycle transitions: a terminal order cannot reopen, an
+acknowledgement cannot recur, and each fill event must increase cumulative quantity.
+Duplicate deliveries belong outside this canonical event history; both identical
+and conflicting duplicates are rejected rather than counted twice.
+
+`BrokerEvent` retains the existing MockBroker contract: partial/final fill events
+carry an incremental execution price and fee; acknowledgement, rejection and
+cancellation quantities are status observations, not additional fills. An initial
+acknowledgement (or immediate broker rejection), followed by no gaps in the
+supplied global sequence through the compared order prefix, supports recomputing
+that order's totals. Interleaved events for other orders do not create a gap.
+Exact Decimal arithmetic uses the existing isolated 80-digit financial context;
+there is no settlement quantization. Sum `(new cumulative quantity - previous
+quantity) * fill_price` and incremental fees, then compare to the snapshot's
+quantity, gross notional and fees. For example, `99.123456 + 98.654321 = 197.777777`
+and fees `0.01 + 0.02 = 0.03`. A subsequent cancellation contributes neither the
+two shares again nor additional fees. Average-price checks use exact cross
+multiplication, avoiding a rounded quotient.
+
+Contradictory histories/aggregates yield ERROR with no surviving MATCHED findings.
+`local_history=MATCHED` means only that the supplied uninterrupted Mock history
+supports the corresponding snapshot prefix and its totals. It does not prove
+authenticity, unseen later activity, broker fee equivalence or account-wide
+reconciliation. Missing histories, legacy suffixes, sequence gaps and missing
+trailing events produce `local_history=INDETERMINATE`; no omitted execution or
+price is invented. Legacy objects missing fields required by the existing typed
+contract are invalid input (ERROR), not silently upgraded with defaults.
+
+A valid history can extend beyond the local consumed prefix. Such unconsumed
+events remain INDETERMINATE, are never imported, and suppress affected lifecycle
+and fill-average MATCHED claims. With missing/incomplete history, existing
+snapshot-to-snapshot equality findings can still describe the supplied field
+values; the separate unknown `local_history` explicitly prevents treating them
+as fully verified execution history. Missing remote fees and replacement lineage
+remain unknown regardless of local history consistency.
+
+Truncation does not erase financial facts already proved by the supplied Mock
+execution details. For each distinct fill whose cumulative quantity is no greater
+than the local snapshot's filled quantity, the comparison validates a lower
+bound. A consecutive predecessor in the supplied global sequence proves the
+exact execution delta. A suffix or gap proves only that the execution contains
+at least one whole share; its cumulative quantity must not be multiplied by its
+price as though it were the execution delta. Known minimum execution quantities
+times their recorded positive execution prices are summed. Any remaining shares
+contribute only the contract minimum positive price tick (`0.000001`) to the bound,
+not an invented observation. Interleaved known orders do not create a gap. Events
+with greater cumulative quantity belong after this snapshot and are excluded.
+
+Each eligible fill's fee is a distinct incremental charge under the existing
+`BrokerEvent` contract: nonnegative, cent-representable and required. Sum those
+known charges even when a gap makes execution quantities unknown. The snapshot's
+gross notional and fees cannot be below these bounds. For example, one known
+share costing 100 cannot be followed by a four-share total of 99; a known .50
+charge cannot become a total .25. Such contradictions return ERROR without
+surviving MATCHED findings, even if the remaining history is missing. Passing a
+bound does not establish exact totals or upgrade incomplete history to MATCHED.
+A caller-created default zero is an assertion of a zero Mock charge, not proof
+that an upstream provider reported a fee. Absent remote fees are never imported
+into this local field by the comparison layer.
+
+These bounds concern unsigned per-order **gross execution notional**, for either
+side. They make no claim about signed position cash flows, net sale proceeds,
+settlement balances, current prices, broker buying power or average-price trends.
+Rebates, negative fees, trade corrections/busts and other fee adjustments are not
+supported by the current Mock contract; they must not be coerced into zero fees
+or new fills. Malformed/unsupported typed local events fail closed as ERROR.
+Remote fees remain unobserved, and replacement lineage remains INDETERMINATE.
+A future correction/rebate contract requires separately reviewed applicability
+rules before these nonnegative incremental bounds can be used with it.
+
+Positions require explicit caller attestation of compatible whole-share long
+holding semantics and a fresh holdings timestamp. Equal quantities can establish
+only that those observed values agree. Differences/missing holdings remain unknown
+without a common broker sequence; unexpected remote symbols are flagged. Market
+values and average entry prices are not substituted for a local cost-basis ledger.
+Cash, equity, broker buying power and local pending-order reservations are never
+equated. Capture does not project holdings from fills, settle fees/dividends or
+fabricate prices. The current core does not maintain such a settlement ledger.
+
+### Auditability and future entry criteria
+
+Reports contain immutable findings, explicit scope/evaluation time/age policy and
+SHA-256 fingerprints of local input, remote input and policy. JSON serialization
+is deterministic for identical inputs, including caller Decimal contexts. It uses
+fixed reason codes, symbols and hashed order references; raw account/client/order
+IDs, exception messages and financial values are omitted from the report. Hash
+pseudonyms are not encryption; retain underlying snapshots privately if authorized
+auditors need to reproduce the comparison. Nothing is persisted automatically.
+Captured page hashes and input fingerprints establish integrity only; they do not
+authenticate vendor truth, prove pagination assertions or protect against a
+malicious caller manufacturing valid typed observations/bindings. Frozen records
+are not a Python sandbox. Same-input determinism is not a market-truth claim.
+
+Phase 3B-B3 requires separate approval and an independent audit first. Prerequisites
+include durable authenticated broker/client-ID provenance, consistent read-only
+export, broker event sequence/stream gap detection and common snapshot cuts,
+replacement/cancellation lineage, explicit fee/average precision, compatible
+holdings/settlement/corporate-action semantics and a separately reviewed recovery
+policy. No report currently clears a Kill Switch, changes recovery status or
+authorizes submission. Phase 2C historical admission remains unchanged.
+
 ## Architecture and data flow
 
 | Component | Responsibility |
