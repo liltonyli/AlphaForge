@@ -1,5 +1,78 @@
 # Progress
 
+## November sprint — GitHub Actions CI preparation, 2026-11-07
+
+Verified Darwin and a clean main at `13d30c28a75b5cec36045b62d74007cb9e33a614`,
+identical to freshly fetched origin/main. GitHub confirms PR #7 is merged at that
+commit and includes the Phase 2D-D implementation and audited remediation. Read
+AGENTS, pyproject.toml, uv.lock, .python-version and existing test configuration;
+created `infra/github-actions-ci` from main without modifying main.
+
+Added `.github/workflows/ci.yml`: pull requests targeting main and pushes to main
+run one Ubuntu 24.04 job, `Tests and Ruff`, with a 15-minute timeout and concurrency
+cancellation for superseded runs. Python installation reads the repository's
+`.python-version` (3.12), consistent with project and lock constraints. uv is fixed
+to 0.13.7; `uv sync --locked --group dev` installs runtime/development dependencies
+without updating the lock. Ruff lint/format and the complete pytest suite run with
+`uv run --offline --no-sync`. Matplotlib uses Agg and runner-temporary configuration;
+timezone is UTC and Python user-site packages are disabled.
+
+Supply-chain/security review:
+
+- Official checkout v7.0.1 and Astral setup-uv v10.3.3 are pinned to complete commit
+  SHAs, verified against upstream documentation and action metadata. uv's binary
+  version is also fixed. Future pin updates need upstream review, not floating tags.
+- Token permissions are contents:read only; checkout does not persist credentials.
+  Uses pull_request, never pull_request_target. No self-hosted runner, privileged
+  container, secret context or deployment environment, shell interpolation of PR content,
+  deployment, artifact upload or shared dependency/Python cache is configured.
+- Bootstrap may download the pinned tools/Python and locked dependencies. Test code
+  uses the existing offline mocks and explicitly synthetic fixtures; no real
+  market-data credentials, personal .env files, broker endpoints or accounts are
+  used. uv's offline option constrains uv, not arbitrary Python/native networking;
+  this workflow is not an egress sandbox for hostile PR code.
+
+Actual local verification:
+
+- Ruby's installed YAML parser successfully loaded the final file. Static checks
+  verified both event/branch filters, read-only permissions, runner, timeout,
+  immutable action refs, credential/cache settings and exact run commands.
+  Checked Python 3.12 constraints, uv 0.13.7 option compatibility and locked pytest/
+  Ruff availability. No YAML/actionlint dependency was installed; actionlint and
+  actual GitHub workflow execution were not available/performed locally.
+- `UV_NO_EDITABLE=1 uv sync --offline --locked --group dev`: resolved 42 packages
+  and checked 41 installed packages successfully, using the existing local cache.
+  Local non-editable installation is the documented macOS workaround; all 39
+  installed project Python files match source. CI uses uv's default installation.
+- `uv run --offline --no-sync python -m pytest -q`, with CI's Agg/UTC/user-site
+  settings and writable local temporary cache paths: **928 passed, 2,110 warnings,
+  61.57 seconds**. Warnings are existing unsuppressed exchange_calendars/NumPy
+  generic-timedelta deprecations.
+- `uv run --offline --no-sync ruff check .` and
+  `uv run --offline --no-sync ruff format --check .`: passed (71 Python files).
+  Diff whitespace checks passed. No dependency, lock, existing test or application
+  file changed; only the workflow and this CI milestone record are included.
+
+Linux/GitHub result remains pending. macOS success does not establish Linux wheel,
+native-library, POSIX filesystem/symlink, headless rendering or editable-install
+compatibility. Hosted images and the repository's minor-only Python pin can receive
+patch updates. Initial installation needs upstream availability; SHA pins and lock
+hashes do not independently authenticate every upstream build dependency.
+
+After explicit authorization to push, open a PR and verify GitHub accepts the
+workflow and the Ubuntu job passes all steps with 928 tests. Check subsequent PR
+updates and the main push trigger; consider requiring `Tests and Ruff` in branch
+protection after the first successful run. These remote/billing/settings actions
+were not performed. No push, PR creation, merge, purchase, Paper Trading, financial
+accounting/strategy/admission change or broker connection occurred in this task.
+
+Official references consulted:
+
+- https://docs.astral.sh/uv/guides/integration/github/
+- https://github.com/astral-sh/setup-uv/releases/tag/v10.3.3
+- https://github.com/actions/checkout/releases/tag/v7.0.1
+- https://docs.github.com/en/actions/reference/security/secure-use
+
 ## Phase 2D-D — canonical comparison audit remediation, 2026-11-07
 
 Verified Darwin, clean `feature/phase2dd-admission-adapter` at `56b125d`, and
