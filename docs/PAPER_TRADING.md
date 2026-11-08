@@ -21,6 +21,10 @@ The historical execution admission gates are unchanged.
 
 ### Manual read-only smoke CLI
 
+First-time operators who only know the Dashboard account number can establish a
+local UUID pin using the separate bootstrap below. This does not remove the smoke
+adapter's expected-UUID check.
+
 Run from the repository root with the existing locked environment. The default
 command loads no credentials, constructs no client and makes no requests:
 
@@ -77,6 +81,95 @@ reads, 1 for credential/read failures and 2 for invalid operator arguments.
 SQLite access, local order/reservation update, Kill Switch change or execution
 authorization. Mocks exercise all automated tests; real authenticated runtime
 behavior remains unverified.
+
+### First-use Paper account identity bootstrap
+
+The [official account endpoint](https://docs.alpaca.markets/us/reference/getaccount-1)
+is `GET https://paper-api.alpaca.markets/v2/account`. The
+[official Python model](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/models.py)
+distinguishes the UUID `id` from string `account_number` (documentation consulted
+2026-11-08 UTC). A Dashboard number must never be substituted for the API UUID.
+Documentation is not evidence that any particular response is genuine.
+
+From the repository root, the bootstrap default is entirely offline: no prompt,
+credential loading, identity-directory creation or network connection:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap
+```
+
+Only after separate manual authorization, run:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap \
+  --allow-account-discovery --paper-host paper-api.alpaca.markets
+```
+
+At the hidden terminal prompt, type the **Paper account number independently
+displayed in the Dashboard**. It is not a command argument or environment variable
+and does not enter shell history; the program never prints it. Lack of a secure
+terminal input path fails rather than falling back to echoing input. Only the
+supported conservative ASCII alphanumeric subset (1–32 characters) is accepted;
+no case conversion, whitespace trimming, numbering-format inference or repair is
+performed. This subset is not a vendor guarantee about all account-number formats.
+
+After operator-input and private-directory checks, the existing approved loader
+reads the local ignored `.env`. The new frozen `PaperDiscoveryConfig` is a separate
+transport capability: it allows **one account GET per invocation** only. It cannot
+be passed to `AlpacaPaperReadOnly`, or used for orders/positions. The same audited
+TLS connection, literal Paper host, bounded response, no-redirect/no-proxy/no-retry
+transport and guarded JSON/credential checks are reused. The normal transport still
+requires its expected UUID. No placeholder UUID is supplied to bypass that rule.
+
+Missing/malformed fields, ambiguous JSON, sensitive payloads or an exact account-
+number mismatch fail before any UUID is accepted. A canonical, nonzero UUID is
+required. Discovery validates identity fields only, not balances, full account
+schema, readiness for trading or reconciliation. Success means consistency with
+the operator's expected account number over the TLS response; it is **not
+independent authentication of broker identity**, proof that a credential is a
+Paper-only key, or authorization to execute. Other account fields are discarded.
+
+The sole local record is `.paper-identity/account.json`. The directory is mode
+`0700`, the owner-only regular file is `0600`, and both must belong to the current
+OS user. Symlinks, hardlinked files, unsupported schemas, duplicate keys, oversized
+records and less restrictive modes are rejected. The whole directory is Git
+ignored, and the helper checks that the destination is ignored before access.
+Publication uses a private temporary file, fsync and an exclusive atomic name
+link; an existing pin is never overwritten. A failed write cannot be consumed as
+a partial JSON record. No raw response, account number, credential, financial data
+or identifier is written to stdout/stderr. Only the UUID, fixed host, schema version
+and account-number-match label are retained in the private file.
+
+Use this pin in the existing smoke test, without any identifier in command history:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke \
+  --allow-paper-get --paper-host paper-api.alpaca.markets --use-local-paper-identity
+```
+
+This option is mutually exclusive with `--expected-account-id`. The pin is read
+and validated before credentials are loaded, then passed as `PaperReadConfig`'s
+expected UUID. Every existing account-identity match remains in force. There is
+no automatic bootstrap-to-smoke network chain. No first-use authenticated request
+was performed during development.
+
+To remove the pin locally without network access or credentials:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bootstrap \
+  --forget-local-identity
+```
+
+The cleanup command removes only the validated private fixed file; it never
+contacts a broker, follows a symlink or changes financial state. The empty ignored
+directory may remain. After an interrupted filesystem operation, `.pending-*`
+files are never used as identity pins; inspect/remove leftovers locally without
+printing their contents before removing the directory. A pin is local operator
+configuration, not signed evidence: a malicious process running as the same OS
+user can alter it. POSIX permissions assume a trusted local filesystem and user;
+ACLs, root, hostile filesystem behavior, memory zeroization and power-loss
+durability are not guaranteed. Normal publication failures are tested; broad
+filesystem failures can prevent cleanup and require operator intervention.
 
 ### Configuration and endpoint isolation
 

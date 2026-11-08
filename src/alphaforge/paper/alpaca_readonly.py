@@ -19,12 +19,14 @@ from alphaforge.paper.readonly_models import (
     OrderSelection,
     OrdersQuery,
     OrderView,
+    PaperDiscoveryConfig,
     PaperReadConfig,
     PositionView,
     ReadErrorCode,
     ReadOnlyError,
     ReadRequest,
     RemoteOrderStatus,
+    account_number,
     check,
     decimal_value,
     identity,
@@ -75,10 +77,19 @@ def _authorize(config: PaperReadConfig) -> None:
 class PaperHTTPTransport:
     """Stdlib TLS with separate connect/read timeouts; no proxies, redirects or retries."""
 
-    def get(self, request: ReadRequest, config: PaperReadConfig) -> tuple[int, bytes]:
-        _authorize(config)
+    def get(
+        self, request: ReadRequest, config: PaperReadConfig | PaperDiscoveryConfig
+    ) -> tuple[int, bytes]:
         check(type(request) is ReadRequest, ReadErrorCode.FORBIDDEN)
         request.__post_init__()  # Validate again immediately before credentials can leave memory.
+        if type(config) is PaperDiscoveryConfig:
+            config.__post_init__()
+            check(config.enabled, ReadErrorCode.OFFLINE)
+            check(config.credentials is not None, ReadErrorCode.CREDENTIALS)
+            account_number(config.expected_account_number)
+            check(request.endpoint is Endpoint.ACCOUNT, ReadErrorCode.FORBIDDEN)
+        else:
+            _authorize(config)
         connection = http.client.HTTPSConnection(
             PAPER_HOST, timeout=config.connect_timeout, context=ssl.create_default_context()
         )
@@ -156,6 +167,23 @@ def _json(body: bytes, credentials: Credentials) -> object:
         raise
     except (ValueError, UnicodeError, RecursionError, ArithmeticError):
         raise ReadOnlyError(ReadErrorCode.JSON) from None
+
+
+def _response(status: int, body: bytes, credentials: Credentials) -> object:
+    """Shared fixed HTTP diagnostics and guarded exact JSON decoding."""
+    check(type(status) is int, ReadErrorCode.HTTP)
+    if status != 200:
+        code = {
+            401: ReadErrorCode.AUTHENTICATION,
+            403: ReadErrorCode.AUTHORIZATION,
+            429: ReadErrorCode.RATE_LIMIT,
+        }.get(status, ReadErrorCode.HTTP)
+        if 300 <= status < 400:
+            code = ReadErrorCode.REDIRECT
+        if 500 <= status < 600:
+            code = ReadErrorCode.SERVER
+        raise ReadOnlyError(code)
+    return _json(body, credentials)
 
 
 def _asset(data: dict) -> None:
@@ -283,19 +311,7 @@ class AlpacaPaperReadOnly:
         try:
             transport = self._transport if self._transport is not None else PaperHTTPTransport()
             status, body = transport.get(request, self._config)
-            check(type(status) is int, ReadErrorCode.HTTP)
-            if status != 200:
-                code = {
-                    401: ReadErrorCode.AUTHENTICATION,
-                    403: ReadErrorCode.AUTHORIZATION,
-                    429: ReadErrorCode.RATE_LIMIT,
-                }.get(status, ReadErrorCode.HTTP)
-                if 300 <= status < 400:
-                    code = ReadErrorCode.REDIRECT
-                if 500 <= status < 600:
-                    code = ReadErrorCode.SERVER
-                raise ReadOnlyError(code)
-            data = _json(body, self._config.credentials)
+            data = _response(status, body, self._config.credentials)
             return data, self._now(), hashlib.sha256(body).hexdigest()
         except ReadOnlyError:
             raise

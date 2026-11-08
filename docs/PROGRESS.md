@@ -1,5 +1,52 @@
 # Progress
 
+## Phase 3B-B1 — first-use Paper account identity bootstrap
+
+Extended the audited smoke entry point at `d88a5903bbbc06b55a1595d692e721b97c0e32e7`
+on `test/alpaca-paper-readonly-smoke`. No actual credential or authenticated
+request was accessed during implementation.
+
+- New `readonly_bootstrap` CLI defaults to an offline dry-run. A separate opt-in
+  and the literal Paper host are required before a hidden account-number prompt;
+  echo fallback fails closed. The input is not a command argument.
+- Added a separate immutable `PaperDiscoveryConfig`, accepted by the existing
+  transport only for account GET. Normal read configuration still requires its
+  expected UUID. Shared HTTP error classification/guarded JSON parsing was factored
+  without duplicating the transport or validation rules.
+- Exactly one account GET per opted-in bootstrap invocation; only an exact
+  operator account-number match and canonical nonzero UUID can produce a pin.
+  This establishes operator/response consistency, not independent broker identity,
+  trading authorization, reconciliation or full account-data validity.
+- Local UUID pin is Git ignored, owner-only (directory 0700/file 0600), atomically
+  published with exclusive creation and never overwritten. Unsafe paths, links,
+  permissions, duplicate keys and unknown schemas fail closed. No raw response,
+  account number or credentials are retained. Explicit offline cleanup is provided.
+- Existing smoke CLI can consume this private pin without UUID command arguments;
+  every normal expected-account match remains active. Discovery never automatically
+  chains into orders, positions or the smoke test.
+
+Actual verification:
+
+- **68 new mock-only identity tests**, combined identity/smoke/adapter checks:
+  **364 passed, 1 existing dependency warning**.
+- Full offline regression: **1469 passed, 2110 warnings in 63.98 seconds**,
+  preserving all previous 1401 tests. Existing exchange_calendars/NumPy timedelta
+  deprecations were not suppressed.
+- Ruff lint passed; format check passed for **89 files**; diff whitespace checks
+  passed. Existing tests were not modified.
+- Executed bootstrap default dry-run only: credentials_loaded=false and
+  requests_attempted=false. Authenticated transport is mocked in every test.
+- SQLite, orders/reservations, Kill Switch, financial ledger, strategies, historical
+  execution gates, credentials loader, dependencies and lockfile remain unchanged.
+
+Independent review is recommended before a first authenticated bootstrap. Real
+API permissions, actual Dashboard numbering format and runtime data remain
+unverified. The local pin is operator-controlled configuration, not signed evidence;
+same-user/root tampering, ACLs, hostile filesystems and power-loss durability are
+outside the implemented guarantees. Interrupted pending files are not consumed;
+broad filesystem failures may require manual cleanup. No push, PR, merge or next
+phase is part of this delivery.
+
 ## Phase 3B-B1 — manual Paper read-only smoke entry point
 
 Started from clean merged main `99d57209bc2f17e9fcf52c6c8a5e9f0d3a73bf34`,

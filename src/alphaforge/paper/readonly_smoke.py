@@ -4,6 +4,7 @@ import argparse
 import json
 
 from alphaforge.paper.alpaca_readonly import PAPER_HOST, AlpacaPaperReadOnly
+from alphaforge.paper.paper_identity import load_identity
 from alphaforge.paper.readonly_models import (
     PaperReadConfig,
     ReadErrorCode,
@@ -30,7 +31,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--allow-paper-get", action="store_true", help="Enable real Paper GETs")
     parser.add_argument("--paper-host", help="Must be exactly paper-api.alpaca.markets")
-    parser.add_argument("--expected-account-id", help="Independently obtained Paper account UUID")
+    identities = parser.add_mutually_exclusive_group()
+    identities.add_argument(
+        "--expected-account-id", help="Independently obtained Paper account UUID"
+    )
+    identities.add_argument(
+        "--use-local-paper-identity",
+        action="store_true",
+        help="Use the private account-number-confirmed local UUID pin",
+    )
     args = parser.parse_args(argv)
     result = {
         "mode": "paper_get" if args.allow_paper_get else "offline_dry_run",
@@ -47,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.paper_host != PAPER_HOST:
             raise ReadOnlyError(ReadErrorCode.CONFIGURATION)
-        identity(args.expected_account_id)
+        expected_id = load_identity() if args.use_local_paper_identity else args.expected_account_id
+        identity(expected_id)
     except ReadOnlyError:
         result.update(status="FAILED", failure_category=ReadErrorCode.CONFIGURATION.value)
         _emit(result)
@@ -56,9 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         credentials = load_credentials()
         client = AlpacaPaperReadOnly(
-            PaperReadConfig(
-                enabled=True, credentials=credentials, account_id=args.expected_account_id
-            )
+            PaperReadConfig(enabled=True, credentials=credentials, account_id=expected_id)
         )
     except Exception:
         # Loader/config exceptions may include private paths or custom exception content.

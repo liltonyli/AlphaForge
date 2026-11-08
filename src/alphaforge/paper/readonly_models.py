@@ -217,6 +217,33 @@ class PaperReadConfig:
 
 
 @dataclass(frozen=True)
+class PaperDiscoveryConfig:
+    """Explicit account-number trust input, usable only for a single account GET."""
+
+    enabled: bool = False
+    credentials: Credentials | None = field(default=None, repr=False)
+    expected_account_number: str | None = field(default=None, repr=False)
+    connect_timeout: float = 3.0
+    read_timeout: float = 10.0
+
+    def __post_init__(self) -> None:
+        PaperReadConfig(
+            enabled=self.enabled,
+            credentials=self.credentials,
+            connect_timeout=self.connect_timeout,
+            read_timeout=self.read_timeout,
+        )
+        if self.expected_account_number is not None:
+            account_number(self.expected_account_number)
+
+
+def account_number(value: object) -> str:
+    """Conservative supported subset, not a claim about every broker numbering scheme."""
+    check(type(value) is str and re.fullmatch(r"[A-Za-z0-9]{1,32}", value))
+    return value
+
+
+@dataclass(frozen=True)
 class OrdersQuery:
     status: OrderSelection = OrderSelection.ALL
     symbols: tuple[str, ...] = ()
