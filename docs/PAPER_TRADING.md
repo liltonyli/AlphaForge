@@ -52,14 +52,20 @@ fixed for this experiment; `change_context()` changes policy/session bindings,
 not risk caps or a broker balance. No remote fills are imported into the oracle.
 
 A gate serializes adapter operations. Dispatch claims an attempt in memory, waits
-at any setup pause outside that gate, then acquires the gate and simulated authority
-lock. **After both locks are acquired**, read the clock again and validate the
+at any setup pause outside that gate, then acquires locks in this order:
+**transport -> adapter gate -> simulated authority**. While transport is occupied,
+dispatch does not hold the adapter gate: revocation, stop and context changes can
+complete before dispatch proceeds. Construction uses transport -> authority;
+refresh uses transport -> adapter gate. No path holds the adapter gate or authority
+while subsequently waiting to acquire transport for the first time.
+**After all dispatch locks are acquired**, read the clock again and validate the
 current policy/session, account/quote age, consent expiry, owner expiry, private
 risk/reservation revision, permit revocation and Kill Switch/stop-request latch.
 The linearization point is appending the fixed request to the concrete transport's
-private sent-request list. The gate and authority lock cover that operation and
-bounded fake emission. Stop requests announce a priority latch before waiting for
-the gate; rearming cannot erase a queued stop. Stops winning the gate prevent send;
+private sent-request list. Its internal RLock re-entry cannot block the owning
+thread after the final check. The transport, gate and authority locks cover that
+operation and bounded fake emission. Stop requests announce a priority latch before
+waiting for the gate; rearming cannot erase a queued stop. Stops winning the gate prevent send;
 handoffs winning it may already be accepted, and later stops cannot recall them.
 Pending activation is distinguishable from completed activation.
 
@@ -70,6 +76,38 @@ attempt is never reissued. Public construction, copying a permit/preparation or
 passing MATCHED is rejected by type and private identity membership checks.
 No local mechanism claims zero delay between a clock read and physical networking;
 there is no physical networking in B3-B.
+
+### Simulated event clock and chronology
+
+Each claimed attempt records a private `handoff_at`, using the same injected UTC
+clock sample as `FakeRequest.at` immediately before the sent-list append. This is
+the local admission timestamp; it does not promise zero elapsed CPU/scheduler time
+between sampling and append, or completion before consent expiry after admission.
+All blocking dispatch locks precede that sample. Expiry, owner/session deadlines,
+snapshot freshness and stop/revocation changes during lock waiting are checked
+again. A request already handed off remains potentially sent when consent expires
+or is revoked later; it cannot be rolled back or automatically retried.
+
+`FakeObservation.clock_domain` is typed `FakeClockDomain`. Its default `SHARED`
+means the synthetic fixture author asserts that observation times use the adapter's
+injected simulation clock; it is not independent clock verification. Initial
+acknowledgments and every later observation, including query recovery, must satisfy
+`prepared_at <= handoff_at <= occurred_at <= observation_time`. Existing per-order
+event monotonicity, uniqueness, lifecycle, quantity and monetary checks still apply.
+An event before handoff is malformed, keeps full reservations and fences the
+instance; it is never a trusted broker confirmation.
+
+Python datetime timestamps are compared exactly at microsecond precision. Equal
+handoff/event times and later times are valid; even a one-microsecond negative
+offset is not rounded away. No timestamp parsing, nanosecond conversion or clock
+skew tolerance is introduced. Fixtures with unrelated clocks, unknown skew or
+coarse timestamps that cannot establish ordering must explicitly use `UNVERIFIED`.
+Such evidence returns UNCERTAIN/POTENTIALLY_SENT, retains reservations and leaves
+the switch ON. It cannot confirm chronology merely by carrying a UTC offset.
+Unknown clock alignment does not excuse identity, lifecycle, quantity or financial
+contradictions; those still produce a malformed response and quarantine.
+Later coherent shared-clock evidence can resolve uncertainty through `refresh()`,
+without resubmission or automatic rearming. No real broker clock is supported.
 
 Results distinguish NOT_SENT, POTENTIALLY_SENT and BROKER_CONFIRMED, where the last
 means a validated **synthetic** broker observation. Pre-handoff denial can cancel

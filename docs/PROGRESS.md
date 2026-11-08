@@ -1,5 +1,57 @@
 # Progress
 
+## Phase 3B-B3-B — targeted fake-execution audit remediation, 2026-11-08
+
+Worked on `feature/phase3bb3b-fake-execution`, starting from clean macOS commit
+`f56e3f4b8d504069ab6a77ff4cec4be91c7e38f2`. Main and origin/main remain
+`0396a281b094a7f728c63dab93eac4790046a0c2`. Scope is the two confirmed Medium
+findings; this milestone does not imply independent reapproval or start B3-C.
+
+- **Unchecked transport-lock wait:** the old final authorization sample preceded
+  acquiring the transport lock. Dispatch/refresh now acquire transport before the
+  adapter gate; dispatch then acquires authority and rechecks every prerequisite.
+  Constructor attachment follows the same transport-before-authority order.
+  Stop/revocation/context controls can complete while a sender waits for transport.
+  The sent-list append remains the fake linearization point, under all locks;
+  `_send()` only re-enters an already owned RLock after final validation.
+- **Pre-handoff broker chronology:** each claimed attempt now records `handoff_at`
+  from the same admission-clock sample as the request. Initial acknowledgments,
+  fills and query observations cannot predate that boundary. Shared simulation
+  times are exact UTC/microsecond values; equal boundary times remain valid.
+  The typed `FakeClockDomain.UNVERIFIED` explicitly represents unrelated, coarse
+  or ambiguous clocks and cannot produce trusted confirmation. Financial/lifecycle
+  contradictions remain malformed even when the clock is unverified. All uncertain
+  or quarantined attempts retain full reservations, remain stopped and never retry.
+
+Before implementation changes, the three new original-reproduction cases failed:
+expiry after a transport wait incorrectly sent once, and both accepted/filled
+events preceding handoff were confirmed. After correction all three pass. A
+separate stdin reproduction paused a public `requests` reader under its lock:
+advancing past consent expiry now returns DENIED/NOT_SENT with zero sends and
+releases only the proven unsent shadow reservation. Independent public-interface
+early-ack/fill scripts return MALFORMED/POTENTIALLY_SENT, retaining cash 200 and
+fee budget 1; repeated dispatch does not send again.
+
+Added **31 regression cases**: transport contention, concurrent control changes,
+owner/session/snapshot expiration, query/dispatch lock order, concurrent dispatch,
+handoff-first revocation, initial/later chronology, microsecond boundaries,
+unverified clocks, contradiction preservation and query resolution without rearm.
+Existing test assertions are unchanged; the synthetic harness gains an optional
+owner lifetime for deterministic lease-expiry testing.
+
+Actual focused verification: **144 fake-execution tests passed, 1 warning**;
+related core/durable/read-only/reconciliation tests **590 passed, 1 warning**.
+Final full regression: **1778 passed, 2110 warnings in 69.02 seconds** (all original
+1747 plus 31 added cases). Existing exchange_calendars/NumPy timedelta deprecations
+remain unsuppressed. Ruff lint and format passed (98 Python files); diff whitespace,
+documentation links/fences and the exact six-file change scope were checked.
+
+Limitations remain in-memory-only idempotency and shared-authority ownership,
+caller-authored clock alignment, conservative full holds after handoff, no durable
+recovery/fencing and no real broker-clock or network support. No credentials,
+Alpaca requests, SQLite/core/ledger/strategy changes or historical-admission changes.
+No push, PR, merge or B3-C work.
+
 ## Phase 3B-B3-B — isolated offline fake execution adapter, 2026-11-08
 
 Started from clean macOS main `0396a281b094a7f728c63dab93eac4790046a0c2`, matching

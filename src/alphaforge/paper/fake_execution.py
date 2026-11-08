@@ -15,6 +15,7 @@ from alphaforge.paper.core import OfflinePaperCore
 from alphaforge.paper.fake_models import (
     DispatchOutcome,
     DispatchResult,
+    FakeClockDomain,
     FakeCode,
     FakeError,
     FakeObservation,
@@ -127,6 +128,7 @@ class _Entry:
     claimed: bool = False
     result: DispatchResult | None = None
     observation: FakeObservation | None = None
+    handoff_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -201,7 +203,9 @@ class FakeExecutionAdapter:
         self._seen: dict[str, FakeObservation] = {}
         self._audit: list[tuple[datetime | None, FakeCode]] = []
         now = self._now()
-        with authority._guard(owner, now):
+        # All multi-lock transport operations use transport -> gate -> authority.
+        # Construction has no externally available adapter gate yet.
+        with transport._lock, authority._guard(owner, now):
             authority._attach(owner)
             transport._attach()
         self._transport = transport
@@ -421,12 +425,14 @@ class FakeExecutionAdapter:
             if not isinstance(error, Exception):
                 raise
             return result
-        with self._gate:
+        # Wait without holding the authorization gate: stop/revoke/context changes
+        # must remain possible while a transport reader owns its lock.
+        with self._transport._lock, self._gate:
             handed_off = False
             try:
                 now = self._now()
                 with self._authority._guard(self._owner, now):
-                    # Authority-lock waiting can age evidence/consent as well as setup.
+                    # Recheck only after ALL potentially blocking dispatch locks.
                     now = self._now()
                     self._ready(now)
                     check(now < self._owner.expires_at, FakeCode.OWNERSHIP)
@@ -438,7 +444,9 @@ class FakeExecutionAdapter:
                         and grant.approval.session_id == self._session.session_id,
                         FakeCode.AUTHORIZATION,
                     )
-                    # Last check and first fake emission share this gate/authority lock.
+                    # _send re-enters the transport RLock without blocking. Its
+                    # sent-list append is the fake handoff/linearization point.
+                    entry.handoff_at = now
                     handed_off = True
                     response = self._transport._send(
                         FakeRequest(self._owner.account_id, order, now)
@@ -470,8 +478,11 @@ class FakeExecutionAdapter:
                 and r.side is p.intent.request.side
                 and r.quantity == p.intent.request.quantity
                 and r.limit_price == p.intent.limit_price
-                and p.prepared_at <= r.occurred_at <= now
             )
+            shared_clock = r.clock_domain is FakeClockDomain.SHARED
+            check(entry.handoff_at is not None)
+            if shared_clock:
+                check(p.prepared_at <= entry.handoff_at <= r.occurred_at <= now)
             check(self._broker_ids.get(r.broker_order_id, p.client_order_id) == p.client_order_id)
             old = entry.observation
             check(old is None or old.broker_order_id == r.broker_order_id)
@@ -500,7 +511,9 @@ class FakeExecutionAdapter:
                     if entry.result
                     else STATES.get(old.status, Lifecycle.UNKNOWN)
                 )
-                check(r.occurred_at >= old.occurred_at and r.filled_quantity >= old.filled_quantity)
+                check(r.filled_quantity >= old.filled_quantity)
+                if shared_clock:
+                    check(r.occurred_at >= old.occurred_at)
                 check(previous not in TERMINAL or state is previous)
                 check(previous is not Lifecycle.PARTIAL or state is not Lifecycle.OPEN)
                 for attr in ("filled_notional", "fees"):
@@ -526,6 +539,10 @@ class FakeExecutionAdapter:
                 ):
                     if not r.cancel_rejected:
                         state = Lifecycle.CANCEL_PENDING
+            if not shared_clock:
+                # Unknown clock alignment does not excuse structural, financial
+                # or lifecycle contradictions, and cannot advance trusted state.
+                return self._unknown(entry, FakeCode.UNCERTAIN)
             entry.observation = r
             self._broker_ids[r.broker_order_id] = p.client_order_id
             self._seen[r.event_id] = r
@@ -554,7 +571,8 @@ class FakeExecutionAdapter:
             return self._unknown(entry, FakeCode.MALFORMED)
 
     def refresh(self, order: PreparedOrder) -> DispatchResult:
-        with self._gate:
+        # Same order as dispatch, including scripted queries, prevents inversion.
+        with self._transport._lock, self._gate:
             entry = self._entry(order)
             check(
                 entry.result is not None and entry.result.transmission is not Transmission.NOT_SENT

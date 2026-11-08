@@ -10,7 +10,7 @@ from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, get_ident
 
 import pytest
 
@@ -23,6 +23,7 @@ from alphaforge.paper.fake_execution import (
 )
 from alphaforge.paper.fake_models import (
     DispatchOutcome,
+    FakeClockDomain,
     FakeCode,
     FakeError,
     FakeObservation,
@@ -80,11 +81,11 @@ def intent(qty=2, symbol="SPY", side=Side.BUY, limit="100", fee="1"):
 
 
 class Harness:
-    def __init__(self, transport=None, **limit_changes):
+    def __init__(self, transport=None, *, owner_lifetime=timedelta(hours=1), **limit_changes):
         self.clock = Clock()
         self.authority = FakeOwnershipAuthority()
         self.owner = self.authority.claim(
-            ACCOUNT, "fixture-db", "operator", 1, NOW + timedelta(hours=1)
+            ACCOUNT, "fixture-db", "operator", 1, NOW + owner_lifetime
         )
         self.account = AccountState(
             1,
@@ -872,3 +873,273 @@ def test_safe_not_sent_abort_releases_only_its_own_shadow_reservation():
     assert h.adapter.prepare(intent(), "key") is p
     assert h.adapter.dispatch(p, token) is result
     assert not h.transport.requests
+
+
+def observe_transport_wait(monkeypatch, transport):
+    """Expose an actual lock attempt without pausing inside business validation."""
+    original = transport._lock
+    main_thread = get_ident()
+    waiting = Event()
+
+    class ObservedLock:
+        def __enter__(self):
+            if get_ident() != main_thread:
+                waiting.set()
+            return original.__enter__()
+
+        def __exit__(self, *args):
+            return original.__exit__(*args)
+
+    monkeypatch.setattr(transport, "_lock", ObservedLock())
+    return waiting
+
+
+def test_transport_lock_wait_cannot_outlive_authorization(monkeypatch):
+    h = Harness()
+    p, token = h.ready()
+    waiting = observe_transport_wait(monkeypatch, h.transport)
+    with ThreadPoolExecutor() as pool:
+        with h.transport._lock:
+            work = pool.submit(h.adapter.dispatch, p, token)
+            assert waiting.wait(2)
+            h.clock.at = NOW + timedelta(seconds=21)
+        result = work.result(timeout=2)
+    assert result.transmission is Transmission.NOT_SENT
+    assert result.outcome is DispatchOutcome.DENIED
+    assert result.reservation.cash == 0 and result.reservation.fees == 0
+    assert not h.transport.requests
+    assert h.adapter.dispatch(p, token) is result
+    assert json.loads(h.adapter.audit_json())["events"][-1]["code"] == FakeCode.AUTHORIZATION
+
+
+@pytest.mark.parametrize("status,qty,total", [("accepted", 0, "0"), ("filled", 2, "198")])
+def test_initial_broker_event_cannot_precede_actual_handoff(status, qty, total):
+    response = observation(status, qty, total, occurred_at=NOW + timedelta(seconds=1))
+    h = Harness(FakeExecutionTransport((FakeStep(response),)))
+    p, token = h.ready()
+    h.clock.at = NOW + timedelta(seconds=5)
+    result = h.adapter.dispatch(p, token)
+    assert h.transport.requests[0].at == h.clock.at
+    assert result.outcome is DispatchOutcome.MALFORMED
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    assert h.adapter.kill_switch
+    assert h.adapter.dispatch(p, token) is result
+    assert len(h.transport.requests) == 1
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+
+
+@pytest.mark.parametrize("change", ["kill", "revoke", "owner", "policy", "session"])
+def test_control_changes_complete_while_dispatch_waits_for_transport(monkeypatch, change):
+    h = Harness()
+    p, token = h.ready()
+    waiting = observe_transport_wait(monkeypatch, h.transport)
+    actions = {
+        "kill": lambda: h.adapter.set_kill_switch(True),
+        "revoke": lambda: h.adapter.revoke(token),
+        "owner": lambda: h.authority.revoke(ACCOUNT),
+        "policy": lambda: h.adapter.change_context(policy_version="v2", session=h.session),
+        "session": lambda: h.adapter.change_context(
+            policy_version="v1", session=replace(h.session, session_id="changed")
+        ),
+    }
+    with ThreadPoolExecutor() as pool:
+        with h.transport._lock:
+            work = pool.submit(h.adapter.dispatch, p, token)
+            assert waiting.wait(2)
+            # Completion before releasing transport proves there is no gate inversion.
+            pool.submit(actions[change]).result(timeout=2)
+        result = work.result(timeout=2)
+    assert result.transmission is Transmission.NOT_SENT
+    assert result.reservation.cash == 0 and not h.transport.requests
+    assert h.adapter.dispatch(p, token) is result
+
+
+@pytest.mark.parametrize("changed", ["owner_expiry", "snapshot", "session_cutoff"])
+def test_transport_wait_rechecks_all_time_bounds(monkeypatch, changed):
+    lifetime = timedelta(seconds=10) if changed == "owner_expiry" else timedelta(hours=1)
+    h = Harness(owner_lifetime=lifetime)
+    p, token = h.ready()
+    if changed == "session_cutoff":
+        h.adapter.change_context(
+            policy_version="v1", session=replace(h.session, cutoff_at=NOW + timedelta(seconds=10))
+        )
+        token = h.approve(p, consent_id="short", expires_at=NOW + timedelta(seconds=9))
+    waiting = observe_transport_wait(monkeypatch, h.transport)
+    with ThreadPoolExecutor() as pool:
+        with h.transport._lock:
+            work = pool.submit(h.adapter.dispatch, p, token)
+            assert waiting.wait(2)
+            h.clock.at += timedelta(seconds=31 if changed == "snapshot" else 11)
+        result = work.result(timeout=2)
+    assert result.transmission is Transmission.NOT_SENT and not h.transport.requests
+
+
+def test_query_lock_wait_does_not_block_stop_or_invert_dispatch_locks(monkeypatch):
+    h = Harness()
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    waiting = observe_transport_wait(monkeypatch, h.transport)
+    with ThreadPoolExecutor() as pool:
+        with h.transport._lock:
+            query = pool.submit(h.adapter.refresh, p)
+            assert waiting.wait(2)
+            pool.submit(h.adapter.set_kill_switch, True).result(timeout=2)
+        assert query.result(timeout=2).lifecycle is Lifecycle.OPEN
+    assert h.adapter.kill_switch and len(h.transport.requests) == 1
+    assert h.adapter.reservation(p).cash == D("200")
+
+
+def test_two_dispatches_waiting_for_transport_still_emit_once_each(monkeypatch):
+    h = Harness()
+    h.adapter.set_kill_switch(False)
+    p = h.adapter.prepare(intent(), "p")
+    q = h.adapter.prepare(intent(symbol="QQQ"), "q")
+    a, b = h.approve(p), h.approve(q)
+    waiting = observe_transport_wait(monkeypatch, h.transport)
+    with ThreadPoolExecutor() as pool:
+        with h.transport._lock:
+            first = pool.submit(h.adapter.dispatch, p, a)
+            assert waiting.wait(2)
+            second = pool.submit(h.adapter.dispatch, q, b)
+        assert first.result(timeout=2).outcome is DispatchOutcome.ACCEPTED
+        assert second.result(timeout=2).outcome is DispatchOutcome.ACCEPTED
+    assert len({r.order.client_order_id for r in h.transport.requests}) == 2
+    assert h.adapter.dispatch(p, a).outcome is DispatchOutcome.ACCEPTED
+    assert len(h.transport.requests) == 2
+
+
+def test_revocation_after_handoff_does_not_claim_rollback():
+    pause = FakePause()
+    h = Harness(FakeExecutionTransport(during_emission=pause))
+    p, token = h.ready()
+    with ThreadPoolExecutor() as pool:
+        work = pool.submit(h.adapter.dispatch, p, token)
+        assert pause.entered.wait(2)
+        revoked = pool.submit(h.adapter.revoke, token)
+        # Expiry after admission does not prove the already handed-off attempt was unsent.
+        h.clock.at += timedelta(seconds=21)
+        pause.resume.set()
+        result = work.result(timeout=2)
+        revoked.result(timeout=2)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert result.reservation.cash == D("200")
+    assert h.adapter.dispatch(p, token) is result and len(h.transport.requests) == 1
+
+
+@pytest.mark.parametrize("status,qty,total", [("accepted", 0, "0"), ("filled", 2, "198")])
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(microseconds=1), timedelta(seconds=1)])
+def test_same_boundary_and_later_shared_clock_events(status, qty, total, offset):
+    handoff = NOW + timedelta(seconds=5)
+    response = observation(status, qty, total, occurred_at=handoff + offset)
+    pause = FakePause()
+    h = Harness(FakeExecutionTransport((FakeStep(response),), during_emission=pause))
+    p, token = h.ready()
+    h.clock.at = handoff
+    with ThreadPoolExecutor() as pool:
+        work = pool.submit(h.adapter.dispatch, p, token)
+        assert pause.entered.wait(2)
+        h.clock.at += offset
+        pause.resume.set()
+        result = work.result(timeout=2)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert h.transport.requests[0].at == handoff
+    assert result.reservation.cash == D("200")
+
+
+@pytest.mark.parametrize("domain", [FakeClockDomain.SHARED, FakeClockDomain.UNVERIFIED])
+def test_timestamp_precision_is_not_silently_rounded_or_assumed(domain):
+    # This second-resolution observation cannot locate the event after a .000001 handoff.
+    response = observation(occurred_at=NOW + timedelta(seconds=5), clock_domain=domain)
+    h = Harness(FakeExecutionTransport((FakeStep(response),)))
+    p, token = h.ready()
+    h.clock.at = NOW + timedelta(seconds=5, microseconds=1)
+    result = h.adapter.dispatch(p, token)
+    expected = (
+        DispatchOutcome.MALFORMED if domain is FakeClockDomain.SHARED else DispatchOutcome.UNCERTAIN
+    )
+    assert result.outcome is expected
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    assert h.adapter.kill_switch
+    assert h.adapter.dispatch(p, token) is result and len(h.transport.requests) == 1
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+def test_refresh_cannot_confirm_pre_handoff_or_unverified_chronology(earlier):
+    domain = FakeClockDomain.SHARED if earlier else FakeClockDomain.UNVERIFIED
+    response = observation(
+        occurred_at=NOW + timedelta(seconds=1 if earlier else 6), clock_domain=domain
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(FakeFailure.TIMEOUT),), (FakeStep(response),)))
+    p, token = h.ready()
+    h.clock.at = NOW + timedelta(seconds=5)
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    h.clock.at += timedelta(seconds=1)
+    result = h.adapter.refresh(p)
+    assert result.outcome is (DispatchOutcome.MALFORMED if earlier else DispatchOutcome.UNCERTAIN)
+    assert result.reservation.cash == D("200") and len(h.transport.requests) == 1
+    assert h.adapter.kill_switch
+
+
+def test_later_valid_lifecycle_event_uses_original_handoff_without_resubmit():
+    initial = observation(occurred_at=NOW + timedelta(seconds=5))
+    response = observation(
+        "partially_filled", 1, "99", event="later", occurred_at=NOW + timedelta(seconds=6)
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(initial),), (FakeStep(response),)))
+    p, token = h.ready()
+    h.clock.at += timedelta(seconds=5)
+    h.adapter.dispatch(p, token)
+    h.clock.at += timedelta(seconds=1)
+    result = h.adapter.refresh(p)
+    assert result.lifecycle is Lifecycle.PARTIAL
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert result.reservation.cash == D("200") and len(h.transport.requests) == 1
+
+
+@pytest.mark.parametrize("domain", ["shared_simulated_utc", None])
+def test_untyped_clock_domain_is_not_trusted_after_boundary_revalidation(domain):
+    response = observation()
+    object.__setattr__(response, "clock_domain", domain)
+    h = Harness(FakeExecutionTransport((FakeStep(response),)))
+    p, token = h.ready()
+    result = h.adapter.dispatch(p, token)
+    assert result.outcome is DispatchOutcome.MALFORMED
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert result.reservation.cash == D("200") and h.adapter.kill_switch
+
+
+@pytest.mark.parametrize("changes", [{"status": "filled"}, {"fees": D("2")}, {"account_id": OTHER}])
+def test_unknown_clock_does_not_excuse_other_response_contradictions(changes):
+    response = observation(clock_domain=FakeClockDomain.UNVERIFIED, **changes)
+    h = Harness(FakeExecutionTransport((FakeStep(response),)))
+    p, token = h.ready()
+    result = h.adapter.dispatch(p, token)
+    assert result.outcome is DispatchOutcome.MALFORMED
+    assert result.reservation.cash == D("200") and h.adapter.kill_switch
+
+
+def test_uncertain_clock_can_be_resolved_by_query_without_rearming_or_retry():
+    ambiguous = observation(
+        occurred_at=NOW + timedelta(seconds=4), clock_domain=FakeClockDomain.UNVERIFIED
+    )
+    verified = replace(
+        ambiguous,
+        event_id="aligned",
+        occurred_at=NOW + timedelta(seconds=6),
+        clock_domain=FakeClockDomain.SHARED,
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(ambiguous),), (FakeStep(verified),)))
+    p, token = h.ready()
+    h.clock.at += timedelta(seconds=5)
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    h.clock.at += timedelta(seconds=1)
+    result = h.adapter.refresh(p)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    assert h.adapter.kill_switch and len(h.transport.requests) == 1
+    assert h.adapter.dispatch(p, token) is result

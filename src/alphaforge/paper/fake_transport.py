@@ -83,6 +83,8 @@ class FakeExecutionTransport:
             self._before.wait()  # Always before the coordinator's last-chance check.
 
     def _send(self, request: FakeRequest) -> object:
+        # The adapter already owns this RLock before its final authorization check.
+        # Re-entry here cannot introduce an unchecked queue/wait before handoff.
         with self._lock:
             self._sent.append(request)  # Exact fake handoff/linearization point.
             step = self._submissions.popleft() if self._submissions else FakeStep()

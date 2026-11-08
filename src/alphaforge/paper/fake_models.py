@@ -63,6 +63,11 @@ class Lifecycle(StrEnum):
     UNKNOWN = "UNKNOWN"
 
 
+class FakeClockDomain(StrEnum):
+    SHARED = "shared_simulated_utc"
+    UNVERIFIED = "unverified"
+
+
 @dataclass(frozen=True)
 class SessionWindow:
     """Authored regular-session interval, not a verified exchange/broker clock."""
@@ -134,7 +139,11 @@ class FakeRequest:
 
 @dataclass(frozen=True, repr=False)
 class FakeObservation:
-    """Cumulative synthetic facts, never individual fills or authenticated API data."""
+    """Cumulative synthetic facts; SHARED attests the injected simulation clock.
+
+    Datetime timestamps have exact microsecond precision, with no rounding or clock
+    skew allowance. Unrelated or coarsened clocks must be marked UNVERIFIED.
+    """
 
     event_id: str
     account_id: str
@@ -153,6 +162,7 @@ class FakeObservation:
     time_in_force: str = "day"
     extended_hours: bool = False
     cancel_rejected: bool = False
+    clock_domain: FakeClockDomain = FakeClockDomain.SHARED
 
     def __post_init__(self) -> None:
         identifier(self.event_id)
@@ -177,6 +187,7 @@ class FakeObservation:
         utc(self.occurred_at)
         check(self.order_type == "limit" and self.time_in_force == "day")
         check(self.extended_hours is False and type(self.cancel_rejected) is bool)
+        check(type(self.clock_domain) is FakeClockDomain)
 
 
 @dataclass(frozen=True, repr=False)
