@@ -109,6 +109,49 @@ contradictions; those still produce a malformed response and quarantine.
 Later coherent shared-clock evidence can resolve uncertainty through `refresh()`,
 without resubmission or automatic rearming. No real broker clock is supported.
 
+### Retained uncertain evidence and recovery scope
+
+Each order keeps an in-memory tuple of structurally valid, identity-bound and
+mutually consistent cumulative observations, including `UNVERIFIED` observations.
+The latest observation is not necessarily clock-verified. Retention never changes
+an original clock label or event time. Broker IDs and event IDs are bound before
+clock-only uncertainty is returned; exact duplicates are no-ops, and changing a
+clock label or payload under the same event ID is a protocol contradiction.
+
+Every new observation must respect all retained quantity, known gross-notional
+and nonnegative-fee constraints, using exact Decimal arithmetic. Values cannot
+regress or disappear; unchanged filled quantity cannot add a second charge or
+change known notional. Incremental gross amounts must respect the original limit.
+These are cumulative status snapshots in arrival order, not distinct execution
+fills. Stale-query rollback, rebates and execution corrections are unsupported
+and fail closed rather than overwrite evidence. Latest effective lifecycle rules
+still enforce terminality and sticky pending cancellation until explicit rejection
+or a supported terminal outcome. Shared-clock event times also respect every
+prior shared-clock anchor; unrelated clock timestamps are retained but not compared
+as synchronized wall clocks.
+
+Possible fills or terminal observations require a new compatible balance baseline
+even if their clock is unverified. This phase has no such import API. Replacements
+and unknown statuses quarantine the order regardless of clock labels. A protocol
+contradiction or unsupported lifecycle sets a persistent per-order quarantine as
+well as the session fault: subsequent queries cannot relabel that order confirmed
+or erase its fault reason, including empty/failed queries. Invalid contradictory
+inputs are not appended to the consistent-history tuple; retained earlier evidence
+and the sticky quarantine cannot be cleared by later plausible responses.
+
+Supported recovery remains narrow: a lost response can be resolved through the
+known-ID fake query, and clock-only uncertainty can receive a **new**, coherent
+shared-clock observation with matching identities, nonregressing cumulative facts
+and valid lifecycle/time evidence. This confirms only the new observation, not
+the old event's clock. Previously missing amount/fee fields can become known;
+no missing value is invented as zero. A coherent zero-fill OPEN observation can
+permit later explicit rearming under normal freshness/authorization checks.
+Partial/terminal activity still blocks rearming until a balance baseline exists;
+pending cancellation stays blocked until supported resolution. Protocol and
+unsupported-state quarantine has no recovery interface in B3-B. No query disables
+the Kill Switch, grants operator consent, releases a handed-off reservation or
+retries an order. These tuples/flags are neither durable recovery nor a replay log.
+
 Results distinguish NOT_SENT, POTENTIALLY_SENT and BROKER_CONFIRMED, where the last
 means a validated **synthetic** broker observation. Pre-handoff denial can cancel
 only this adapter's unsent shadow reservation. Any exception after handoff retains

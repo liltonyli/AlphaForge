@@ -1143,3 +1143,270 @@ def test_uncertain_clock_can_be_resolved_by_query_without_rearming_or_retry():
     assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
     assert h.adapter.kill_switch and len(h.transport.requests) == 1
     assert h.adapter.dispatch(p, token) is result
+
+
+def test_unverified_filled_evidence_cannot_be_erased_by_zero_fill_query():
+    first = observation("filled", 2, "198", "0.10", clock_domain=FakeClockDomain.UNVERIFIED)
+    second = observation(event="second", fee="0")
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(second),)))
+    p, token = h.ready()
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    result = h.adapter.refresh(p)
+    assert result.outcome is DispatchOutcome.MALFORMED
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    assert h.adapter.kill_switch and len(h.transport.requests) == 1
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+    with pytest.raises(FakeError):
+        h.adapter.prepare(intent(symbol="QQQ"), "new-order")
+    assert h.adapter.dispatch(p, token) is result
+    assert len(h.transport.requests) == 1
+
+
+@pytest.mark.parametrize("status", ["pending_replace", "replaced", "unknown_state"])
+def test_unverified_unsupported_state_cannot_be_cleared_by_query(status):
+    first = observation(status=status, clock_domain=FakeClockDomain.UNVERIFIED)
+    second = observation(event="second")
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(second),)))
+    p, token = h.ready()
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    result = h.adapter.refresh(p)
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert result.code is FakeCode.UNSUPPORTED
+    assert result.reservation.cash == D("200") and h.adapter.kill_switch
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+    assert len(h.transport.requests) == 1
+
+
+def test_duplicate_unverified_evidence_is_retained_once_and_never_relabelled():
+    first = observation(clock_domain=FakeClockDomain.UNVERIFIED)
+    aligned = replace(first, event_id="aligned", clock_domain=FakeClockDomain.SHARED)
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(first), FakeStep(aligned))))
+    p, token = h.ready()
+    uncertain = h.adapter.dispatch(p, token)
+    assert h.adapter.refresh(p) is uncertain
+    assert len(h.adapter._entries["key"].evidence) == 1
+    result = h.adapter.refresh(p)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    retained = h.adapter._entries["key"].evidence
+    assert retained == (first, aligned)
+    assert retained[0].clock_domain is FakeClockDomain.UNVERIFIED
+    assert h.adapter.kill_switch and result.reservation.cash == D("200")
+    # Only an explicit action after resolution can rearm. The old key never resends.
+    h.adapter.set_kill_switch(False)
+    assert h.adapter.dispatch(p, token) is result and len(h.transport.requests) == 1
+    q = h.adapter.prepare(intent(symbol="QQQ"), "next")
+    assert h.adapter.dispatch(q, h.approve(q)).outcome is DispatchOutcome.ACCEPTED
+    assert len(h.transport.requests) == 2
+
+
+def test_changing_clock_label_under_same_event_identity_is_not_stronger_evidence():
+    first = observation(clock_domain=FakeClockDomain.UNVERIFIED)
+    forged = replace(first, clock_domain=FakeClockDomain.SHARED)
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(forged),)))
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    assert h.adapter.refresh(p).outcome is DispatchOutcome.MALFORMED
+    assert h.adapter._entries["key"].evidence == (first,)
+    assert first.clock_domain is FakeClockDomain.UNVERIFIED
+    assert h.adapter.reservation(p).cash == D("200")
+
+
+@pytest.mark.parametrize("status", ["partially_filled", "filled"])
+def test_coherent_clock_resolution_keeps_possible_fills_blocking_new_work(status):
+    qty, total = (1, "99") if status == "partially_filled" else (2, "198")
+    first = observation(status, qty, total, "0.10", clock_domain=FakeClockDomain.UNVERIFIED)
+    aligned = replace(first, event_id="aligned", clock_domain=FakeClockDomain.SHARED)
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(aligned),)))
+    p, token = h.ready()
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+    result = h.adapter.refresh(p)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)  # A status query is not a new balance baseline.
+    with pytest.raises(FakeError):
+        h.adapter.prepare(intent(symbol="QQQ"), "blocked")
+    assert len(h.transport.requests) == 1
+
+
+def test_increasing_unverified_fills_can_receive_coherent_shared_confirmation():
+    first = observation(
+        "partially_filled", 1, "99", "0.10", clock_domain=FakeClockDomain.UNVERIFIED
+    )
+    second = replace(
+        first,
+        event_id="second",
+        status="filled",
+        filled_quantity=2,
+        filled_notional=D("198.123456"),
+        fees=D("0.25"),
+    )
+    aligned = replace(second, event_id="aligned", clock_domain=FakeClockDomain.SHARED)
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(second), FakeStep(aligned))))
+    p, token = h.ready()
+    assert h.adapter.dispatch(p, token).outcome is DispatchOutcome.UNCERTAIN
+    assert h.adapter.refresh(p).outcome is DispatchOutcome.UNCERTAIN
+    result = h.adapter.refresh(p)
+    assert (
+        result.lifecycle is Lifecycle.FILLED
+        and result.transmission is Transmission.BROKER_CONFIRMED
+    )
+    assert h.adapter._entries["key"].evidence[-1].filled_notional == D("198.123456")
+    assert h.adapter._entries["key"].evidence[-1].fees == D("0.25")
+    assert result.reservation.cash == D("200") and h.adapter.kill_switch
+    assert len(h.transport.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"broker_order_id": OTHER},
+        {"client_order_id": "different-order"},
+        {"account_id": OTHER},
+        {"filled_notional": D("98")},
+        {"fees": D("0.09")},
+        {"filled_notional": None},
+        {"fees": None},
+    ],
+)
+def test_unverified_identity_money_and_fee_constraints_survive_queries(changes):
+    first = observation(
+        "partially_filled", 1, "99", "0.10", clock_domain=FakeClockDomain.UNVERIFIED
+    )
+    later = replace(
+        first,
+        event_id="later",
+        status="filled",
+        filled_quantity=2,
+        filled_notional=D("198"),
+        fees=D("0.20"),
+        clock_domain=FakeClockDomain.SHARED,
+    )
+    later = replace(later, **changes)
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(later),)))
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    result = h.adapter.refresh(p)
+    assert result.outcome is DispatchOutcome.MALFORMED
+    assert h.adapter._entries["key"].evidence == (first,)
+    assert h.adapter.reservation(p).cash == D("200") and h.adapter.kill_switch
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+
+
+def test_unverified_terminal_state_cannot_return_to_partial():
+    first = observation("canceled", 1, "99", "0.10", clock_domain=FakeClockDomain.UNVERIFIED)
+    later = replace(
+        first, event_id="later", status="partially_filled", clock_domain=FakeClockDomain.SHARED
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(later),)))
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    assert h.adapter.refresh(p).outcome is DispatchOutcome.MALFORMED
+    assert h.adapter.reservation(p).cash == D("200")
+
+
+def test_pending_cancel_needs_explicit_rejection_even_after_clock_resolution():
+    first = observation("pending_cancel", clock_domain=FakeClockDomain.UNVERIFIED)
+    open_query = replace(
+        first, event_id="open", status="accepted", clock_domain=FakeClockDomain.SHARED
+    )
+    rejected = replace(open_query, event_id="rejected", cancel_rejected=True)
+    h = Harness(
+        FakeExecutionTransport((FakeStep(first),), (FakeStep(open_query), FakeStep(rejected)))
+    )
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    assert h.adapter.refresh(p).lifecycle is Lifecycle.CANCEL_PENDING
+    with pytest.raises(FakeError):
+        h.adapter.set_kill_switch(False)
+    result = h.adapter.refresh(p)
+    assert result.lifecycle is Lifecycle.OPEN and h.adapter.kill_switch
+    h.adapter.set_kill_switch(False)
+    assert result.reservation.cash == D("200") and len(h.transport.requests) == 1
+
+
+def test_unrelated_clock_does_not_invent_ordering_or_hide_last_shared_anchor():
+    first = observation()
+    later_shared = replace(first, event_id="shared", occurred_at=NOW + timedelta(seconds=7))
+    unrelated = replace(
+        first,
+        event_id="unrelated",
+        occurred_at=NOW + timedelta(days=1),
+        clock_domain=FakeClockDomain.UNVERIFIED,
+    )
+    regression = replace(first, event_id="regression", occurred_at=NOW + timedelta(seconds=6))
+    h = Harness(
+        FakeExecutionTransport(
+            (FakeStep(first),), tuple(FakeStep(r) for r in (later_shared, unrelated, regression))
+        )
+    )
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    h.clock.at += timedelta(seconds=9)
+    assert h.adapter.refresh(p).transmission is Transmission.BROKER_CONFIRMED
+    assert h.adapter.refresh(p).outcome is DispatchOutcome.UNCERTAIN
+    assert h.adapter.refresh(p).outcome is DispatchOutcome.MALFORMED
+    assert h.adapter._entries["key"].evidence == (first, later_shared, unrelated)
+
+
+def test_coherent_shared_query_does_not_compare_against_unrelated_wall_clock():
+    first = observation(
+        occurred_at=NOW + timedelta(days=1), clock_domain=FakeClockDomain.UNVERIFIED
+    )
+    aligned = replace(
+        first, event_id="aligned", occurred_at=NOW, clock_domain=FakeClockDomain.SHARED
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(aligned),)))
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    assert h.adapter.refresh(p).transmission is Transmission.BROKER_CONFIRMED
+    assert h.adapter._entries["key"].evidence[0].occurred_at == NOW + timedelta(days=1)
+    assert h.adapter.kill_switch
+
+
+def test_protocol_contradiction_remains_quarantined_after_plausible_queries():
+    first = observation("filled", 2, "198", "0.10", clock_domain=FakeClockDomain.UNVERIFIED)
+    contradiction = observation(event="contradiction", fee="0")
+    plausible = replace(first, event_id="plausible", clock_domain=FakeClockDomain.SHARED)
+    h = Harness(
+        FakeExecutionTransport(
+            (FakeStep(first),), tuple(FakeStep(r) for r in (contradiction, None, plausible))
+        )
+    )
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    for _ in range(3):
+        result = h.adapter.refresh(p)
+        assert result.outcome is DispatchOutcome.MALFORMED
+        assert result.code is FakeCode.MALFORMED
+        assert result.transmission is Transmission.POTENTIALLY_SENT
+        assert h.adapter.dispatch(p, token) is result
+    assert h.adapter._entries["key"].evidence == (first,)
+    assert result.reservation.cash == D("200") and result.reservation.fees == D("1")
+    assert len(h.transport.requests) == 1
+
+
+def test_clock_resolution_can_add_previously_missing_execution_values():
+    first = observation("partially_filled", 1, None, None, clock_domain=FakeClockDomain.UNVERIFIED)
+    known = replace(
+        first,
+        event_id="known",
+        filled_notional=D("99.123456"),
+        fees=D("0.15"),
+        clock_domain=FakeClockDomain.SHARED,
+    )
+    h = Harness(FakeExecutionTransport((FakeStep(first),), (FakeStep(known),)))
+    p, token = h.ready()
+    h.adapter.dispatch(p, token)
+    result = h.adapter.refresh(p)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert h.adapter._entries["key"].evidence[0].filled_notional is None
+    assert h.adapter._entries["key"].evidence[0].fees is None
+    assert h.adapter._entries["key"].observation.filled_notional == D("99.123456")
+    assert result.reservation.cash == D("200") and h.adapter.kill_switch

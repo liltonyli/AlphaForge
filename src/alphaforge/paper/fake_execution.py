@@ -127,8 +127,10 @@ class _Entry:
     risk_order: OrderRecord
     claimed: bool = False
     result: DispatchResult | None = None
-    observation: FakeObservation | None = None
+    observation: FakeObservation | None = None  # Latest consistent input, not clock authority.
     handoff_at: datetime | None = None
+    evidence: tuple[FakeObservation, ...] = ()
+    quarantine: FakeCode | None = None
 
 
 @dataclass(frozen=True)
@@ -392,10 +394,12 @@ class FakeExecutionAdapter:
         return result
 
     def _unknown(self, entry: _Entry, code: FakeCode) -> DispatchResult:
+        code = entry.quarantine or code  # Query failures cannot erase a hard-fault reason.
         self._killed = True
         self._stops.set()
         if code in (FakeCode.MALFORMED, FakeCode.UNSUPPORTED):
             self._protocol_fault = True
+            entry.quarantine = code
         result = DispatchResult(
             DispatchOutcome.MALFORMED if code is FakeCode.MALFORMED else DispatchOutcome.UNCERTAIN,
             Transmission.POTENTIALLY_SENT,
@@ -467,6 +471,10 @@ class FakeExecutionAdapter:
     @decimal_math
     def _observe(self, entry: _Entry, response: object) -> DispatchResult:
         try:
+            if entry.quarantine is not None:
+                # No protocol/unsupported-state recovery contract exists in B3-B.
+                check(entry.result is not None)
+                return entry.result
             check(type(response) is FakeObservation)
             response.__post_init__()
             p, r = entry.prepared, response
@@ -511,26 +519,8 @@ class FakeExecutionAdapter:
                     if entry.result
                     else STATES.get(old.status, Lifecycle.UNKNOWN)
                 )
-                check(r.filled_quantity >= old.filled_quantity)
-                if shared_clock:
-                    check(r.occurred_at >= old.occurred_at)
                 check(previous not in TERMINAL or state is previous)
                 check(previous is not Lifecycle.PARTIAL or state is not Lifecycle.OPEN)
-                for attr in ("filled_notional", "fees"):
-                    a, b = getattr(old, attr), getattr(r, attr)
-                    if a is not None:
-                        check(b is not None and b >= a)
-                        if r.filled_quantity == old.filled_quantity:
-                            check(b == a)  # No unsupported corrections or duplicate charges.
-                if old.filled_notional is not None and r.filled_notional is not None:
-                    delta = r.filled_quantity - old.filled_quantity
-                    cost = r.filled_notional - old.filled_notional
-                    check(cost >= delta * PRICE_TICK)
-                    check(
-                        cost <= delta * r.limit_price
-                        if r.side is Side.BUY
-                        else cost >= delta * r.limit_price
-                    )
                 if previous in TERMINAL:
                     check(r.filled_quantity == old.filled_quantity)
                 if previous is Lifecycle.CANCEL_PENDING and state in (
@@ -539,19 +529,43 @@ class FakeExecutionAdapter:
                 ):
                     if not r.cancel_rejected:
                         state = Lifecycle.CANCEL_PENDING
-            if not shared_clock:
-                # Unknown clock alignment does not excuse structural, financial
-                # or lifecycle contradictions, and cannot advance trusted state.
-                return self._unknown(entry, FakeCode.UNCERTAIN)
+            for prior in entry.evidence:
+                # Arrival order constrains cumulative facts even when event clocks
+                # cannot be compared. No stale-query/correction semantics are supported.
+                check(prior.broker_order_id == r.broker_order_id)
+                check(r.filled_quantity >= prior.filled_quantity)
+                if shared_clock and prior.clock_domain is FakeClockDomain.SHARED:
+                    check(r.occurred_at >= prior.occurred_at)
+                for attr in ("filled_notional", "fees"):
+                    a, b = getattr(prior, attr), getattr(r, attr)
+                    if a is not None:
+                        check(b is not None and b >= a)
+                        if r.filled_quantity == prior.filled_quantity:
+                            check(b == a)  # No unsupported corrections or duplicate charges.
+                if prior.filled_notional is not None and r.filled_notional is not None:
+                    delta = r.filled_quantity - prior.filled_quantity
+                    cost = r.filled_notional - prior.filled_notional
+                    check(cost >= delta * PRICE_TICK)
+                    check(
+                        cost <= delta * r.limit_price
+                        if r.side is Side.BUY
+                        else cost >= delta * r.limit_price
+                    )
+            # Retention is not verification: preserve original clock labels/times.
+            entry.evidence += (r,)
             entry.observation = r
             self._broker_ids[r.broker_order_id] = p.client_order_id
             self._seen[r.event_id] = r
+            if r.filled_quantity or state in TERMINAL:
+                self._needs_baseline = True  # Possible fills cannot be erased by a query.
             if state in (Lifecycle.UNKNOWN, Lifecycle.REPLACEMENT):
                 result = self._unknown(entry, FakeCode.UNSUPPORTED)
                 entry.result = replace(result, lifecycle=state)
                 return entry.result
-            if r.filled_quantity or state in TERMINAL:
-                self._needs_baseline = True  # No fill/balance import/release API in B3-B.
+            if not shared_clock:
+                result = self._unknown(entry, FakeCode.UNCERTAIN)
+                entry.result = replace(result, lifecycle=state)
+                return entry.result
             if state is Lifecycle.CANCEL_PENDING or self._needs_baseline:
                 self._killed = True
                 self._stops.set()

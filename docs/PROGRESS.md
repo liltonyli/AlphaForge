@@ -1,5 +1,59 @@
 # Progress
 
+## Phase 3B-B3-B — retain unverified execution evidence, 2026-11-08
+
+Started clean at `7574e3e429fff51fbf9aa7ebeb112fdfd481d4d6` on
+`feature/phase3bb3b-fake-execution`. Addressed the confirmed Medium observation
+retention finding without changing the previously audited dispatch-lock/handoff
+chronology implementation, fake transport, core/ledger or historical admission.
+
+An independent stdin reproduction before editing confirmed that UNVERIFIED
+filled=2/notional=198/fee=.10 followed by SHARED accepted=0/notional=0/fee=0
+became BROKER_CONFIRMED, permitted explicit rearming, and sent a second order.
+Four new regression cases failed before the correction: the original sequence,
+pending_replace, replaced and unknown-status quarantine loss.
+
+`_Entry` now retains a tuple of all consistent typed observations, including their
+original UNVERIFIED clock labels and timestamps. Event/broker identity binding
+occurs before clock-only uncertainty returns. Every new observation respects all
+retained cumulative quantity, known notional/fee and shared-clock time constraints.
+Latest effective lifecycle rules preserve terminality and pending cancellation.
+Exact duplicates remain no-ops; a clock-label/payload change under an existing
+event ID is contradictory, not retroactive verification.
+
+Possible fills/terminal activity require a new balance baseline regardless of
+clock provenance. Replacement/unknown statuses quarantine regardless of clock.
+Per-order hard-fault quarantine prevents later plausible/empty queries from
+relabeling the order confirmed or erasing its fault reason. Consistent earlier
+evidence remains retained; contradictory inputs do not enter that history.
+
+Recovery remains supported for a lost response or clock-only uncertainty through
+a new coherent known-ID shared-clock observation. A zero-fill OPEN order can then
+be explicitly rearmed with fresh prerequisites. Compatible increasing fills and
+newly known financial fields can be confirmed, but fill/terminal observations
+still require the unavailable balance-baseline import before new work. Neither
+query nor duplicate observation grants consent, rearms, releases full handed-off
+reservations or retries. Protocol/unsupported-state quarantine cannot be cleared
+in B3-B. Clocks without a common domain are retained but never treated as aligned.
+
+Independent after-fix reproduction: the original filled-to-zero sequence returns
+MALFORMED/POTENTIALLY_SENT, rearm and new preparation are denied, sends remain one,
+and cash 200 plus fee 1 stay reserved. Pending replacement stays UNSUPPORTED and
+uncertain after an ordinary query, with the same retained reservations.
+
+Added 22 regression cases. Actual focused verification: **166 fake-execution tests
+passed, 1 warning**; related paper/core/durable/read-only/reconciliation tests
+**590 passed, 1 warning**. Full regression: **1800 passed, 2110 warnings in
+70.13 seconds**, preserving all previous 1778 tests. Existing exchange_calendars/
+NumPy timedelta deprecations remain unsuppressed. Ruff lint and format passed
+(98 Python files), as did diff whitespace, documentation links/fences and scope
+checks. Only fake_execution.py, its tests and PAPER_TRADING/PROGRESS changed.
+
+Limits remain arrival-ordered cumulative snapshots without correction, rebate or
+stale-query rollback support; in-memory retention is not durable replay/recovery.
+No account-wide fencing, real clocks, network transport, credentials, Alpaca API,
+SQLite changes, broker execution, B3-C, push, PR or merge.
+
 ## Phase 3B-B3-B — targeted fake-execution audit remediation, 2026-11-08
 
 Worked on `feature/phase3bb3b-fake-execution`, starting from clean macOS commit
