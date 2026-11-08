@@ -1,5 +1,58 @@
 # Progress
 
+## Phase 3B-B1 — targeted read-only audit remediation, 2026-11-07
+
+Started with a clean worktree on `feature/phase3bb1-alpaca-readonly` at audited
+commit `1a2299cea3a5ffa0e0aa9c1ca46b04c4f325952d`. Reproduced all three findings
+from the independent conditional-pass audit before changing production code.
+
+Corrections remain limited to the observation validators:
+
+- Fill-average parsing now distinguishes zero filled quantity from positive fills.
+  Explicit null and zero values are retained for unfilled orders, including the
+  reported Decimal exponent. Positive fills still require a finite positive
+  average. Missing required fields, unfilled positive averages and invalid
+  numeric values remain errors; no value is silently replaced or invented.
+- Added an explicit status-to-event-timestamp compatibility matrix. Other
+  nonterminal statuses reject terminal timestamps; each terminal state permits
+  only its corresponding event time. CALCULATED permits filled_at only when
+  fully filled, consistent with its documented filled-or-done-for-day meaning.
+  Event timestamp keys remain required but values may be null even for terminal
+  states. Populated times must still satisfy exact lifecycle ordering.
+- RFC 3339 offset hours 00–23 and minutes 00–59 are checked in the original text
+  before datetime normalization. UTC, supported offsets and exact nanoseconds
+  retain their existing semantics.
+
+Actual offline verification with Python 3.12.16:
+
+- Before production changes, the original external Astra reproductions returned
+  **8 failed**. The new pre-fix subset returned **54 failed, 4 passed** across
+  zero-average, contradictory-state and malformed-offset cases.
+- After correction, the same unmodified external Astra reproductions returned
+  **8 passed**. The adapter suite returned **259 passed, 1 existing dependency
+  warning, 0.60 seconds**: all 163 original cases plus 96 new parameterized cases.
+  AST comparison confirmed all original tests, fixtures and fake transports are
+  unchanged. New cases also cover required versus nullable fields, positive-fill
+  prices, terminal/nonterminal combinations, CALCULATED and valid offset ordering.
+- `PYTHONPATH=src UV_CACHE_DIR=/private/tmp/alphaforge-phase3bb1-uv
+  MPLBACKEND=Agg MPLCONFIGDIR=/private/tmp/alphaforge-phase3bb1-mpl TZ=UTC
+  uv run --offline --no-sync python -B -m pytest -q -p no:cacheprovider`:
+  **1364 passed, 2110 warnings, 55.92 seconds**. All original 1268 cases pass.
+  Warnings remain the existing exchange_calendars/NumPy timedelta deprecations;
+  none were suppressed.
+- Ruff lint, format (**84 files already formatted**) and diff checks passed.
+  Protected code comparison against the audited commit is unchanged: durable
+  core, SQLite, Kill Switch, mock broker, ledgers, strategies, historical gates,
+  credential guard, transport, pagination, lockfile, dependencies and CI.
+
+Official provider model/lifecycle documentation and RFC 3339 were checked via
+public documentation only; references and the supported matrix are in
+`docs/PAPER_TRADING.md`. No Alpaca API request, real credential/.env access,
+broker authentication test, order, push, PR, merge or Phase 3B-B2 work occurred.
+Runtime API behavior remains unverified; observations remain non-atomic and
+unreconciled, and custom transports remain explicitly trusted application code.
+Independent review of these three repairs is still recommended before PR approval.
+
 ## Phase 3B-B1 — Alpaca Paper read-only observations, 2026-11-07
 
 Verified Darwin, a clean main at `48dc7ee0a874ff9b615203115dd23509cd218e14`,

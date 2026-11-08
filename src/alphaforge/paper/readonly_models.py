@@ -93,7 +93,13 @@ def decimal_value(value: object, *, positive: bool = False) -> Decimal:
 def timestamp(value: object) -> datetime:
     check(type(value) is str and len(value) <= 40)
     # Preserve original nanosecond text on orders; datetime is the UTC comparison view.
-    check(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", value))
+    check(
+        re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?"
+            r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",
+            value,
+        )
+    )
     try:
         result = datetime.fromisoformat(value)
         check(result.utcoffset() is not None)
@@ -153,6 +159,35 @@ class RemoteOrderStatus(StrEnum):
     SUSPENDED = "suspended"
     CALCULATED = "calculated"
     HELD = "held"
+
+
+# A populated event timestamp must agree with the observed lifecycle status.
+# Nullable fields remain nullable; absence of a timestamp does not invent an event.
+# CALCULATED is documented as either filled or done-for-day pending settlement.
+STATUS_TIMESTAMP_FIELDS: dict[RemoteOrderStatus, frozenset[str]] = {
+    **{
+        status: frozenset()
+        for status in (
+            RemoteOrderStatus.NEW,
+            RemoteOrderStatus.PARTIALLY_FILLED,
+            RemoteOrderStatus.DONE_FOR_DAY,
+            RemoteOrderStatus.PENDING_CANCEL,
+            RemoteOrderStatus.PENDING_REPLACE,
+            RemoteOrderStatus.ACCEPTED,
+            RemoteOrderStatus.PENDING_NEW,
+            RemoteOrderStatus.ACCEPTED_FOR_BIDDING,
+            RemoteOrderStatus.STOPPED,
+            RemoteOrderStatus.SUSPENDED,
+            RemoteOrderStatus.HELD,
+        )
+    },
+    RemoteOrderStatus.FILLED: frozenset({"filled_at"}),
+    RemoteOrderStatus.CANCELED: frozenset({"canceled_at"}),
+    RemoteOrderStatus.EXPIRED: frozenset({"expired_at"}),
+    RemoteOrderStatus.REPLACED: frozenset({"replaced_at"}),
+    RemoteOrderStatus.REJECTED: frozenset({"failed_at"}),
+    RemoteOrderStatus.CALCULATED: frozenset({"filled_at"}),
+}
 
 
 @dataclass(frozen=True)
@@ -324,7 +359,10 @@ class OrderView:
             check(type(self.filled_average_price) is Decimal)
             decimal_value(self.filled_average_price, positive=True)
         else:
-            check(self.filled_average_price is None)
+            if self.filled_average_price is not None:
+                check(type(self.filled_average_price) is Decimal)
+                decimal_value(self.filled_average_price)
+                check(self.filled_average_price == 0)
         check(type(self.timestamps) is tuple and len(self.timestamps) == 8)
         check(tuple(name for name, _ in self.timestamps) == ORDER_TIMESTAMPS)
         dates = {
@@ -339,17 +377,12 @@ class OrderView:
             <= dates["updated_at"]
             <= timestamp_ns(self.retrieved_at)
         )
+        allowed_times = STATUS_TIMESTAMP_FIELDS.get(self.status)
+        check(allowed_times is not None, ReadErrorCode.UNSUPPORTED)
         for name in ORDER_TIMESTAMPS[3:]:
             if dates[name] is not None:
+                check(name in allowed_times)
                 check(dates["submitted_at"] <= dates[name] <= dates["updated_at"])
-        required_date = {
-            RemoteOrderStatus.FILLED: "filled_at",
-            RemoteOrderStatus.CANCELED: "canceled_at",
-            RemoteOrderStatus.EXPIRED: "expired_at",
-            RemoteOrderStatus.REPLACED: "replaced_at",
-            RemoteOrderStatus.REJECTED: "failed_at",
-        }.get(self.status)
-        check(required_date is None or dates[required_date] is not None)
         utc_time(self.retrieved_at)
 
     @property

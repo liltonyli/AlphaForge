@@ -20,7 +20,9 @@ from alphaforge.paper.readonly_models import (
     ReadErrorCode,
     ReadOnlyError,
     ReadRequest,
+    RemoteOrderStatus,
     decimal_value,
+    timestamp_ns,
 )
 from alphaforge.verification.alpaca import Credentials
 
@@ -775,5 +777,172 @@ def test_observation_interval_records_endpoint_changes_without_claiming_atomicit
 )
 def test_contradictory_terminal_fill_observations_are_rejected(changes):
     c, _ = client(account(), [order(**changes)])
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize("average", [None, "0", 0, "0.000000000"])
+def test_unfilled_average_preserves_documented_zero_or_null(average):
+    c, _ = client(account(), [order(status="accepted", filled_avg_price=average)], account())
+    observed = c.read_orders(OrdersQuery(status=OrderSelection.OPEN)).records[0]
+    assert observed.filled_quantity == 0
+    assert observed.filled_average_price == (None if average is None else Decimal(str(average)))
+    if average == "0.000000000":
+        assert observed.filled_average_price.as_tuple().exponent == -9  # No silent coercion.
+
+
+@pytest.mark.parametrize("average", [None, "0", "-1", "NaN", "Infinity"])
+@pytest.mark.parametrize("filled,status", [("1.25", "partially_filled"), ("6.25", "filled")])
+def test_actual_fills_require_positive_average(filled, status, average):
+    c, _ = client(
+        account(),
+        [
+            order(
+                status=status,
+                filled_qty=filled,
+                filled_avg_price=average,
+                filled_at=STAMP if status == "filled" else None,
+            )
+        ],
+    )
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize("missing", ["filled_avg_price", "filled_qty", "canceled_at"])
+def test_fill_and_lifecycle_fields_remain_required(missing):
+    value = order(status="accepted", filled_avg_price="0")
+    del value[missing]
+    c, _ = client(account(), [value])
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "new",
+        "partially_filled",
+        "done_for_day",
+        "pending_cancel",
+        "pending_replace",
+        "accepted",
+        "pending_new",
+        "accepted_for_bidding",
+        "stopped",
+        "suspended",
+        "held",
+        "calculated",
+    ],
+)
+@pytest.mark.parametrize("terminal_time", ["canceled_at", "expired_at", "failed_at", "replaced_at"])
+def test_status_cannot_claim_unrelated_terminal_timestamp(status, terminal_time):
+    changes = {"status": status, terminal_time: STAMP}
+    if status == "partially_filled":
+        changes.update(filled_qty="1.25", filled_avg_price="99.005")
+    c, _ = client(account(), [order(**changes)], account())
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize(
+    "status,own_time",
+    [
+        ("filled", "filled_at"),
+        ("canceled", "canceled_at"),
+        ("expired", "expired_at"),
+        ("replaced", "replaced_at"),
+        ("rejected", "failed_at"),
+    ],
+)
+@pytest.mark.parametrize("value", [None, STAMP])
+def test_terminal_event_timestamp_is_nullable_but_field_is_required(status, own_time, value):
+    changes = {"status": status, own_time: value}
+    if status == "filled":
+        changes.update(filled_qty="6.25", filled_avg_price="99.005")
+    c, _ = client(account(), [order(**changes)], account())
+    observed = c.read_orders(OrdersQuery(status=OrderSelection.CLOSED)).records[0]
+    assert dict(observed.timestamps)[own_time] == value
+    assert observed.status is RemoteOrderStatus(status)
+
+
+@pytest.mark.parametrize(
+    "status,own_time,other_time",
+    [
+        ("filled", "filled_at", "canceled_at"),
+        ("canceled", "canceled_at", "expired_at"),
+        ("expired", "expired_at", "failed_at"),
+        ("replaced", "replaced_at", "canceled_at"),
+        ("rejected", "failed_at", "replaced_at"),
+    ],
+)
+def test_terminal_status_rejects_conflicting_event_timestamp(status, own_time, other_time):
+    changes = {"status": status, own_time: STAMP, other_time: STAMP}
+    if status == "filled":
+        changes.update(filled_qty="6.25", filled_avg_price="99.005")
+    c, _ = client(account(), [order(**changes)], account())
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize(
+    "filled,average,event_time", [("0", None, None), ("6.25", "99.005", STAMP)]
+)
+def test_calculated_can_represent_done_for_day_or_filled(filled, average, event_time):
+    c, _ = client(
+        account(),
+        [
+            order(
+                status="calculated",
+                filled_qty=filled,
+                filled_avg_price=average,
+                filled_at=event_time,
+            )
+        ],
+        account(),
+    )
+    observed = c.read_orders().records[0]
+    assert observed.status is RemoteOrderStatus.CALCULATED
+    assert observed.filled_quantity == Decimal(filled)
+
+
+@pytest.mark.parametrize("offset", ["+00:60", "+01:99", "-00:60", "+24:00", "-24:00", "+99:00"])
+def test_original_offset_must_be_valid_before_normalization(offset):
+    value = "2026-11-09T17:00:00" + offset
+    c, _ = client(
+        account(), [order(created_at=value, submitted_at=value, updated_at=value)], account()
+    )
+    with pytest.raises(ReadOnlyError):
+        c.read_orders()
+
+
+@pytest.mark.parametrize(
+    "offset,seconds",
+    [
+        ("Z", 0),
+        ("+00:00", 0),
+        ("-05:00", -18000),
+        ("+05:30", 19800),
+        ("+14:00", 50400),
+        ("-12:00", -43200),
+        ("+23:59", 86340),
+    ],
+)
+def test_valid_offsets_keep_exact_nanoseconds(offset, seconds):
+    value = "2026-11-09T17:00:00.123456789" + offset
+    baseline = timestamp_ns("2026-11-09T17:00:00.123456789Z")
+    assert timestamp_ns(value) == baseline - seconds * 1_000_000_000
+    assert timestamp_ns(value) % 1_000_000_000 == 123456789
+
+
+def test_ordering_uses_instants_across_different_valid_offsets():
+    first = "2026-11-10T10:00:00.123456788-05:00"
+    second = "2026-11-10T20:30:00.123456789+05:30"
+    a = order(10, created_at=first, submitted_at=first, updated_at=first)
+    b = order(11, created_at=second, submitted_at=second, updated_at=second)
+    c, _ = client(account(), [a, b], account())
+    result = c.read_orders()
+    assert result.records[1].submitted_ns - result.records[0].submitted_ns == 1
+    c, _ = client(account(), [b, a])
     with pytest.raises(ReadOnlyError):
         c.read_orders()

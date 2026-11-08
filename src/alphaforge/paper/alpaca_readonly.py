@@ -219,7 +219,7 @@ def _order(data: object, at: datetime) -> OrderView:
     qty = decimal_value(data["qty"], positive=True)
     filled = decimal_value(data["filled_qty"])
     avg = data["filled_avg_price"]
-    average_price = decimal_value(avg, positive=True) if avg is not None else None
+    average_price = decimal_value(avg, positive=filled > 0) if avg is not None else None
     return OrderView(
         identity(data["id"]),
         text(data["client_order_id"]),

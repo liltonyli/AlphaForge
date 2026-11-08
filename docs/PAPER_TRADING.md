@@ -82,9 +82,35 @@ stop-limit and trailing-stop orders are supported. Unknown statuses/types and
 contradictory quantities or lifecycle timestamps are rejected. No remote status
 is translated into a local order transition.
 
+For zero filled quantity, an explicit null or zero `filled_avg_price` is accepted;
+zero remains Decimal zero with its reported precision, rather than becoming an
+invented execution price or silently turning into null. A positive filled quantity
+requires a finite positive average price. The field itself is always required.
+
+The supported status/event timestamp compatibility policy is explicit:
+
+| Observed status | Permitted non-null terminal timestamp |
+| --- | --- |
+| filled | filled_at |
+| canceled | canceled_at |
+| expired | expired_at |
+| replaced | replaced_at |
+| rejected | failed_at |
+| calculated | filled_at, only with fully filled quantity; otherwise none |
+| Other recognized statuses | None |
+
+All terminal timestamp **fields** remain required, but their values may be null,
+including for terminal statuses. Do not fabricate missing event times. A populated
+time must match the status and lie between submission and update. CALCULATED
+supports the documented filled-or-done-for-day settlement state. Unknown statuses
+and unsupported combinations fail closed. This conservative policy does not infer
+a remote transition history from nullable fields.
+
 Timestamps require explicit offsets. UTC `datetime` provides a convenience view;
 original up-to-nine-digit fractional-second strings are retained, and integer
 nanoseconds are used for lifecycle ordering, pagination and exclusive filters.
+The original RFC 3339 offset must contain hours 00–23 and minutes 00–59 before
+datetime normalization; invalid offsets are rejected, not silently carried.
 Observation/retrieval time is the local UTC response-processing time, not an
 exchange event time, vendor freshness certificate or historical availability
 claim. Naive or regressing local clocks fail closed.
@@ -152,7 +178,9 @@ Official references consulted 2026-11-08 UTC (public documentation only):
 [account](https://docs.alpaca.markets/us/reference/getaccount-1),
 [orders and ID-cursor parameters](https://docs.alpaca.markets/us/reference/getallorders-1),
 [positions](https://docs.alpaca.markets/us/reference/getallopenpositions),
-[provider enum definitions](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/enums.py).
+[provider enum definitions](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/enums.py),
+[order model and nullable fields](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/models.py),
+[RFC 3339 offset syntax](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6).
 Documentation is not evidence that runtime responses satisfy these contracts.
 
 ## Architecture and data flow
