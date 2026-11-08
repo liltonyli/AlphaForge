@@ -1,12 +1,159 @@
-# Offline paper order core: Phase 3A and Phase 3B-A
+# Paper observation and offline order core
 
-This is an offline execution foundation, not an Alpaca connection or a historical
-data admission adapter. Only the concrete `MockBroker` is enabled. There is no
-network client, credential loader, broker URL, SDK, live mode, account discovery
-or automatic fallback. Caller-provided quotes/accounts are authored simulation
+The Phase 3A/3B-A execution core remains an offline foundation. Only the concrete
+`MockBroker` is enabled for execution. Its interfaces have no network transport,
+credential loader, broker URL, SDK, live mode or automatic fallback. The separate
+Phase 3B-B1 observation client below can only read a fixed Paper API origin and
+cannot be attached as an execution broker. Caller-provided quotes/accounts remain simulation
 inputs, not authenticated market observations. No real-money order is possible
 through the supplied implementation. Arbitrary hostile Python/in-process mutation
 is not sandboxed by type checks.
+
+## Phase 3B-B1: read-only Paper observations
+
+`paper.alpaca_readonly.AlpacaPaperReadOnly` is separate from `Broker`,
+`OfflinePaperCore`, `DurablePaperCore` and SQLite. It exposes `read_account()`,
+`read_orders(OrdersQuery(...))` and `read_positions()`. It does not submit, modify,
+cancel or liquidate orders. It has no polling loop, CLI entry point, credential
+discovery, report writer, automatic account-state conversion or reconciliation.
+The historical execution admission gates are unchanged.
+
+### Configuration and endpoint isolation
+
+The default `AlpacaPaperReadOnly()` is offline. Calls return typed `OFFLINE`
+failures without constructing a connection. A future operator must explicitly
+provide `PaperReadConfig(enabled=True, credentials=..., account_id=...)`, including
+a known expected account UUID. Credentials are in-memory `Credentials` instances
+from the existing audited verification code. Only its validators/security guard
+are reused; the `.env` loader is never called. Config/credential representations
+hide keys, secrets and account IDs. No real credential environment variables/files,
+real account or authenticated endpoint was accessed while implementing/testing this phase.
+
+The built-in `PaperHTTPTransport` uses standard-library `HTTPSConnection` to the
+literal host `paper-api.alpaca.markets`, port 443, with a default certificate- and
+hostname-validating TLS context. There is no base-URL argument, proxy environment
+lookup, redirect handler, caller-supplied headers or live-origin fallback.
+`ReadRequest` permits only exact `Endpoint` enum values and `GET`, and is checked
+again immediately before transport. The only paths are:
+
+| Operation | Request | Meaning |
+| --- | --- | --- |
+| Account | GET /v2/account | Expected account identity, status, cash, buying power and restriction flags |
+| Orders | GET /v2/orders | Explicit open/closed/all selection; ascending ID-cursor traversal |
+| Positions | GET /v2/positions | Current open long positions; no closed-position history |
+
+There are no write-method implementations. Connect timeout defaults to 3 seconds;
+socket read/write timeout after connection is 10 seconds, both configurable within
+(0, 60] seconds. These are socket inactivity limits,
+not a hard end-to-end deadline; DNS/system TLS behavior and a slowly progressing
+response may exceed them. Bodies are bounded to 2 MiB, including injected fake
+responses. Content-Length mismatches/oversize responses fail closed. There are no
+automatic retries, including on 429 and 5xx; callers must decide any later read.
+Injected transports are trusted application/test code, not an untrusted plugin
+sandbox. They must honor the same no-logging/no-forwarding contract.
+
+### Typed observations and validation
+
+`paper.readonly_models` defines immutable `AccountView`, `OrderView`,
+`PositionView`, `OrdersQuery`, `PaperReadConfig`, `ReadRequest` and `Observation`.
+These views deliberately have no default representation containing private broker
+identifiers. Identifiers remain explicitly accessible to authorized callers;
+calling `asdict`, logging field values or persisting observations is outside this
+library's no-logging guarantee.
+
+Amounts and quantities use exact Decimal parsing, including original JSON number
+tokens; no binary float conversion occurs. Values are bounded to 38 digits,
+exponents -18 through 18, and nonnegative magnitudes at most 1e18. Required positive
+quantities/prices reject zero. NaN, Infinity, negative balances, fractional-exponent
+overflow/underflow and missing fields fail closed rather than becoming zero.
+Negative-margin balances, short positions, notional-only orders, complex order
+classes/legs and assets outside SPY, QQQ, NVDA, AMD and MSFT are unsupported. This
+conservative observation subset is narrower than Alpaca's complete account model;
+unsupported values return errors, not partial successful datasets.
+
+Account status and boolean restriction flags are observations; a successful read
+with trading_blocked/account_blocked/trade_suspended_by_user is marked restricted.
+Transfer blocking is preserved separately, without implying it blocks trading.
+Only USD is supported. Orders retain broker/client/asset identity, side, type,
+exact quantities, fill average price and original lifecycle timestamp strings.
+All lifecycle timestamp keys are required, with explicit null for events that
+have not occurred. Submitted quantity-based simple market, limit, stop,
+stop-limit and trailing-stop orders are supported. Unknown statuses/types and
+contradictory quantities or lifecycle timestamps are rejected. No remote status
+is translated into a local order transition.
+
+Timestamps require explicit offsets. UTC `datetime` provides a convenience view;
+original up-to-nine-digit fractional-second strings are retained, and integer
+nanoseconds are used for lifecycle ordering, pagination and exclusive filters.
+Observation/retrieval time is the local UTC response-processing time, not an
+exchange event time, vendor freshness certificate or historical availability
+claim. Naive or regressing local clocks fail closed.
+
+### Pagination, identity and completeness
+
+Orders use explicit status, `direction=asc`, `nested=false`, bounded page size
+(default/max 500) and `after_order_id`, retaining tied submission timestamps.
+Symbol and side filters are validated against returned rows. Duplicate broker or
+client IDs, regressing submission times, incompatible status filters, malformed
+pages and page-budget exhaustion fail closed. The default limit is ten pages;
+the configurable maximum is 100 pages. A full page always requires another
+request, including a final empty page. Any later-page or ending identity-check
+failure raises `ReadOnlyError` with the number of validated pages; it does not
+return an empty/partially successful order observation.
+
+The official API prohibits combining ID cursors with `after`/`until`. Therefore
+`OrdersQuery.after`/`until` are exclusive **local** filters after exhaustive ID
+pagination of the selected status/symbols/side. They are never sent with the
+cursor and do not reduce network traversal. Large histories may exceed the page
+budget even for a small time interval; this is an explicit failure, not truncation.
+`open` selects nonterminal lifecycle statuses; `closed` selects filled, canceled,
+expired, replaced and rejected. `done_for_day`, suspended and stopped are not
+treated as permanently terminal; incompatible vendor classification is rejected.
+
+Collections are bracketed by account GETs, each checking the expected UUID.
+`Observation` retains the identity-response hashes, exact page-byte SHA-256
+hashes, query, account ID and request interval. Changed balances between the
+identity reads are allowed and do **not** establish consistency. `atomic` and
+`reconciled` are always false. `pagination_exhausted` means only that traversal
+ended with a short page; for account/positions it means their unpaginated request
+returned. It does not certify that the vendor did not omit records. Concurrent
+orders, status changes or fills can race reads; there is no vendor snapshot token,
+freshness threshold, event sequence, trusted fill/fee ledger or broker reconciliation.
+Hashes identify captured bytes, not authenticated market truth or a durable audit
+archive. Successful GETs cannot rearm the offline core, clear its Kill Switch,
+import broker orders into SQLite or authorize historical execution.
+
+### Failure and privacy contract
+
+`ReadOnlyError.code` distinguishes offline/missing credentials, forbidden requests,
+401 authentication, 403 authorization, 429 rate limits, 5xx, other HTTP errors,
+redirects, timeout, TLS, connection, malformed/ambiguous JSON, invalid data,
+unsupported observations, unsafe credential echoes, identity mismatch, incomplete
+pagination and clock errors. Messages contain fixed codes only. Error bodies,
+redirect locations and raw authenticated requests are not logged or returned.
+The existing credential guard scans complete successful response bytes before
+JSON normalization, including nested/duplicate/mixed-escaped material. Invalid
+Unicode or duplicate keys fail closed. This module creates no artifacts, whether
+the read succeeds or fails. Callers must protect returned private account fields
+and must not log traceback locals or custom transport internals.
+
+### Phase 3B-B2 entry criteria
+
+Before any future Paper reconciliation work: independently audit endpoint/privacy
+isolation, then explicitly authorize bounded authenticated Paper reads; verify
+actual provider schema, ID-cursor behavior, account restrictions and timestamp
+semantics using an eligible account. Design durable reconciliation for local
+versus broker IDs, uncertain outcomes, fills/fees/cancellations and snapshots that
+change between requests. Define freshness and operator-enablement rules, broker
+capability restrictions and tests before connecting any observations to execution.
+This phase implements none of that reconciliation or order-writing functionality.
+
+Official references consulted 2026-11-08 UTC (public documentation only):
+[account](https://docs.alpaca.markets/us/reference/getaccount-1),
+[orders and ID-cursor parameters](https://docs.alpaca.markets/us/reference/getallorders-1),
+[positions](https://docs.alpaca.markets/us/reference/getallopenpositions),
+[provider enum definitions](https://github.com/alpacahq/alpaca-py/blob/master/alpaca/trading/enums.py).
+Documentation is not evidence that runtime responses satisfy these contracts.
 
 ## Architecture and data flow
 

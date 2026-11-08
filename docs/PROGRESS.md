@@ -1,5 +1,67 @@
 # Progress
 
+## Phase 3B-B1 — Alpaca Paper read-only observations, 2026-11-07
+
+Verified Darwin, a clean main at `48dc7ee0a874ff9b615203115dd23509cd218e14`,
+and matching origin/main after fetching. Main contains PR #10, the Phase 3B-A
+implementation and its recovery remediation. Created
+`feature/phase3bb1-alpaca-readonly` from that baseline.
+
+Added an independent observation layer, not an execution broker:
+
+- `paper/readonly_models.py`: immutable account/order/position observations,
+  exact Decimal and nanosecond-time validation, explicit offline/runtime config,
+  typed fixed errors, closed endpoint/request and query contracts.
+- `paper/alpaca_readonly.py`: only GET account/orders/positions at the fixed
+  `https://paper-api.alpaca.markets` origin; verified default TLS, separate
+  connect/read timeouts, no redirects/proxies/retries, bounded responses/pages.
+  No implicit credential discovery; reuse only the existing credential validator
+  and raw-response security guard. No `.env` values were read.
+- Order-ID cursor pagination preserves tied submission times. Exclusive date
+  bounds are applied locally, since the documented ID cursors cannot be combined
+  with API date filters. Short-page exhaustion, duplicate/order/filter checks
+  and partial-page failures are explicit. Query status defaults to ALL.
+- Collections use account-identity checks before and after traversal, retain
+  identity/page hashes and UTC acquisition intervals, and always remain
+  non-atomic and unreconciled. No order/account import into SQLite, Kill Switch
+  changes or historical execution authorization is provided.
+- Expanded `docs/PAPER_TRADING.md` with configuration, endpoint/error/privacy
+  contracts, supported subsets, pagination and Phase 3B-B2 entry criteria.
+
+Verification on Python 3.12.16 with the existing locked environment:
+
+- New focused suite: **163 passed, 1 existing dependency warning, 0.42 seconds**.
+  Every test disables real socket connections. Cases cover methods/paths/hosts,
+  redirects, TLS/timeouts/truncation, malformed JSON/Unicode, raw/escaped/nested
+  synthetic credential echoes, numeric/time boundaries, identities/restrictions,
+  pagination and the existing concrete-MockBroker execution boundary.
+- `PYTHONPATH=src UV_CACHE_DIR=/private/tmp/alphaforge-phase3bb1-uv
+  MPLBACKEND=Agg MPLCONFIGDIR=/private/tmp/alphaforge-phase3bb1-mpl TZ=UTC
+  uv run --offline --no-sync python -B -m pytest -q -p no:cacheprovider`:
+  **1268 passed, 2110 warnings, 56.93 seconds**. All original 1105 cases pass
+  unchanged. Warnings remain the existing exchange_calendars/NumPy generic
+  timedelta deprecations; none were suppressed. PYTHONPATH explicitly selects
+  current repository source; uv used the installed locked dependencies without
+  network or environment synchronization.
+- Ruff lint and format checks passed, **84 Python files already formatted**;
+  `git diff --check` passed. No dependency, lockfile or CI configuration changes.
+- Existing core, durable recovery/storage/codec, broker, financial ledgers,
+  strategies, Phase 2C/2D verification/admission and original tests are unchanged.
+  `.env` remains ignored and untracked; no values were opened or printed.
+
+Public official API documentation was consulted on 2026-11-08 UTC. **No Alpaca API
+request (authenticated or unauthenticated) was made**, and no real credential,
+account or response was inspected. No new CI secrets, paid dependencies, spending,
+remote push, PR or merge. Runtime schema/access/pagination remain unverified.
+
+Limitations: small long-only USD observation subset for the five initial symbols;
+no short/margin-negative/complex/notional-only support. Socket inactivity limits
+are not an overall request deadline. Mutable broker data cannot be reconciled by
+these non-atomic GETs. Hashes establish byte identity only. Returned private fields
+must be protected by callers. Independent Astra review is recommended for endpoint
+isolation, credential echoes, ID pagination, numerical/timestamp boundaries and
+execution separation before PR approval. Phase 3B-B2 has not begun.
+
 ## Phase 3B-A — targeted recovery audit remediation, 2026-11-07
 
 On `feature/phase3ba-durable-paper`, verified a clean worktree at audited commit
