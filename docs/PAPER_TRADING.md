@@ -1,5 +1,135 @@
 # Paper observation and offline order core
 
+## Phase 3B-B3-B: isolated fake execution experiment
+
+`paper.fake_execution.FakeExecutionAdapter` implements the offline subset of the
+approved [execution design](PAPER_EXECUTION_DESIGN.md). It is an in-memory test
+foundation, separate from `OfflinePaperCore`, `DurablePaperCore`, the public paper
+package exports, SQLite, the GET-only client and all historical admission gates.
+No CLI, HTTP client, URL/credential argument, network transport factory, broker
+submission/cancellation method or automatic network conversion is added.
+
+### Interfaces and evidence
+
+| Interface | Implemented contract |
+| --- | --- |
+| `FakeOwnershipAuthority.claim(...)` | Explicit synthetic account/database/owner/epoch/expiry registration; only `simulated_single_instance` mode is supported |
+| `FakeExecutionAdapter(..., transport=FakeExecutionTransport(...))` | Exact concrete types, fixed in-memory transport and injected clock; starts killed |
+| `set_kill_switch(False/True)` | Explicit simulated rearming / priority stop; never cancels a remote order |
+| `prepare(OrderIntent, key)` | Stable synthetic order/client IDs and a private reservation/risk decision from existing core logic; same key returns the same preparation, changed intent conflicts |
+| `authorize(prepared, OperatorApproval(...))` | Account/order/intent digest/policy/session/expiry/consent binding; returns an identity-owned `FakePermit`, not a transferable serialized Boolean |
+| `dispatch(prepared, permit)` | One volatile attempt claim, optional bounded test pause, last-chance gate, at most one fake send; repeated calls return the recorded result or reject an in-progress duplicate |
+| `refresh(prepared)` | Read scripted cumulative evidence / resolve a simulated lost response, never send again or rearm |
+| `reservation(prepared)` / `audit_json()` | Immutable conservative reservations / fixed safe diagnostic codes and times; no automatic file output |
+
+Types in `fake_models.py` include `SessionWindow`, `OperatorApproval`,
+`PreparedOrder`, identity-only `FakePermit`, `FakeObservation`, `DispatchResult`,
+`DispatchOutcome`, `Transmission`, `Lifecycle` and `Reservation`. `intent_digest()`
+reuses the typed financial codec. `SessionWindow` is an authored synthetic interval,
+not an authenticated XNYS/broker clock. The immutable `PaperLimits`, `AccountState`,
+quotes and risk inputs are explicit caller-authored simulation data. Reconciliation
+reports, source labels and constructed/rehydrated permit/preparation lookalikes
+are not authority. All results and diagnostic JSON have `trading_authorized=False`.
+
+The fake transport accepts only scripted `FakeStep` replies, concrete `FakePause`
+barriers and built-in failure enums. It has no configurable method/origin/path.
+Responses are typed cumulative `FakeObservation` facts, not HTTP/JSON responses;
+bytes/dicts/strings are malformed, not parsed into trusted evidence. No runtime
+credential redactor is necessary to send nothing: credentials are not an accepted
+input. Diagnostic output never echoes response bodies, exception text or private
+identifiers. Scripts/private records remain inspectable by trusted test code;
+this is not protection against hostile same-process mutation.
+
+### Authorization, concurrency and exact dispatch boundary
+
+The private risk oracle is a fresh `OfflinePaperCore(MockBroker(), ...)` owned by
+this adapter, not an existing production session. Its normal audited `submit()`
+computes risk and reserves pending orders during preparation. The shadow mock
+acknowledgment does not mean the fake external request was sent. This reuses
+per-order/symbol/gross caps, no-leverage equity floor, cash/fee and owned-share
+checks without copying their financial calculations. Limits and input quotes stay
+fixed for this experiment; `change_context()` changes policy/session bindings,
+not risk caps or a broker balance. No remote fills are imported into the oracle.
+
+A gate serializes adapter operations. Dispatch claims an attempt in memory, waits
+at any setup pause outside that gate, then acquires the gate and simulated authority
+lock. **After both locks are acquired**, read the clock again and validate the
+current policy/session, account/quote age, consent expiry, owner expiry, private
+risk/reservation revision, permit revocation and Kill Switch/stop-request latch.
+The linearization point is appending the fixed request to the concrete transport's
+private sent-request list. The gate and authority lock cover that operation and
+bounded fake emission. Stop requests announce a priority latch before waiting for
+the gate; rearming cannot erase a queued stop. Stops winning the gate prevent send;
+handoffs winning it may already be accepted, and later stops cannot recall them.
+Pending activation is distinguishable from completed activation.
+
+Preparing a new reservation or changing policy/session/switch invalidates older
+grant revisions. Consent IDs are one-use within this instance; callers need a new
+explicit approval for an unclaimed preparation after a revision change. A consumed
+attempt is never reissued. Public construction, copying a permit/preparation or
+passing MATCHED is rejected by type and private identity membership checks.
+No local mechanism claims zero delay between a clock read and physical networking;
+there is no physical networking in B3-B.
+
+Results distinguish NOT_SENT, POTENTIALLY_SENT and BROKER_CONFIRMED, where the last
+means a validated **synthetic** broker observation. Pre-handoff denial can cancel
+only this adapter's unsent shadow reservation. Any exception after handoff retains
+uncertainty, including exceptions whose type is also used for local validation.
+Timeout/connection failures never retry. A scripted acceptance followed by timeout
+can be resolved by `refresh()` without another send; missing observations remain
+uncertain. Resolution leaves the switch ON until deliberate rearming with fresh
+inputs. Protocol/unsupported-state faults stay fenced for the instance.
+
+### Lifecycle and conservative reservation policy
+
+`accepted/new` project to OPEN; partial/filled, pending_cancel/canceled,
+expired/rejected retain their distinct lifecycle meanings. Replacements and unknown
+states are unsupported and fence new orders. Cumulative quantities, gross notional
+and known nonnegative fees cannot regress. Known notional deltas must respect the
+whole-share minimum tick and request limit. IDs, event uniqueness, timestamps,
+quantity/status coherence and exact request fields are revalidated. Duplicate
+observations are no-ops; changed payload under an existing event ID is malformed.
+
+Pending cancellation is sticky across intervening partial updates unless explicit
+synthetic cancel-rejection evidence resolves it; fills may complete during cancel.
+Cancel requests, stale expiry or a successful query alone never release funds.
+Late contradictory terminal events quarantine the session instead of silently
+booking/dropping them. Fees/notional can remain unknown; they are not invented as
+zero or treated as execution-level detail. No financial ledger or P&L is updated.
+
+**All handed-off orders retain their original full cash/share/fee reservations**,
+even after confirmed rejection or another terminal observation. Partial fills and
+terminal states require a new compatible balance baseline; this experiment has no
+such import/release/recovery API and therefore blocks new submissions. Pending
+cancel and uncertain outcomes also stop new work. This is intentionally conservative
+and may reject feasible orders. For example, two shares at limit 100 and fee bound
+1 retain cash 200 and fee reserve 1 after a one-share fill at 99 with fee .10;
+those diagnostic reservations are not claimed as exact broker buying power.
+Only a positively unsent denial can release its shadow preparation in memory.
+
+### Ownership, restart and B3-C prerequisites
+
+One shared `FakeOwnershipAuthority` object serializes cooperating registrations.
+Conflicting owner/database claims fence the existing owner as well as the new one;
+forged/stale token copies fail identity checks. Copies/restores/multi-host modes are
+explicitly rejected, transport/owner reattachment is rejected, and lease expiry
+does not permit takeover. These are **process-local simulation guarantees only**.
+Independent authority objects cannot detect one another. There is no file lock,
+account-wide fencing, independent epoch watermark, database copy detection, durable
+idempotency or crash recovery. Creating a new object/process is a new synthetic
+experiment, never a valid recovery procedure for real broker activity. No execution
+deployment mode is supported, including an authenticated Paper-only mode.
+
+B3-C requires a separately reviewed backend/schema and independent account
+registration protocol, durable intent/key/consent/reservation/attempt atomicity,
+crash-window tests, known-ID recovery, fill/fee/balance alignment and safe reservation
+transfer. The existing SQLite v1/Mock replay must remain unchanged. Full broker
+status/correction semantics, authenticated quotes/assets/session evidence, non-atomic
+account consistency and actual runtime transport review remain later prerequisites.
+Safe diagnostics here are not a durable/replayable execution journal. No network
+adapter can be attached without new reviewed code; these tests grant no permission
+for B3-C or a real Paper order.
+
 Phase 3B-B3-A adds the [controlled Paper execution design](PAPER_EXECUTION_DESIGN.md).
 Its authorization types, dispatch phases, crash matrix and B3-B/C/D/E gates are
 proposed contracts only. This milestone changes documentation, not runtime behavior;

@@ -1,5 +1,82 @@
 # Progress
 
+## Phase 3B-B3-B — isolated offline fake execution adapter, 2026-11-08
+
+Started from clean macOS main `0396a281b094a7f728c63dab93eac4790046a0c2`, matching
+`origin/main` after a fresh fetch. Created `feature/phase3bb3b-fake-execution`.
+Read AGENTS, the approved execution design, existing Mock/core risk and lifecycle,
+durable SQLite recovery, read-only adapter and reconciliation boundaries.
+
+**CI evidence limitation:** queried GitHub's connected combined-status and commit
+workflow-run tools for that exact main SHA. Both returned empty arrays; the latter
+tool filters to PR-triggered runs and cannot establish the push-to-main result.
+The local machine has no `gh`. Latest main CI success is therefore **unverified**,
+not assumed green. Verify the actual main Actions run before PR integration.
+No GitHub credentials were inspected, and no tools/services were installed.
+
+Added three isolated modules, without public package exports or production wiring:
+
+- `fake_models.py`: immutable synthetic session, preparation, operator consent,
+  opaque permit, cumulative observation, reservation and typed outcome records.
+  Explicit NOT_SENT/POTENTIALLY_SENT/BROKER_CONFIRMED and lifecycle projections.
+- `fake_transport.py`: exact concrete scripted emitter/query store with bounded
+  deterministic pause barriers. No URL, HTTP method, credential or live-mode input;
+  no network client. Accept/reject, timeouts before/after simulated acceptance,
+  interruption and arbitrary malformed-object responses are authored offline.
+- `fake_execution.py`: identity-owned single-use permit registry, stable synthetic
+  IDs/keys, simulated account ownership, final dispatch gate, priority Kill Switch,
+  cumulative event validation, safe fixed diagnostics and conservative reservations.
+
+Risk and reservation calculations reuse a private `OfflinePaperCore(MockBroker())`
+instead of copying financial logic. Shadow acceptance reserves an intent only;
+the separate fake handoff determines transmission. Context/session/policy/consent,
+owner expiry and account/quote age are checked after setup **and after all authority
+locks are acquired**. An adversarial test first failed when the old clock sample
+was reused across authority-lock waiting; moving the final sampling/check inside
+that lock made it pass. Stop requests cannot be erased by concurrent rearming.
+Same-key preparation reserves once; duplicate dispatch returns its existing result
+or rejects an in-progress duplicate. Uncertain attempts are never resent.
+
+All handed-off orders retain full original cash/share/fee reservations, including
+terminal responses, until a compatible balance/fee reconciliation implementation
+exists. Partial/terminal activity blocks new work; no funds are silently released
+or imported into a ledger. Only a proven pre-handoff denial releases that unsent
+shadow reservation. Missing cumulative notional/fees remain unknown; known values,
+limits, quantities, times and event/broker IDs are checked without booking fills.
+Pending cancellation remains nonterminal, replacement/unknown states fence the
+instance, and conflicting late terminal events are quarantined. Explicit fake
+query recovery of a lost acknowledgment leaves Kill Switch ON.
+
+Ownership is provable only among cooperating instances sharing one in-memory
+authority. Conflicting registrations fence both owners; token forgery, stale copies,
+reattachment and copy/restore/multi-host modes are rejected. Independent authority
+objects, process restarts, database copies and account-wide fencing remain outside
+the guarantee. There is no durable attempt/journal, schema/migration, recovery or
+real broker adapter. The diagnostic JSON is not a replayable durable audit trail.
+
+Actual verification:
+
+- **113 new adversarial cases**, with network/HTTPS, credential-loader and SQLite
+  traps. Tests cover expiry/revocation/kill pauses, both handoff/stop interleavings,
+  queued stop/rearm, authority-lock aging, concurrent keys/capacity, forged/cross-order
+  permits, unknown ownership, lost responses, malformed/duplicate IDs/events,
+  partial/cancel/late/expired states, exact Decimal arithmetic and safe diagnostics.
+- Combined fake/core/durable/read-only/reconciliation tests: **703 passed, 1 warning
+  in 4.87 seconds**.
+- Full offline suite: **1747 passed, 2110 warnings in 70.34 seconds**, preserving
+  the original 1634 tests unchanged. Existing exchange_calendars/NumPy generic
+  timedelta deprecations remain unsuppressed.
+- Ruff lint and format passed (**98 Python files**). Documentation local links,
+  fences/table structure, changed-file scope and `git diff --check` were checked.
+
+Only the three new modules, new `test_fake_execution.py` and PAPER_TRADING/PROGRESS
+documentation changed. No dependencies, previous tests, financial/core/storage,
+GET-only adapter, reconciliation, Kill Switch implementation or historical gate
+changes. No `.env`/credential access, Alpaca request, broker order, spending, push,
+PR or merge. B3-C has not started. Recommend Astra review of exact handoff and
+authority/stop lock ordering, permit reuse, conservative reservation behavior,
+synthetic lifecycle evidence and isolation before authorizing further integration.
+
 ## Phase 3B-B3-A — architecture audit remediation, 2026-11-08
 
 Design-only remediation on `feature/phase3bb3a-execution-design`, starting clean
