@@ -1,5 +1,104 @@
 # Progress
 
+## Phase 3A — offline paper order core, 2026-11-07
+
+The user explicitly authorized this offline phase. Verified Darwin, clean main and
+freshly fetched origin/main at `d08b534b6a916fa2b052f45b9eff807316cb85ed`.
+GitHub CI run 42429387592 on that exact main commit completed successfully; all
+`Tests and Ruff` job steps succeeded. Created `feature/phase3a-paper-core` from
+main after reading AGENTS, the engine, ledger, contracts, risk controls and tests.
+No .env/API-key read, trading endpoint, real order or paid service was used.
+
+Added `alphaforge.paper` with frozen typed contracts, a Broker protocol, concrete
+deterministic MockBroker and OfflinePaperCore. Reused existing Side/OrderRequest,
+whole-share and financial validation, isolated Decimal arithmetic and the existing
+Portfolio snapshot/accounting path. No new settlement/P&L ledger or backtest-engine
+rewrite. Paper fills record cumulative quantity/notional and incremental fees;
+they invalidate account input rather than inventing post-fill balances.
+
+Implemented guarantees within one process:
+
+- Explicit CREATED/SUBMITTED/PARTIALLY_FILLED/FILLED/CANCELED/REJECTED transitions,
+  deterministic session-scoped order IDs and client idempotency keys. Replays return
+  the latest record; conflicting key reuse rejects. Keys/reservations precede the
+  broker call. Process locks serialize concurrent submissions and mock journal writes.
+- Whole-share limit orders only, explicit fee budgets and no implicit starting cash,
+  buying power, positions or marks. Absolute USD order/position/gross caps include
+  existing holdings, pending buys, unspent fees and adverse limit premiums. No margin,
+  pending-sale funding or exposure credit. Selling may reduce passive cap breaches;
+  reserved shares prevent overselling. Financial inputs reject lossy rounding,
+  nonfinite/negative values and unsupported precision rather than repairing them.
+- Explicit fresh account revisions and UTC quotes, with age/sequence/clock checks.
+  Unknown or stale state, unconsumed events and any fill awaiting account reconciliation
+  block new acceptance. Normalized events bind to the mock journal, strict sequence,
+  identity, state, quantities, limit terms and fee budgets; exact replays do not refill.
+- Startup Kill Switch is on. It rejects new submissions without claiming cancellation
+  of existing orders. Existing fills still process; explicit mock cancellation is
+  separate. Unknown transport outcomes/protocol/clock faults halt and retain identities.
+  Terminal outcomes cannot reopen. Fixed diagnostics never echo generic exception text.
+- Ordered in-memory audit records configuration, account snapshots, intent, state,
+  broker event and exact amounts. Clock failure records null, not an invented time.
+  No file publication, credential handling, network transport or live fallback exists.
+
+Recovery is deliberately limited: no database, durable journal, restore/reconcile
+API, cross-process idempotency or crash-safety claim. Reattachment to an existing
+mock is refused; new objects start killed/uninitialized. Explicit NEW offline
+sessions can reuse old keys because memory does not survive restart. A supplied
+account snapshot is an offline caller's consistency attestation, not authenticated
+broker truth. Documentation distinguishes those assumptions from implemented checks
+and lists separate approval/review criteria for any future Alpaca Paper adapter.
+
+Actual verification:
+
+- Initial focused tests: 92 passed. Final boundary review added four interrupt
+  cases (submission/cancel x KeyboardInterrupt/SystemExit): **4 failed before
+  correction**, proving a caller could catch an interrupt without the stop being
+  engaged. Transport handling now fences first and then propagates the interrupt;
+  unacknowledged pending orders also block new requests. Abrupt process death
+  remains outside the in-memory guarantee.
+- One additional event-commit interrupt regression failed before correction. The
+  event sequence could advance before account invalidation. Fill snapshots now
+  invalidate before any commit/sequence advance, and interrupted state/audit commits
+  fence the core before propagating the exception. No old snapshot is spendable.
+- Final `PYTHONPATH=src .venv/bin/python -B -m pytest -q -p no:cacheprovider
+  tests/test_paper.py`: **97 passed, 1 warning, 0.50 seconds**. Coverage includes
+  partial fills, all terminal paths, key/event replays, concurrent requests,
+  multi-asset reservations/caps, stale/unknown accounts, invalid numbers, clock
+  faults, lost responses, restart limits and unchanged historical rejection.
+- Independent authored fill sequence: 1 @ 99 + fee .25; 2 @ 100 + fee .50;
+  1 @ 98 + fee .25. Hand expectations: notional 397, fees 1, cash 1602, quantity 4,
+  basis 398, realized P&L 0, unrealized P&L 2 and equity 2002 at mark 100. Existing
+  Portfolio and paper event totals matched. The executable documentation example
+  passed with one partial fill and explicit mock cancel, leaving its seed ledger
+  untouched until explicit reconciliation.
+- Final `UV_NO_EDITABLE=1 uv run --offline --locked --reinstall-package alphaforge
+  python -m pytest -q`, with Agg/UTC and writable temporary Matplotlib cache:
+  **1025 passed, 2,110 warnings, 54.60 seconds**. All original 928 tests are
+  unchanged/passing. Warnings remain existing exchange_calendars/NumPy generic
+  timedelta deprecations; none were suppressed. The installed package was rebuilt
+  offline with existing dependencies; all 43 installed Python files match source.
+- Ruff lint/format passed (77 formatted Python/Markdown files); diff whitespace
+  checks passed. Static import/endpoint review found no network, credential,
+  subprocess or filesystem transport in the new package. Tests denied file-open,
+  socket-connect and credential-loader calls while exercising the offline core.
+- Existing backtesting/accounting, historical contracts/admission, verification,
+  strategies, ingestion, configs, original tests, workflow, dependencies and uv.lock
+  are byte-identical to main. Only the paper package, new tests, PAPER_TRADING.md
+  and this milestone record change. No generated data or temporary scripts included.
+
+Remaining limitations: no external broker integration, market matching/liquidity,
+market orders/TIF/expiry, corporate-action/settlement/withholding model, authenticated
+account truth or durable recovery. New Phase 3A code has local macOS verification;
+its Ubuntu CI has not been run because this branch was not pushed. Baseline main's
+green CI is not approval of the new code. Recommend independent Astra review of
+concurrent keys, reservations/fee boundaries, event replay/ordering, lost acknowledgments,
+interrupts/cancel races, stale snapshots, process-loss limitations and historical
+barrier isolation before any PR. No independent approval, push, PR, merge or Phase
+3B implementation is implied or performed.
+
+Baseline CI: https://github.com/liltonyli/AlphaForge/actions/runs/42429387592
+See `docs/PAPER_TRADING.md` for public interfaces, assumptions and Phase 3B criteria.
+
 ## November sprint — GitHub Actions CI preparation, 2026-11-07
 
 Verified Darwin and a clean main at `13d30c28a75b5cec36045b62d74007cb9e33a614`,
