@@ -1,5 +1,61 @@
 # Progress
 
+## B3-C audit remediation — interrupted malformed responses, 2026-11-08
+
+Started clean on `feature/phase3bb3c-durable-execution` at audited commit
+`66686e8561591844deb77caca2b4dc6b668356e4`. The independent Medium finding was
+reproduced before editing through both dispatch and refresh: a crash after BROKER
+commit and before validation made two successive opens raise StorageError, with
+one fake send and unchanged 200+1 reservations. Two targeted regression cases
+failed against that implementation before the correction.
+
+The interrupted reducer queued a validation clock for a malformed response whose
+type check returns before sampling the clock. The unused clock failed the replay
+assertion. Malformed outcomes now have an explicit closed versioned response tag;
+legacy schema-v2 None markers remain supported without rewriting journal bytes or
+hashes. Unknown encodings remain storage corruption. Interrupted replay supplies
+clock evidence only to typed, nonquarantined observations. No exception suppression,
+acknowledgment fabrication, reservation release or resend is introduced.
+
+40 new offline cases cover dispatch/query interruptions before confirmation, invalid
+objects and invalid typed responses, three consecutive restarts, preserved IDs/keys
+and 200+1 reservations, legacy completed/interrupted records and original hash
+prefixes, accepted/rejected/replacement responses, unknown types/tag versions even
+with recomputed hashes, and failure before/after the repair commit. Independent
+stdin reproductions now recover both original cases on three consecutive opens as
+MALFORMED/POTENTIALLY_SENT, with Kill Switch on and one original fake send only.
+Existing crash-window A-G and corruption tests remain in the validation scope.
+
+Final verification against frozen implementation source:
+
+- Durable execution: **119 passed, 1 existing warning, 4.66 seconds**.
+- Combined durable/fake/core/read-only/reconciliation: **875 passed, 1 existing
+  warning, 8.96 seconds**.
+- Full offline regression: **1919 passed, 2110 existing warnings, 73.82 seconds**,
+  preserving all 1879 prior tests. The warnings remain the existing
+  exchange_calendars/NumPy generic-timedelta deprecations, without suppression.
+- Ruff lint and format passed (**100 Python files**), as did `git diff --check`,
+  Markdown fence checks and review of the exact four changed files.
+
+The independent original dispatch and refresh reproductions also passed with
+actual child-process `os._exit` immediately after the malformed BROKER commit:
+three subsequent opens each returned inspectable quarantine with zero replay
+sends and full 200+1 reservations. Unknown tag/type/version records with independently
+recomputed hash chains were rejected on repeated opens without modifying DB bytes.
+Supported legacy None records retained their original header/journal/hash prefix.
+Repair commit failures before or after persistence remained safely recoverable.
+
+Commands used the committed environment via `PYTHONPATH=src`,
+`UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache uv run --offline --no-sync` and the
+existing Ruff executable; no dependency or lockfile changes were needed. Changes
+are limited to durable execution response/replay, its tests and documentation.
+No credentials, network, historical admission, ledger, strategy, risk implementation
+or real execution integration is involved. Local single-instance/filesystem and
+no-balance-import limitations remain; quarantine cannot be cleared by a plausible
+later query. Independent review of this repair is required before PR #16 approval;
+no new external approval is claimed, and no push, PR, merge or B3-D/E implementation
+was performed.
+
 ## Phase 3B-B3-C — durable offline execution integration, 2026-11-08
 
 Started on clean macOS main `cd76da316b82ab7c12282a9ce5f65f012032c1a4`, fetched

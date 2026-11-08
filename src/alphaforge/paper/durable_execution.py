@@ -50,6 +50,36 @@ COMMANDS = frozenset(
 )
 
 
+def _response_payload(response: FakeObservation | None) -> FakeObservation | dict:
+    """A closed journal outcome, never an arbitrary transport response body."""
+    if response is None:
+        return {"kind": "malformed-response", "version": 1}
+    check(type(response) is FakeObservation)
+    return response
+
+
+def _response_value(payload: object) -> FakeObservation | None:
+    """Read schema-v2 responses, including its original fixed None marker.
+
+    None is untrusted outcome evidence only in this BROKER field; it must never
+    reach the fake transport, where None requests authored default acceptance.
+    Unknown tags, versions and object shapes are corrupt journal records.
+    """
+    if payload is None:  # Legacy schema-v2 malformed-response encoding.
+        return None
+    if type(payload) is FakeObservation:
+        payload.__post_init__()
+        return payload
+    check(
+        type(payload) is dict
+        and set(payload) == {"kind", "version"}
+        and payload["kind"] == "malformed-response"
+        and type(payload["version"]) is int
+        and payload["version"] == 1
+    )
+    return None
+
+
 @dataclass(frozen=True, repr=False)
 class ExecutionBinding:
     """Operator-retained synthetic registration; never infer it from a copied DB.
@@ -99,7 +129,7 @@ class _JournalAdapter(FakeExecutionAdapter):
                 pass  # Persist only the fixed malformed marker, never unsafe diagnostics.
         # Malformed arbitrary objects never enter the codec or diagnostics.
         at = host._read_clock()
-        host._barrier("BROKER", response=safe, at=at)
+        host._barrier("BROKER", response=_response_payload(safe), at=at)
         host._validation_at = at
         try:
             return super()._observe(entry, safe)
@@ -355,6 +385,13 @@ class DurableExecutionCore:
         if self._replaying:
             check(bool(self._markers))
             expected_kind, expected = self._markers.pop(0)
+            if expected_kind == "BROKER":
+                # Compare legacy and explicit malformed encodings semantically;
+                # retain the original persisted bytes and their existing hashes.
+                expected = {
+                    **expected,
+                    "response": _response_payload(_response_value(expected["response"])),
+                }
             check(kind == expected_kind and dumps(payload) == dumps(expected))
             self._persisted = self._snapshot()
         else:
@@ -516,7 +553,7 @@ class DurableExecutionCore:
             self._markers = markers.copy()
             broker = [p for k, p in markers if k == "BROKER"]
             # A separate private playback fake. Never submit to the caller's broker.
-            response = broker[0]["response"] if broker else FakeFailure.TIMEOUT
+            response = _response_value(broker[0]["response"]) if broker else FakeFailure.TIMEOUT
             if broker and response is None:
                 response = object()  # None is the concrete fake's default-acceptance sentinel.
             playback = FakeExecutionTransport(
@@ -579,6 +616,8 @@ class DurableExecutionCore:
         if broker:
             check(len(broker) == 1)
             evidence = broker[0]
+            check(set(evidence) == {"state", "clocks", "stops", "response", "at"})
+            response = _response_value(evidence["response"])
             saved_entry = next(
                 e for e in evidence["state"]["entries"] if e["prepared"].order_id == args[0]
             )
@@ -590,9 +629,13 @@ class DurableExecutionCore:
             self._adapter._last_at = evidence["state"]["last_at"]
             check(dumps(self._snapshot()) == dumps(evidence["state"]))
             self._start_trace()
-            self._clock_queue = deque([evidence["at"]] if entry.quarantine is None else [])
+            # Only a typed observation reaches the inherited clock check. A
+            # malformed marker and an already quarantined entry return earlier.
+            self._clock_queue = deque(
+                [evidence["at"]] if response is not None and entry.quarantine is None else []
+            )
             # The raw response was committed, but unvalidated: validate it now.
-            FakeExecutionAdapter._observe(self._adapter, entry, evidence["response"])
+            FakeExecutionAdapter._observe(self._adapter, entry, response)
             check(not self._clock_queue)
         else:
             self._adapter._unknown(entry, FakeCode.UNCERTAIN)

@@ -55,7 +55,23 @@ before that DONE cannot inherit the volatile release.
 
 BROKER preserves a structurally safe raw synthetic response, acquisition/validation
 clock and pre-validation checkpoint. Invalid arbitrary objects use a fixed malformed
-marker. DONE binds the validated result and post-state. Unverified/contradictory
+outcome, encoded explicitly as `{"kind":"malformed-response","version":1}` in
+the response field. This closed tag cannot be a typed broker observation. Unknown
+tags/versions, extra fields and other response types are corrupt records, even if
+their hashes match. The arbitrary malformed response body is never persisted.
+Existing schema-v2 `None` malformed markers remain readable; the original journal
+bytes/hashes are preserved and only their outcome meaning is compared during
+replay. Downgrading to a reader that predates the explicit encoding is unsupported.
+Neither encoding authorizes default fake acceptance or a fabricated final state.
+
+An interrupted malformed response recovers as MALFORMED/POTENTIALLY_SENT, retaining
+the existing identity/key, full reservations and sticky quarantine. Its inherited
+validator returns before reading a clock, so interrupted replay queues a validation
+timestamp only for a typed observation that is not already quarantined. Repairs
+are journaled and survive further restarts; an interrupted repair commit can be
+retried by opening the database, without resubmitting the order. Schema, hash,
+checkpoint and typed-outcome corruption still reject open rather than repairing
+untrusted storage. DONE binds the validated result and post-state. Unverified/contradictory
 typed observations remain in the journal; the adapter separately retains its
 consistent-history tuple and sticky quarantine. Full replay executes the same
 risk/lifecycle/authorization validation against a **private playback fake** and

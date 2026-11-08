@@ -1,5 +1,6 @@
 """Synthetic crash windows and exact independent reservation assertions; no HTTP."""
 
+import hashlib
 import http.client
 import json
 import shutil
@@ -18,6 +19,7 @@ import pytest
 
 from alphaforge.backtesting.models import OrderRequest, Side
 from alphaforge.paper import AccountState, DurablePaperCore, OrderIntent, PaperLimits, Quote
+from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
 from alphaforge.paper.fake_execution import intent_digest
 from alphaforge.paper.fake_models import (
@@ -797,3 +799,222 @@ def test_interrupted_quarantined_query_preserves_fault_and_clock(tmp_path, monke
     core.set_kill_switch(True)
     assert core._adapter._last_at == s.at
     s.reopen().close()
+
+
+@pytest.mark.parametrize("command", ["dispatch", "refresh"])
+@pytest.mark.parametrize("window", ["response", "confirmation"])
+@pytest.mark.parametrize("bad", ["mapping", "object", "invalid_typed"])
+def test_interrupted_first_malformed_response_recovers_quarantined(
+    tmp_path, monkeypatch, command, window, bad
+):
+    s = Setup(tmp_path / "execution.sqlite3")
+    p, permit = s.ready()
+    response = {"malformed": "synthetic"} if bad == "mapping" else object()
+    if bad == "invalid_typed":
+        response = s.observation(p)
+        object.__setattr__(response, "filled_quantity", -1)
+    if command == "refresh":
+        s.core.dispatch(p, permit)
+        s.transport._observations.append(FakeStep(response))
+    else:
+        s.transport._submissions.append(FakeStep(response))
+    interrupt(monkeypatch, "BROKER" if window == "response" else "DONE", after=window == "response")
+    with pytest.raises(Crash):
+        if command == "dispatch":
+            s.core.dispatch(p, permit)
+        else:
+            s.core.refresh(p)
+    for _ in range(3):
+        core = s.reopen()
+        assert core.orders == (p,) and core.orders[0].idempotency_key == "key"
+        result = core.result(p)
+        assert result.outcome is DispatchOutcome.MALFORMED
+        assert result.transmission is Transmission.POTENTIALLY_SENT
+        assert core.kill_switch and core.recovery_required
+        assert core.reservation(p).cash == D(200) and core.reservation(p).fees == D(1)
+        assert len(s.transport.requests) == 1
+        with pytest.raises(FakeError):
+            core.set_kill_switch(False)
+        with pytest.raises(FakeError):
+            core.dispatch(p, permit)
+    core.close()
+    with sqlite3.connect(s.path) as db:
+        payloads = db.execute("SELECT payload FROM journal WHERE kind='BROKER'").fetchall()
+        assert loads(payloads[-1][0])["response"] == {
+            "kind": "malformed-response",
+            "version": 1,
+        }
+        assert "synthetic" not in payloads[-1][0]  # The arbitrary body was not persisted.
+
+
+@pytest.mark.parametrize("command", ["dispatch", "refresh"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_legacy_v2_none_response_preserves_original_bytes_and_hashes(
+    tmp_path, monkeypatch, command, interrupted
+):
+    s = Setup(tmp_path / "execution.sqlite3")
+    p, permit = s.ready()
+    if command == "refresh":
+        s.core.dispatch(p, permit)
+        s.transport._observations.append(FakeStep({"bad": "synthetic"}))
+    else:
+        s.transport._submissions.append(FakeStep({"bad": "synthetic"}))
+    original = StateStore.append
+
+    def legacy_append(store, kind, payload, state):
+        if kind == "BROKER":
+            payload = {**payload, "response": None}  # Original schema-v2 wire representation.
+        original(store, kind, payload, state)
+        if kind == "BROKER" and interrupted:
+            raise Crash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StateStore, "append", legacy_append)
+        if interrupted:
+            with pytest.raises(Crash):
+                s.core.dispatch(p, permit) if command == "dispatch" else s.core.refresh(p)
+        else:
+            s.core.dispatch(p, permit) if command == "dispatch" else s.core.refresh(p)
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        prefix = db.execute("SELECT * FROM journal ORDER BY sequence").fetchall()
+        header = db.execute("SELECT payload FROM header").fetchone()
+        assert loads(prefix[-1 if interrupted else -2][2])["response"] is None
+    for _ in range(3):
+        core = s.reopen()
+        assert core.result(p).outcome is DispatchOutcome.MALFORMED
+        assert core.result(p).transmission is Transmission.POTENTIALLY_SENT
+        assert core.kill_switch and core.reservation(p).cash == D(200)
+        assert core.reservation(p).fees == D(1) and len(s.transport.requests) == 1
+    core.close()
+    with sqlite3.connect(s.path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("SELECT payload FROM header").fetchone() == header
+        assert (
+            db.execute("SELECT * FROM journal ORDER BY sequence LIMIT ?", (len(prefix),)).fetchall()
+            == prefix
+        )
+
+
+@pytest.mark.parametrize("command", ["dispatch", "refresh"])
+@pytest.mark.parametrize("status", ["accepted", "rejected", "pending_replace"])
+def test_interrupted_typed_outcomes_preserve_confirmation_or_quarantine(
+    tmp_path, monkeypatch, command, status
+):
+    s = Setup(tmp_path / "execution.sqlite3")
+    p, permit = s.ready()
+    if command == "refresh":
+        s.core.dispatch(p, permit)
+        s.transport._observations.append(FakeStep(s.observation(p, status)))
+    else:
+        s.transport._submissions.append(FakeStep(s.observation(p, status)))
+    interrupt(monkeypatch, "BROKER", after=True)
+    with pytest.raises(Crash):
+        s.core.dispatch(p, permit) if command == "dispatch" else s.core.refresh(p)
+    for _ in range(2):
+        core = s.reopen()
+        result = core.result(p)
+        assert result.transmission is (
+            Transmission.POTENTIALLY_SENT
+            if status == "pending_replace"
+            else Transmission.BROKER_CONFIRMED
+        )
+        assert (
+            result.lifecycle
+            is {
+                "accepted": Lifecycle.OPEN,
+                "rejected": Lifecycle.REJECTED,
+                "pending_replace": Lifecycle.REPLACEMENT,
+            }[status]
+        )
+        assert core.reservation(p).cash == D(200) and core.reservation(p).fees == D(1)
+        assert core.kill_switch and len(s.transport.requests) == 1
+    core.close()
+
+
+def rewrite_response(path, response):
+    """Alter the wire outcome and rehash independently, leaving all checkpoints alone."""
+    with sqlite3.connect(path) as db:
+        header = db.execute("SELECT payload FROM header").fetchone()[0]
+        previous = hashlib.sha256(header.encode("ascii")).hexdigest()
+        rows = db.execute("SELECT sequence,kind,payload FROM journal ORDER BY sequence").fetchall()
+        for sequence, kind, payload in rows:
+            if kind == "BROKER":
+                value = loads(payload)
+                value["response"] = response
+                payload = dumps(value)
+            digest = hashlib.sha256(
+                dumps((previous, sequence, kind, payload)).encode("ascii")
+            ).hexdigest()
+            db.execute(
+                "UPDATE journal SET payload=?,digest=? WHERE sequence=?",
+                (payload, digest, sequence),
+            )
+            previous = digest
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize(
+    "response",
+    [
+        {},
+        "malformed-response",
+        0,
+        False,
+        {"kind": "unknown", "version": 1},
+        {"kind": "malformed-response", "version": 2},
+        {"kind": "malformed-response", "version": True},
+        {"kind": "malformed-response", "version": 1, "body": "unexpected"},
+    ],
+)
+def test_unknown_broker_encoding_is_corruption_even_with_matching_hashes(
+    tmp_path, monkeypatch, interrupted, response
+):
+    s = Setup(tmp_path / "execution.sqlite3")
+    p, permit = s.ready()
+    s.transport._submissions.append(FakeStep({"malformed": "synthetic"}))
+    if interrupted:
+        interrupt(monkeypatch, "BROKER", after=True)
+        with pytest.raises(Crash):
+            s.core.dispatch(p, permit)
+    else:
+        s.core.dispatch(p, permit)
+    s.core.close()
+    rewrite_response(s.path, response)
+    before = s.path.read_bytes()
+    for _ in range(2):
+        with pytest.raises(StorageError):
+            DurableExecutionCore.open(s.path, binding=s.binding, clock=lambda: T)
+    assert s.path.read_bytes() == before and len(s.transport.requests) == 1
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_malformed_repair_commit_failure_remains_recoverable(tmp_path, monkeypatch, after):
+    s = Setup(tmp_path / "execution.sqlite3")
+    p, permit = s.ready()
+    s.transport._submissions.append(FakeStep({"malformed": "synthetic"}))
+    with monkeypatch.context() as patch:
+        interrupt(patch, "BROKER", after=True)
+        with pytest.raises(Crash):
+            s.core.dispatch(p, permit)
+    s.core.close()
+    original = StateStore.append
+
+    def fail(store, kind, payload, state):
+        if kind == "INTERRUPTED":
+            if after:
+                original(store, kind, payload, state)
+            raise sqlite3.OperationalError("synthetic confirmation commit failure")
+        original(store, kind, payload, state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StateStore, "append", fail)
+        with pytest.raises(StorageError):
+            DurableExecutionCore.open(s.path, binding=s.binding, clock=lambda: T)
+    for _ in range(2):
+        core = s.reopen()
+        assert core.result(p).outcome is DispatchOutcome.MALFORMED
+        assert core.kill_switch and core.recovery_required
+        assert core.reservation(p).cash == D(200) and core.reservation(p).fees == D(1)
+        assert len(s.transport.requests) == 1
+    core.close()
