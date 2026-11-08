@@ -1,0 +1,35 @@
+"""Offline paper execution contracts. No live or historical execution authorization."""
+
+from alphaforge.paper.broker import Broker, FailureMode, MockBroker
+from alphaforge.paper.core import OfflinePaperCore
+from alphaforge.paper.models import (
+    AccountState,
+    AuditEntry,
+    BrokerEvent,
+    Code,
+    Holding,
+    OrderIntent,
+    OrderRecord,
+    OrderState,
+    PaperError,
+    PaperLimits,
+    Quote,
+)
+
+__all__ = [
+    "AccountState",
+    "AuditEntry",
+    "Broker",
+    "BrokerEvent",
+    "Code",
+    "FailureMode",
+    "Holding",
+    "MockBroker",
+    "OfflinePaperCore",
+    "OrderIntent",
+    "OrderRecord",
+    "OrderState",
+    "PaperError",
+    "PaperLimits",
+    "Quote",
+]
