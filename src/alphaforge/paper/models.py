@@ -16,6 +16,7 @@ from alphaforge.backtesting.models import (
     UNIVERSE,
     BacktestError,
     OrderRequest,
+    Side,
     check_quantity,
     decimal_math,
     money,
@@ -66,6 +67,8 @@ class Code(StrEnum):
     INVALID_EVENT = "invalid_event"
     BROKER_UNCERTAIN = "broker_outcome_unknown"
     RECOVERY_REQUIRED = "recovery_required"
+    STORAGE_FAILURE = "storage_failure"
+    RECOVERED = "recovered_offline"
 
 
 class PaperError(ValueError):
@@ -288,6 +291,30 @@ class OrderRecord:
     fees: Decimal = ZERO
     acknowledged: bool = False
     reason: Code = Code.CREATED
+
+    @property
+    def remaining_quantity(self) -> int:
+        return (
+            self.intent.request.quantity - self.filled_quantity if self.state in OPEN_STATES else 0
+        )
+
+    @property
+    @decimal_math
+    def reserved_cash(self) -> Decimal:
+        return (
+            self.remaining_quantity * self.intent.limit_price
+            if self.intent.request.side == Side.BUY
+            else ZERO
+        )
+
+    @property
+    def reserved_shares(self) -> int:
+        return self.remaining_quantity if self.intent.request.side == Side.SELL else 0
+
+    @property
+    @decimal_math
+    def reserved_fees(self) -> Decimal:
+        return self.intent.fee_budget - self.fees if self.state in OPEN_STATES else ZERO
 
     def __post_init__(self) -> None:
         identifier(self.order_id)

@@ -1,5 +1,85 @@
 # Progress
 
+## Phase 3B-A — durable offline paper sessions, 2026-11-07
+
+The user explicitly authorized this offline persistence phase. Verified Darwin,
+clean Phase 3A feature worktree and fetched origin/main at
+`8aa2a96fc20cca42e9e1ef3c8a17773811c896f1` (merged PR #9), containing
+`0b10610fb771f5d6bbdd37b165e287a3b393c6b1`. Created
+`feature/phase3ba-durable-paper` from that merged baseline. The older local main
+reference was left unchanged; implementation is based on the fetched merge.
+No credential file/API-key read, external trading API or paid service was used.
+
+Added the separate DurablePaperCore facade, a standard-library SQLite store and a
+closed typed JSON codec. The existing OfflinePaperCore remains memory-only and
+retains its state/risk/ledger behavior. Its only control-flow extension is a no-op
+pre-transport checkpoint hook. Added exact remaining cash/share/fee reservation
+properties to existing order records; no second risk engine or financial ledger.
+
+Schema v1 uses a fixed SQLite application ID and header, journal, checkpoint and
+orders tables. Journal/checkpoint/unique keys/order reservations/audit state commit
+together under BEGIN IMMEDIATE. START, pre-transport PREPARED, independent BROKER
+acceptance, and DONE are separate commits: there is no distributed atomic
+transaction between the core and MockBroker. The store requires DELETE journaling,
+synchronous FULL, a stable local file and a lifetime advisory single-owner lease.
+Database files/journals/leases are ignored by Git; no new dependencies were added.
+
+Open validates schema, SQLite integrity, typed canonical JSON, journal sequence,
+SHA-256 chain, full replay checkpoints and the order/reservation projection. It
+reconstructs recorded history through the existing core on a new private memory
+mock, then consumes only already committed mock events. Replaying captured mock
+commands is state reconstruction, not a new durable submission. A missing broker
+record is never retried. Stable IDs, keys, partial quantities, fees and reservations
+survive reopening; incomplete submissions/cancellations remain unresolved with
+their reservations. Confirmed captured acknowledgments can reconcile an uncertain
+response. Protocol/clock faults retain their fence. Every successful reopen
+persists Kill Switch ON, invalidates the old account and requires a newer explicit
+account snapshot before rearming. Recovery-write failure returns no usable owner.
+
+Actual verification and fault evidence:
+
+- Two targeted implementation regressions failed before correction. An interrupted
+  cancellation without a BROKER record could wrongly clear recovery_required because
+  its original order was already acknowledged. A persisted unresolved-transport flag
+  now distinguishes submit acknowledgment from cancellation resolution. Separately,
+  a forged/rehashed PREPARED mismatch could be swallowed by the core's generic
+  transport-failure handler and treated as uncertainty. Sticky replay-validation
+  failure now rejects the file even if that handler catches the exception.
+- Final focused run: `PYTHONPATH=src .venv/bin/python -B -m pytest -q
+  -p no:cacheprovider tests/test_durable_paper.py tests/test_paper.py`:
+  **159 passed, 1 warning, 3.69 seconds** (62 new tests plus all 97 Phase 3A tests).
+  Tests use synthetic accounts/prices and real child-process os._exit at START,
+  PREPARED, BROKER and DONE, cancellation and partial-fill restart boundaries,
+  repeated reopens, duplicate/out-of-order events, concurrent keys/cash competition,
+  active Kill Switch races, cross-process ownership, SQLite locking, mid-transaction
+  rollback, filesystem substitution, corrupt/rehash evidence, incompatible schema,
+  recovery publication failures, exception redaction and unchanged historical denial.
+- Full offline rebuild and regression:
+  `UV_NO_EDITABLE=1 MPLBACKEND=Agg MPLCONFIGDIR=/private/tmp/alphaforge-phase3ba-mpl
+  TZ=UTC uv run --offline --locked --reinstall-package alphaforge python -m pytest -q`:
+  **1087 passed, 2110 warnings, 64.91 seconds**. All original 1025 tests are
+  unchanged/passing. Warnings remain existing exchange_calendars/NumPy generic
+  timedelta deprecations, without suppression. uv required permission for its
+  existing local cache lock; dependency/build work was offline with the committed lock.
+- Ruff lint and format checks passed. Local Python is 3.12.16 and SQLite 3.53.1.
+  Existing backtesting, accounting, historical admission/verification, strategies,
+  ingestion, original tests, configs, workflow, dependencies and uv.lock are unchanged.
+  Static review and runtime denied-network/credential-loader tests confirm the new
+  facade has no external broker/network/credential dependency.
+
+Remaining limits are explicit: one local macOS/Linux owner per stable DB path,
+trusted filesystem and storage flush/locking assumptions; no physical-power-loss,
+faulty-disk, NFS, hostile filesystem or global uniqueness guarantee. Full snapshots
+and replay favor small experiments, not throughput/compaction. No schema migration,
+automated backup, manual unresolved-order override, external broker reconciliation
+or authenticated account balances. Snapshot economics remain caller-owned, and
+hashes authenticate neither market truth nor an adversarially rewritten history.
+No real historical execution admission, financial ledger/strategy changes, broker
+adapter or next development phase is enabled. Ubuntu CI has not run on this local
+branch. Recommend independent Astra review of transaction/crash boundaries,
+unresolved cancel handling, replay-validation failures, reservation reconstruction,
+lease/locking/storage faults and restart rearming before PR preparation.
+
 ## Phase 3A — offline paper order core, 2026-11-07
 
 The user explicitly authorized this offline phase. Verified Darwin, clean main and

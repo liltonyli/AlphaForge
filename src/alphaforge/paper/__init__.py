@@ -2,6 +2,7 @@
 
 from alphaforge.paper.broker import Broker, FailureMode, MockBroker
 from alphaforge.paper.core import OfflinePaperCore
+from alphaforge.paper.durable import DurablePaperCore
 from alphaforge.paper.models import (
     AccountState,
     AuditEntry,
@@ -15,6 +16,7 @@ from alphaforge.paper.models import (
     PaperLimits,
     Quote,
 )
+from alphaforge.paper.storage import StorageError
 
 __all__ = [
     "AccountState",
@@ -22,6 +24,7 @@ __all__ = [
     "Broker",
     "BrokerEvent",
     "Code",
+    "DurablePaperCore",
     "FailureMode",
     "Holding",
     "MockBroker",
@@ -32,4 +35,5 @@ __all__ = [
     "PaperError",
     "PaperLimits",
     "Quote",
+    "StorageError",
 ]

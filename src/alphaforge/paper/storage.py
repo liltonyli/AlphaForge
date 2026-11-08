@@ -1,0 +1,201 @@
+"""Single-owner local SQLite journal. No network, credentials or financial ledger."""
+
+import fcntl
+import hashlib
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from urllib.parse import quote
+
+from alphaforge.paper.codec import dumps, loads
+from alphaforge.paper.models import Code, PaperError, require
+
+VERSION = 1
+APPLICATION_ID = 0x41465033
+SCHEMA = (
+    "CREATE TABLE header (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)",
+    "CREATE TABLE journal (sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, "
+    "payload TEXT NOT NULL, digest TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)",
+    "CREATE TABLE orders (order_id TEXT PRIMARY KEY, client_key TEXT NOT NULL UNIQUE, "
+    "record TEXT NOT NULL, reserved_cash TEXT NOT NULL, reserved_shares INTEGER NOT NULL, "
+    "reserved_fees TEXT NOT NULL)",
+)
+
+
+class StorageError(PaperError):
+    """Fixed safe diagnostic; never expose SQL, file content or exception payloads."""
+
+    def __init__(self) -> None:
+        super().__init__(Code.STORAGE_FAILURE)
+
+
+def _digest(previous: str, sequence: int, kind: str, payload: str) -> str:
+    return hashlib.sha256(dumps((previous, sequence, kind, payload)).encode("ascii")).hexdigest()
+
+
+def order_rows(state: dict) -> tuple:
+    return tuple(
+        (
+            o.order_id,
+            o.idempotency_key,
+            dumps(o),
+            str(o.reserved_cash),
+            o.reserved_shares,
+            str(o.reserved_fees),
+        )
+        for o in state["orders"]
+    )
+
+
+class StateStore:
+    """Advisory lifetime lease plus bounded SQLite transactions on one local file.
+
+    Cooperating owners use the same stable path/lock file. This is not a hostile
+    filesystem sandbox or cryptographically authenticated evidence store.
+    """
+
+    def __init__(self, path: Path, *, create: bool, timeout: float) -> None:
+        self._connection = None
+        self._lease = None
+        self._closed = False
+        try:
+            require(type(timeout) in (float, int) and 0 <= timeout <= 5)
+            self.path = Path(path).absolute()
+            require(self.path.suffix == ".sqlite3")
+            lock_path = self.path.with_name(self.path.name + ".lock")
+            self._lease = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            require(stat.S_ISREG(os.fstat(self._lease).st_mode))
+            fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if create:
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.close(fd)
+            info = self.path.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+            self._identity = (info.st_dev, info.st_ino)
+            uri = "file:" + quote(str(self.path), safe="/") + "?mode=rw"
+            self._connection = sqlite3.connect(
+                uri, uri=True, timeout=timeout, isolation_level=None, check_same_thread=False
+            )
+            self._connection.execute("PRAGMA trusted_schema = OFF")
+            self._connection.execute("PRAGMA synchronous = FULL")
+            require(self._connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete")
+        except BaseException as error:
+            self.close()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def _check_path(self) -> None:
+        require(not self._closed)
+        info = self.path.lstat()
+        require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == self._identity)
+        require(info.st_nlink == 1)
+        lock = self.path.with_name(self.path.name + ".lock").lstat()
+        lease = os.fstat(self._lease)
+        require(
+            stat.S_ISREG(lock.st_mode)
+            and (lock.st_dev, lock.st_ino) == (lease.st_dev, lease.st_ino)
+        )
+
+    def initialize(self, header: dict, state: dict) -> None:
+        try:
+            self._check_path()
+            self._connection.execute("BEGIN IMMEDIATE")
+            for statement in SCHEMA:
+                self._connection.execute(statement)
+            self._connection.execute(f"PRAGMA user_version = {VERSION}")
+            self._connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            self._connection.execute("INSERT INTO header VALUES (1, ?)", (dumps(header),))
+            self._connection.execute("INSERT INTO checkpoint VALUES (1, ?)", (dumps(state),))
+            self._connection.commit()
+            self.read()
+        except BaseException as error:
+            self._rollback()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def _rows(self):
+        self._check_path()
+        c = self._connection
+        require(c.execute("PRAGMA user_version").fetchone()[0] == VERSION)
+        require(c.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID)
+        actual = tuple(
+            r[0]
+            for r in c.execute("SELECT sql FROM sqlite_master WHERE type != 'index' ORDER BY name")
+        )
+        require(sorted(actual) == sorted(SCHEMA))
+        header = c.execute("SELECT id, payload FROM header").fetchall()
+        checkpoint = c.execute("SELECT id, payload FROM checkpoint").fetchall()
+        require(len(header) == len(checkpoint) == 1 and header[0][0] == checkpoint[0][0] == 1)
+        journal = tuple(c.execute("SELECT * FROM journal ORDER BY sequence"))
+        orders = tuple(c.execute("SELECT * FROM orders ORDER BY rowid"))
+        return header[0][1], checkpoint[0][1], journal, orders
+
+    def read(self) -> tuple[dict, tuple, dict]:
+        try:
+            require(self._connection.execute("PRAGMA quick_check").fetchall() == [("ok",)])
+            rows = self._rows()
+            header, checkpoint, journal, orders = rows
+            previous = hashlib.sha256(header.encode("ascii")).hexdigest()
+            decoded = []
+            for expected, (sequence, kind, payload, digest) in enumerate(journal, 1):
+                require(
+                    sequence == expected
+                    and kind in ("START", "PREPARED", "BROKER", "DONE", "INTERRUPTED", "RECOVERY")
+                )
+                require(digest == _digest(previous, sequence, kind, payload))
+                decoded.append((kind, loads(payload)))
+                previous = digest
+            state = loads(checkpoint)
+            require(orders == order_rows(state))
+            self._expected, self._head = rows, previous
+            return loads(header), tuple(decoded), state
+        except Exception:
+            raise StorageError() from None
+
+    def append(self, kind: str, payload: dict, state: dict) -> None:
+        """Journal, complete checkpoint, orders, keys and reservations commit together."""
+        try:
+            c = self._connection
+            c.execute("BEGIN IMMEDIATE")
+            require(self._rows() == self._expected)
+            sequence = len(self._expected[2]) + 1
+            encoded, checkpoint = dumps(payload), dumps(state)
+            digest = _digest(self._head, sequence, kind, encoded)
+            c.execute("INSERT INTO journal VALUES (?, ?, ?, ?)", (sequence, kind, encoded, digest))
+            c.execute("UPDATE checkpoint SET payload = ? WHERE id = 1", (checkpoint,))
+            c.execute("DELETE FROM orders")
+            c.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)", order_rows(state))
+            c.commit()
+            self._head = digest
+            self._expected = (
+                self._expected[0],
+                checkpoint,
+                self._expected[2] + ((sequence, kind, encoded, digest),),
+                order_rows(state),
+            )
+        except BaseException as error:
+            self._rollback()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def _rollback(self) -> None:
+        if self._connection is not None:
+            try:
+                self._connection.rollback()
+            except sqlite3.Error:
+                pass  # Owner is fenced by the caller; no further work is permitted.
+
+    def close(self) -> None:
+        self._closed = True
+        try:
+            if self._connection is not None:
+                self._connection.close()
+        finally:
+            if self._lease is not None:
+                os.close(self._lease)  # Do not unlink a shared lease path.
+                self._lease = None
