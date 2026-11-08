@@ -1,5 +1,55 @@
 # Progress
 
+## Phase 3B-B2 — local event evidence audit remediation
+
+Started from audited `3d4ac5e6afb69eb31c4b277e1bba4abddbc08240` on
+`feature/phase3bb2-reconciliation`, with a clean macOS working tree. The scoped
+independent audit reported one Medium finding: malformed local histories could
+leave lifecycle/quantity/average fields MATCHED even though the overall report
+remained INDETERMINATE. Added the four original regressions before changing the
+implementation; all four failed on the audited code.
+
+Reconciliation now validates all supplied history before comparing any facts:
+
+- Reuse Phase 3A `TRANSITIONS`, existing typed `BrokerEvent` semantics and isolated
+  80-digit Decimal arithmetic. Check IDs/sequences/order, creation/capture times,
+  cumulative quantities, request limits and terminal-state coherence. Reject
+  duplicated execution/status events rather than replaying or deduplicating them.
+- An uninterrupted per-order execution history from acknowledgement/rejection
+  supports exact incremental notional/fee recomputation and snapshot-prefix
+  validation. Interleaved known orders are handled without false sequence gaps.
+  Cancellation/status updates never count cumulative quantities as new fills.
+- Contradictory history yields a fixed ERROR report with no MATCHED findings.
+  Missing histories, gaps, legacy suffixes and truncated tails explicitly yield
+  unknown `local_history`; mandatory typed fields are never silently defaulted.
+  Snapshot equality still describes supplied values only. Valid unconsumed events
+  are unknown and suppress affected lifecycle/average matches without importing
+  them or resubmitting uncertain orders. Remote fees/replacement lineage stay
+  unsupported, even when local history agrees.
+
+All four original cases now return ERROR: `0 -> 3 -> 2`, cancellation followed by
+a partial fill, events before order creation, and `2 * 99 = 198` versus a claimed
+`201.010`. Additional independent hand checks confirm `99.123456 + 98.654321 =
+197.777777`, fees `.01 + .02 = .03`, no extra amount on cancellation, and detection
+of a one-microdollar aggregate discrepancy under a low-precision caller context.
+
+Final verification: **47 added tests**, preserving the original reconciliation
+test bytes and all original 1562 tests. Combined reconciliation, paper core,
+durable recovery and read-only adapter tests: **565 passed, 1 dependency warning**.
+Full offline regression: **1609 passed, 2110 warnings in 61.25 seconds**. Existing
+exchange_calendars/NumPy deprecations remain unsuppressed. Ruff lint passed and
+format checks passed for **93 files**. `git diff --check` passed.
+
+The two comparison modules, appended reconciliation tests and paper/progress docs
+are the only changed files. Real durable partial-fill histories, including after
+restart, reconcile without changing SQLite file hashes, core state, pending
+reservations, broker call counts or Kill Switch. No prior source implementation,
+SQLite schema, dependencies, ledger/strategy, historical admission gate, broker
+adapter or credentials changed. No authenticated requests, push, PR or merge.
+These are caller-supplied Mock history consistency checks, not authenticated
+broker history, an atomic portfolio reconciliation or trading authorization.
+Independent review of the targeted remediation is recommended before PR approval.
+
 ## Phase 3B-B2 — offline read-only broker reconciliation
 
 Started from clean main `a7145875ba7ca52b8b8ad05704ba6a953845fc61`, matching

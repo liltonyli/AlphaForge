@@ -644,3 +644,381 @@ def test_report_collections_are_immutable_by_contract():
 
     with pytest.raises(ReadOnlyError):
         ReconciliationReport(NOW, Scope.FULL, [])
+
+
+def history_event(sequence, state, filled, *, price=None, fee="0", at=AT):
+    """Existing MockBroker semantics: fill price and fee are incremental execution details."""
+    return BrokerEvent(
+        f"history-{sequence}",
+        sequence,
+        record().order_id,
+        at,
+        state,
+        filled,
+        D(price) if price is not None else None,
+        D(fee),
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["quantity_regression", "terminal_reopened", "predates_order", "wrong_notional"]
+)
+def test_astra_local_history_contradictions_are_errors(case):
+    order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="201.010")
+    order = replace(order, intent=replace(order.intent, limit_price=D("101")))
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    last = history_event(3, OrderState.PARTIALLY_FILLED, 2, price="100.505")
+    if case == "quantity_regression":
+        events = (ack, history_event(2, OrderState.PARTIALLY_FILLED, 3, price="100.505"), last)
+    elif case == "terminal_reopened":
+        events = (ack, history_event(2, OrderState.CANCELED, 0), last)
+    elif case == "predates_order":
+        events = (
+            history_event(1, OrderState.SUBMITTED, 0, at=AT - timedelta(seconds=2)),
+            history_event(
+                2, OrderState.PARTIALLY_FILLED, 2, price="100.505", at=AT - timedelta(seconds=1)
+            ),
+        )
+    else:
+        # Independent expected amount: two shares * 99 = 198, not 201.010.
+        events = (ack, history_event(2, OrderState.PARTIALLY_FILLED, 2, price="99"))
+    report = run(
+        local(order, events=events),
+        remote((remote_order(RemoteOrderStatus.PARTIALLY_FILLED, filled="2", average="100.505"),)),
+    )
+    assert report.outcome is Outcome.ERROR
+    assert report.findings[0].code is FindingCode.INVALID
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+    assert not report.trading_authorized
+
+
+@pytest.mark.parametrize("ending", ["partial", "filled", "canceled", "submitted", "rejected"])
+def test_valid_history_recomputes_incremental_fills_and_fees(ending):
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    # Hand calculation: 99.123456 + 98.654321 = 197.777777, fees .01 + .02 = .03.
+    events = (
+        ack,
+        history_event(2, OrderState.PARTIALLY_FILLED, 1, price="99.123456", fee="0.01"),
+        history_event(3, OrderState.PARTIALLY_FILLED, 2, price="98.654321", fee="0.02"),
+    )
+    state, status, filled, notional, fees, average = (
+        OrderState.PARTIALLY_FILLED,
+        RemoteOrderStatus.PARTIALLY_FILLED,
+        2,
+        "197.777777",
+        "0.03",
+        "98.8888885",
+    )
+    if ending == "filled":
+        events += (history_event(4, OrderState.FILLED, 4, price="97.000001", fee="0.03"),)
+        state, status, filled = OrderState.FILLED, RemoteOrderStatus.FILLED, 4
+        # Remaining two shares contribute 194.000002; fee sum is .06.
+        notional, fees, average = "391.777779", "0.06", "97.94444475"
+    elif ending == "canceled":
+        events += (history_event(4, OrderState.CANCELED, 2),)
+        state, status = OrderState.CANCELED, RemoteOrderStatus.CANCELED
+    elif ending in ("submitted", "rejected"):
+        state, status = (
+            (OrderState.SUBMITTED, RemoteOrderStatus.ACCEPTED)
+            if ending == "submitted"
+            else (OrderState.REJECTED, RemoteOrderStatus.REJECTED)
+        )
+        events = (history_event(1, state, 0),)
+        filled, notional, fees, average = 0, "0", "0", None
+    order = replace(record(state, filled=filled, notional=notional), fees=D(fees))
+    report = run(
+        local(order, events=events),
+        remote((remote_order(status, filled=str(filled), average=average),)),
+    )
+    assert report.outcome is Outcome.INDETERMINATE
+    assert has(report, "local_history", Outcome.MATCHED)
+    assert has(report, "fill_average", Outcome.MATCHED)
+    assert has(report, "fees", Outcome.INDETERMINATE)  # Remote fees are still absent.
+    assert not report.trading_authorized
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "duplicate",
+        "duplicate_id",
+        "duplicate_sequence",
+        "sequence_order",
+        "time_order",
+        "too_many",
+        "false_filled",
+        "false_partial",
+        "duplicate_fill",
+        "repeated_ack",
+        "after_filled",
+        "after_rejected",
+        "cancel_quantity",
+        "price_limit",
+        "fee_budget",
+        "snapshot_fee",
+        "snapshot_notional",
+        "acknowledgement",
+        "impossible_prefix",
+    ],
+)
+def test_invalid_history_never_leaves_matched_findings(case):
+    order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    fill = history_event(2, OrderState.PARTIALLY_FILLED, 2, price="99")
+    events = (ack, fill)
+    if case == "duplicate":
+        events += (fill,)
+    elif case == "duplicate_id":
+        events += (replace(fill, sequence=3),)
+    elif case == "duplicate_sequence":
+        events += (replace(fill, event_id="other-event"),)
+    elif case == "sequence_order":
+        events = (fill, ack)
+    elif case == "time_order":
+        events = (replace(ack, occurred_at=NOW), fill)
+    elif case == "too_many":
+        events = (ack, replace(fill, cumulative_quantity=5))
+    elif case == "false_filled":
+        events = (ack, replace(fill, state=OrderState.FILLED))
+    elif case == "false_partial":
+        events = (ack, replace(fill, cumulative_quantity=4))
+    elif case == "duplicate_fill":
+        events += (replace(fill, event_id="another-fill", sequence=3),)
+    elif case == "repeated_ack":
+        events = (ack, replace(ack, event_id="another-ack", sequence=2))
+    elif case == "after_filled":
+        events = (
+            ack,
+            history_event(2, OrderState.FILLED, 4, price="99"),
+            history_event(3, OrderState.CANCELED, 3),
+        )
+    elif case == "after_rejected":
+        events = (history_event(1, OrderState.REJECTED, 0), fill)
+    elif case == "cancel_quantity":
+        events += (history_event(3, OrderState.CANCELED, 3),)
+    elif case == "price_limit":
+        events = (ack, replace(fill, fill_price=D("101")))
+    elif case == "fee_budget":
+        events = (ack, replace(fill, fee=D("2.01")))
+    elif case == "snapshot_fee":
+        order = replace(order, fees=D("0.01"))
+    elif case == "snapshot_notional":
+        order = replace(order, filled_notional=D("198.000001"))
+    elif case == "acknowledgement":
+        order = record(OrderState.REJECTED, ack=False, reason=Code.STALE_STATE)
+        events = (history_event(1, OrderState.REJECTED, 0),)
+    elif case == "impossible_prefix":
+        events = (ack, replace(fill, cumulative_quantity=3))
+    report = run(local(order, events=events))
+    assert report.outcome is Outcome.ERROR
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+    assert not report.trading_authorized
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "legacy_suffix", "gap", "missing_tail", "missing_cancel", "other_order_gap"]
+)
+def test_incomplete_history_is_explicit_and_never_reconstructed(case):
+    order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    fill = history_event(2, OrderState.PARTIALLY_FILLED, 2, price="99")
+    events = ()
+    if case == "legacy_suffix":
+        events = (replace(fill, sequence=5),)
+    elif case == "gap":
+        events = (ack, replace(fill, sequence=3, fill_price=D("98")))
+    elif case == "missing_tail":
+        events = (ack, replace(fill, cumulative_quantity=1))
+    elif case == "missing_cancel":
+        events = (ack, fill)
+        order = replace(order, state=OrderState.CANCELED)
+    elif case == "other_order_gap":
+        # A gap could contain this order's execution, even if the caller says it was another order.
+        events = (ack, replace(fill, sequence=4, fill_price=D("98")))
+    report = run(local(order, events=events))
+    assert report.outcome is Outcome.INDETERMINATE
+    assert has(report, "local_history", Outcome.INDETERMINATE, FindingCode.HISTORY)
+    assert not has(report, "local_history", Outcome.MATCHED)
+    assert not report.trading_authorized
+
+
+def test_global_interleaving_does_not_create_a_false_per_order_gap():
+    first = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+    second = replace(record(), order_id="second", idempotency_key="second-key")
+    events = (
+        history_event(1, OrderState.SUBMITTED, 0),
+        replace(history_event(2, OrderState.SUBMITTED, 0), order_id="second"),
+        history_event(3, OrderState.PARTIALLY_FILLED, 2, price="99"),
+    )
+    report = run(local(first, orders=(first, second), events=events))
+    assert report.outcome is Outcome.INDETERMINATE
+    assert (
+        sum(f.fact == "local_history" and f.outcome is Outcome.MATCHED for f in report.findings)
+        == 2
+    )
+
+
+@pytest.mark.parametrize("snapshot", ["before_ack", "before_fill", "before_cancel"])
+def test_valid_unconsumed_events_are_unknown_and_not_imported(snapshot):
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    fill = history_event(2, OrderState.PARTIALLY_FILLED, 2, price="99")
+    events = (ack, fill)
+    order = record(
+        ack=snapshot != "before_ack",
+        reason=Code.BROKER_UNCERTAIN if snapshot == "before_ack" else Code.SUBMITTED,
+    )
+    if snapshot == "before_cancel":
+        order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+        events += (history_event(3, OrderState.CANCELED, 2),)
+    loc = local(order, events=events)
+    before = dumps(loc.orders)
+    report = run(loc)
+    assert report.outcome is Outcome.INDETERMINATE
+    assert has(report, "local_history", Outcome.INDETERMINATE)
+    if snapshot != "before_ack":
+        assert has(report, "local_event", Outcome.INDETERMINATE)
+    assert not has(report, "lifecycle", Outcome.MATCHED)
+    assert not has(report, "fill_average", Outcome.MATCHED)
+    assert dumps(loc.orders) == before
+
+
+def test_history_arithmetic_ignores_low_precision_and_rounding_traps():
+    from decimal import ROUND_DOWN, Inexact
+
+    base = record()
+    order = replace(
+        base,
+        state=OrderState.PARTIALLY_FILLED,
+        filled_quantity=999999999,
+        filled_notional=D("1499.999998"),
+        intent=replace(base.intent, request=OrderRequest("SPY", Side.BUY, 1000000000)),
+    )
+    events = (
+        history_event(1, OrderState.SUBMITTED, 0),
+        history_event(2, OrderState.PARTIALLY_FILLED, 500000000, price="0.000001"),
+        history_event(3, OrderState.PARTIALLY_FILLED, 999999999, price="0.000002"),
+    )
+    loc = local(order, events=events)
+    rem = remote(
+        (
+            remote_order(
+                RemoteOrderStatus.PARTIALLY_FILLED,
+                quantity=D(1000000000),
+                filled="999999999",
+                average="0.0000015",
+            ),
+        )
+    )
+    expected = run(loc, rem)
+    assert has(expected, "local_history", Outcome.MATCHED)
+    assert has(expected, "fill_average", Outcome.INDETERMINATE)
+    with localcontext() as context:
+        context.prec = 2
+        context.rounding = ROUND_DOWN
+        context.traps[Inexact] = True
+        assert run(loc, rem).to_json() == expected.to_json()
+    # A one-microdollar aggregate error must survive validation even in a hostile context.
+    invalid = replace(loc, orders=(replace(order, filled_notional=D("1499.999999")),))
+    with localcontext() as context:
+        context.prec = 2
+        assert run(invalid, rem).outcome is Outcome.ERROR
+
+
+def test_snapshot_fact_matches_do_not_certify_missing_execution_history():
+    report = run()
+    assert has(report, "lifecycle", Outcome.MATCHED)  # Equality of supplied snapshot fields only.
+    assert has(report, "local_history", Outcome.INDETERMINATE, FindingCode.HISTORY)
+    assert report.outcome is Outcome.INDETERMINATE
+    assert not report.account_wide_reconciled and not report.trading_authorized
+
+
+def test_incomplete_history_still_rejects_a_provably_excessive_incremental_fee():
+    order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+    events = (history_event(5, OrderState.PARTIALLY_FILLED, 2, price="99", fee="2.01"),)
+    assert run(local(order, events=events)).outcome is Outcome.ERROR
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+def test_actual_durable_fill_history_is_checked_without_writes(tmp_path, recovered):
+    path = tmp_path / "history.sqlite3"
+    core = durable(path)
+    order = core.submit(record().intent, "history-key")
+    first = core.mock_fill(order.order_id, 1, D("99.123456"), D("0.01"), NOW)
+    core.receive(first)
+    second = core.mock_fill(order.order_id, 1, D("98.654321"), D("0.02"), NOW)
+    core.receive(second)
+    if recovered:
+        core.close()
+        core = DurablePaperCore.open(path, clock=lambda: NOW)
+    else:
+        core.set_kill_switch(True)
+    try:
+        before = dumps(core._snapshot())
+        files = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in tmp_path.iterdir()
+            if p.is_file()
+        }
+        calls = core.mock_submit_calls
+        loc = capture_local(
+            core,
+            account_id=ACCOUNT,
+            captured_at=NOW,
+            bindings=(OrderBinding(order.order_id, "explicit-client", BROKER_ID),),
+        )
+        report = run(
+            loc,
+            remote(
+                (
+                    remote_order(
+                        RemoteOrderStatus.PARTIALLY_FILLED, filled="2", average="98.8888885"
+                    ),
+                )
+            ),
+        )
+        assert has(report, "local_history", Outcome.MATCHED)
+        assert has(report, "fill_average", Outcome.MATCHED)
+        assert loc.orders[0].filled_notional == D("197.777777")
+        assert loc.orders[0].fees == D("0.03")
+        assert loc.orders[0].reserved_cash == D("200")
+        assert loc.orders[0].reserved_fees == D("1.97")
+        assert report.outcome is Outcome.INDETERMINATE and not report.trading_authorized
+        assert core.kill_switch and core.mock_submit_calls == calls == 1
+        assert dumps(core._snapshot()) == before
+        assert {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in tmp_path.iterdir()
+            if p.is_file()
+        } == files
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("field", ["fill_price", "fee"])
+def test_legacy_event_missing_required_detail_is_not_silently_defaulted(field):
+    order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+    event = history_event(5, OrderState.PARTIALLY_FILLED, 2, price="99")
+    loc = local(order, events=(event,))
+    # A legacy deserializer/mutation must not turn a missing price or fee into zero.
+    object.__setattr__(event, field, None)
+    report = run(loc)
+    assert report.outcome is Outcome.ERROR
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+
+
+@pytest.mark.parametrize(
+    "case", ["terminal_snapshot_loses_shares", "snapshot_after_broker_rejection"]
+)
+def test_complete_history_cannot_support_an_impossible_terminal_prefix(case):
+    if case == "terminal_snapshot_loses_shares":
+        order = record(OrderState.CANCELED, filled=2, notional="198")
+        events = (
+            history_event(1, OrderState.SUBMITTED, 0),
+            history_event(2, OrderState.PARTIALLY_FILLED, 3, price="99"),
+        )
+    else:
+        order = record(OrderState.PARTIALLY_FILLED, filled=2, notional="198")
+        events = (history_event(1, OrderState.REJECTED, 0),)
+    report = run(local(order, events=events))
+    assert report.outcome is Outcome.ERROR
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)

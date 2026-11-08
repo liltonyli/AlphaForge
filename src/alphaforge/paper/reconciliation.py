@@ -12,8 +12,9 @@ from enum import Enum
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
+from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.paper.alpaca_readonly import ACCOUNT_STATUSES, CLOSED_STATUSES
-from alphaforge.paper.models import Code, OrderRecord, OrderState
+from alphaforge.paper.models import TRANSITIONS, BrokerEvent, Code, OrderRecord, OrderState
 from alphaforge.paper.readonly_models import (
     SYMBOLS,
     AccountView,
@@ -44,6 +45,92 @@ if TYPE_CHECKING:
     from alphaforge.paper.durable import DurablePaperCore
 
 AddFinding = Callable[[str, str, Outcome, FindingCode], None]
+
+
+class _History(Enum):
+    MISSING = "missing"
+    INCOMPLETE = "incomplete"
+    CONSISTENT = "consistent"
+    UNCONSUMED = "unconsumed"
+
+
+@decimal_math
+def _history(
+    record: OrderRecord, events: tuple[BrokerEvent, ...], positions: dict[int, int]
+) -> _History:
+    """Validate existing Mock execution semantics without applying/replaying any event.
+
+    Only an initial acknowledgement/rejection and an uninterrupted sequence through
+    the compared prefix support exact totals. Gaps never become invented fills.
+    """
+    if not events:
+        return _History.MISSING
+    total = record.intent.request.quantity
+    complete = events[0].state in (OrderState.SUBMITTED, OrderState.REJECTED)
+    qty, notional, fees = 0, Decimal(0), Decimal(0)
+    matched = record.state is OrderState.SUBMITTED and not record.acknowledged
+    previous = None
+    for event in events:
+        check(record.created_at <= event.occurred_at)
+        check(event.cumulative_quantity <= total)
+        fill = event.state in (OrderState.PARTIALLY_FILLED, OrderState.FILLED)
+        if fill:
+            check(0 < event.cumulative_quantity)
+            check((event.state is OrderState.FILLED) == (event.cumulative_quantity == total))
+            check(event.fee <= record.intent.fee_budget)
+            check(
+                event.fill_price <= record.intent.limit_price
+                if record.intent.request.side is Side.BUY
+                else event.fill_price >= record.intent.limit_price
+            )
+        elif event.state in (OrderState.SUBMITTED, OrderState.REJECTED):
+            check(event.cumulative_quantity == 0)
+        else:
+            check(event.cumulative_quantity < total)
+        if previous is not None:
+            contiguous = (
+                event.sequence - previous.sequence
+                == positions[event.sequence] - positions[previous.sequence]
+            )
+            complete = complete and contiguous
+            check(event.state in TRANSITIONS[previous.state])
+            check(event.cumulative_quantity >= qty)
+            if fill:
+                check(event.cumulative_quantity > qty)
+            elif contiguous:
+                check(event.cumulative_quantity == qty)
+        if complete:
+            if fill:
+                # fill_price and fee are incremental; cancellation/status quantities
+                # are cumulative and must never be counted as another execution.
+                notional += (event.cumulative_quantity - qty) * event.fill_price
+                fees += event.fee
+                check(fees <= record.intent.fee_budget)
+            if (
+                record.acknowledged
+                and event.state is record.state
+                and event.cumulative_quantity == record.filled_quantity
+            ):
+                check(notional == record.filled_notional and fees == record.fees)
+                matched = True
+        qty, previous = event.cumulative_quantity, event
+    last = events[-1]
+    aligned = last.state is record.state and qty == record.filled_quantity
+    if complete:
+        if matched:
+            return _History.CONSISTENT if aligned and record.acknowledged else _History.UNCONSUMED
+        # A snapshot may be ahead of a truncated export, but cannot be an
+        # impossible earlier prefix of an uninterrupted execution history.
+        check(bool(TRANSITIONS[last.state]))
+        if qty >= record.filled_quantity:
+            check(
+                qty == record.filled_quantity
+                and record.state in (OrderState.CANCELED, OrderState.REJECTED)
+                and record.state in TRANSITIONS[last.state]
+            )
+    if not aligned and (qty > record.filled_quantity or last.state in TRANSITIONS[record.state]):
+        return _History.UNCONSUMED
+    return _History.INCOMPLETE
 
 
 def _encoded(value: object) -> object:
@@ -82,7 +169,7 @@ def _unique(values: Sequence[object]) -> None:
     check(len(values) == len(set(values)))
 
 
-def _validate(local: LocalSnapshot, remote: RemoteSnapshot, now: datetime) -> None:
+def _validate(local: LocalSnapshot, remote: RemoteSnapshot, now: datetime) -> dict[str, _History]:
     check(type(local) is LocalSnapshot and type(remote) is RemoteSnapshot)
     local.__post_init__()
     remote.__post_init__()
@@ -105,7 +192,15 @@ def _validate(local: LocalSnapshot, remote: RemoteSnapshot, now: datetime) -> No
         )
     )
     ordered = sorted(local.events, key=lambda e: e.sequence)
+    check(tuple(ordered) == local.events)
     check(all(a.occurred_at <= b.occurred_at for a, b in zip(ordered, ordered[1:], strict=False)))
+    positions = {event.sequence: index for index, event in enumerate(ordered)}
+    histories = {
+        record.order_id: _history(
+            record, tuple(e for e in ordered if e.order_id == record.order_id), positions
+        )
+        for record in local.orders
+    }
     if local.holdings is not None:
         _unique([h.symbol for h in local.holdings])
     _unique([failure.endpoint for failure in remote.failures])
@@ -155,6 +250,7 @@ def _validate(local: LocalSnapshot, remote: RemoteSnapshot, now: datetime) -> No
             check(observation.query is None)
             _unique([r.symbol for r in observation.records])
             _unique([r.asset_id for r in observation.records])
+    return histories
 
 
 def reconcile(
@@ -208,7 +304,7 @@ def reconcile(
         check(type(policy) is ReconciliationPolicy)
         policy.__post_init__()
         scope = policy.scope
-        _validate(local, remote, now)
+        histories = _validate(local, remote, now)
         hashes = (_hash(local), _hash(remote), _hash(policy))
         relevant = {Endpoint.ACCOUNT}
         if scope is not Scope.IDENTITY:
@@ -241,7 +337,7 @@ def reconcile(
             else:
                 if len(orders.identity_hashes) != 2 or len(set(orders.identity_hashes)) != 1:
                     add("orders", "identity_bracket", Outcome.INDETERMINATE, FindingCode.BRACKET)
-                _orders(local, orders, add)
+                _orders(local, orders, histories, add)
         if scope is Scope.FULL:
             add("portfolio", "atomicity", Outcome.INDETERMINATE, FindingCode.NON_ATOMIC)
             add("local", "origin", Outcome.INDETERMINATE, FindingCode.OFFLINE_ORIGIN)
@@ -259,7 +355,12 @@ def reconcile(
         )
 
 
-def _orders(local: LocalSnapshot, observation: Observation[OrderView], add: AddFinding) -> None:
+def _orders(
+    local: LocalSnapshot,
+    observation: Observation[OrderView],
+    histories: dict[str, _History],
+    add: AddFinding,
+) -> None:
     if not local.orders and not observation.records:
         add("orders", "comparison", Outcome.INDETERMINATE, FindingCode.NO_ORDERS)
         return
@@ -269,6 +370,13 @@ def _orders(local: LocalSnapshot, observation: Observation[OrderView], add: AddF
     used = set()
     for record in sorted(local.orders, key=lambda o: o.order_id):
         subject = _subject("order", record.order_id)
+        history = histories[record.order_id]
+        add(
+            subject,
+            "local_history",
+            Outcome.MATCHED if history is _History.CONSISTENT else Outcome.INDETERMINATE,
+            FindingCode.CONSISTENT if history is _History.CONSISTENT else FindingCode.HISTORY,
+        )
         unresolved = not record.acknowledged or record.reason is Code.BROKER_UNCERTAIN
         if unresolved:
             add(subject, "lifecycle", Outcome.INDETERMINATE, FindingCode.UNRESOLVED)
@@ -313,14 +421,9 @@ def _orders(local: LocalSnapshot, observation: Observation[OrderView], add: AddF
         add(subject, "fees", Outcome.INDETERMINATE, FindingCode.FEES)
         if unresolved:
             continue
-        events = sorted(
-            (e for e in local.events if e.order_id == record.order_id), key=lambda e: e.sequence
-        )
-        if events and (
-            events[-1].cumulative_quantity != record.filled_quantity
-            or events[-1].state is not record.state
-        ):
+        if history is _History.UNCONSUMED:
             add(subject, "local_event", Outcome.INDETERMINATE, FindingCode.LOCAL_EVENT)
+            continue
         _lifecycle(record, remote, subject, add)
         add(subject, "event_time", Outcome.INDETERMINATE, FindingCode.TIME)
         if record.filled_quantity == remote.filled_quantity:

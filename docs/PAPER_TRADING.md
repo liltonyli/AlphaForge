@@ -449,6 +449,48 @@ mock events and broker lifecycle clocks are not silently assumed equivalent;
 cross-source event-time equivalence remains unknown while each source's timestamp
 and lifecycle consistency is validated.
 
+### Local event evidence and snapshot facts
+
+All supplied local events are checked **before any comparison**. Event IDs and
+global sequences must be unique and the tuple must be in sequence order. Times
+must be nondecreasing, no earlier than the order's creation and no later than
+capture. Quantities must fit the request and never decrease. Existing Phase 3A
+`TRANSITIONS` govern lifecycle transitions: a terminal order cannot reopen, an
+acknowledgement cannot recur, and each fill event must increase cumulative quantity.
+Duplicate deliveries belong outside this canonical event history; both identical
+and conflicting duplicates are rejected rather than counted twice.
+
+`BrokerEvent` retains the existing MockBroker contract: partial/final fill events
+carry an incremental execution price and fee; acknowledgement, rejection and
+cancellation quantities are status observations, not additional fills. An initial
+acknowledgement (or immediate broker rejection), followed by no gaps in the
+supplied global sequence through the compared order prefix, supports recomputing
+that order's totals. Interleaved events for other orders do not create a gap.
+Exact Decimal arithmetic uses the existing isolated 80-digit financial context;
+there is no settlement quantization. Sum `(new cumulative quantity - previous
+quantity) * fill_price` and incremental fees, then compare to the snapshot's
+quantity, gross notional and fees. For example, `99.123456 + 98.654321 = 197.777777`
+and fees `0.01 + 0.02 = 0.03`. A subsequent cancellation contributes neither the
+two shares again nor additional fees. Average-price checks use exact cross
+multiplication, avoiding a rounded quotient.
+
+Contradictory histories/aggregates yield ERROR with no surviving MATCHED findings.
+`local_history=MATCHED` means only that the supplied uninterrupted Mock history
+supports the corresponding snapshot prefix and its totals. It does not prove
+authenticity, unseen later activity, broker fee equivalence or account-wide
+reconciliation. Missing histories, legacy suffixes, sequence gaps and missing
+trailing events produce `local_history=INDETERMINATE`; no omitted execution or
+price is invented. Legacy objects missing fields required by the existing typed
+contract are invalid input (ERROR), not silently upgraded with defaults.
+
+A valid history can extend beyond the local consumed prefix. Such unconsumed
+events remain INDETERMINATE, are never imported, and suppress affected lifecycle
+and fill-average MATCHED claims. With missing/incomplete history, existing
+snapshot-to-snapshot equality findings can still describe the supplied field
+values; the separate unknown `local_history` explicitly prevents treating them
+as fully verified execution history. Missing remote fees and replacement lineage
+remain unknown regardless of local history consistency.
+
 Positions require explicit caller attestation of compatible whole-share long
 holding semantics and a fresh holdings timestamp. Equal quantities can establish
 only that those observed values agree. Differences/missing holdings remain unknown

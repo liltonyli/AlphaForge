@@ -55,6 +55,7 @@ class FindingCode(StrEnum):
     UNRESOLVED = "local_submission_unresolved"
     RECOVERY = "local_recovery_incomplete"
     LOCAL_EVENT = "local_event_not_consumed"
+    HISTORY = "local_execution_history_missing_or_incomplete"
     ADVANCING = "lifecycle_observations_not_aligned"
     REPLACEMENT = "replacement_lineage_not_available"
     UNSUPPORTED_STATE = "lifecycle_semantics_not_supported"
