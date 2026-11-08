@@ -285,6 +285,45 @@ Hashes detect consistency changes, not vendor truth or an authenticated history.
 | Missing cancel result | Retain the open reservation and unresolved fence; an earlier submit acknowledgment does not resolve a cancellation |
 | Protocol/out-of-order/clock fault | Keep the recovery fence even when valid remaining events can be consumed |
 
+### Fault classification and schema-v1 compatibility
+
+`STALE_STATE` is a diagnostic code shared by ordinary stale account/quote rejection
+and a genuine clock failure. Recovery uses the typed `AuditEntry.recovery_fault`
+property rather than treating all historical occurrences as permanent failures.
+It does not parse diagnostic messages or trust a caller-provided safe label.
+
+| FaultKind | Recovery rule |
+| --- | --- |
+| STALE_INPUT_REJECTION | Nonfatal only for the precise recorded risk-rejection shape: REJECTED order, matching reason/creation time, no acknowledgment/fill/fees or unrelated context, validated by command replay |
+| CLOCK / PROTOCOL / STORAGE | Block recovery; a recorded hard fault cannot inherit a false legacy halt flag |
+| AMBIGUOUS | Block recovery; missing, conflicting or unrecognized fault provenance is never assumed safe |
+| TRANSPORT_UNCERTAIN | Existing durable mock evidence and all unresolved-order/transport guards still determine whether reconciliation can finish |
+| NONE | No fault classification; this does not bypass any account, Kill Switch, integrity or reservation check |
+
+A refreshed account/quote snapshot can therefore resolve an ordinary stale-input
+rejection before a later submission. If that later response is uncertain but its
+mock acknowledgment was committed, recovery confirms it without resending and
+preserves its reservations. Genuine clock/protocol faults remain fenced. Storage
+errors still fence the active owner; corrupt or unverifiable database state is
+rejected before a usable owner is returned.
+
+SQLite schema **v1** and serialized AuditEntry fields are unchanged. The fault
+classification is a derived property, not a new field inserted into old payloads.
+Legacy RECOVERY records without `policy` are replayed using `RecoveryPolicy.LEGACY_V1`
+to reproduce their original checkpoints exactly, including the original overly
+conservative stale-code rule. After history validation, current recovery uses
+`RecoveryPolicy.CLASSIFIED_V1` and appends that typed policy to new RECOVERY records.
+Existing bytes and SHA-256 chains are not rewritten. Unknown policy versions or
+malformed policy tags fail closed. Old application versions cannot read the new
+policy enum; downgrade compatibility is not provided.
+
+A frozen, explicitly synthetic legacy RECOVERY record from commit `582d9a2` tests
+old header/prefix hashes, exact payload/digest preservation and repeated reopening
+of mixed legacy/current history. Ambiguous legacy provenance is hard or rejected
+by replay, never silently upgraded to safe. Structural recovery still leaves the
+Kill Switch ON and account invalid; fresh account input and explicit enablement
+remain required before accepting a new order.
+
 An interrupted final command is recorded as INTERRUPTED. Recovery itself is
 committed as RECOVERY before `open` returns. If that publication fails, no usable
 owner is returned. An unresolved session can be inspected but cannot be rearmed;

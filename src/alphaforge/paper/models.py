@@ -79,6 +79,29 @@ class PaperError(ValueError):
         super().__init__(code.value)
 
 
+class FaultKind(StrEnum):
+    """Typed recovery classification derived from validated audit provenance."""
+
+    NONE = "none"
+    STALE_INPUT_REJECTION = "stale_input_rejection"
+    TRANSPORT_UNCERTAIN = "transport_uncertain"
+    CLOCK = "clock"
+    PROTOCOL = "protocol"
+    STORAGE = "storage"
+    AMBIGUOUS = "ambiguous"
+
+    @property
+    def blocks_recovery(self) -> bool:
+        return self in (self.CLOCK, self.PROTOCOL, self.STORAGE, self.AMBIGUOUS)
+
+
+class RecoveryPolicy(StrEnum):
+    """Recovery semantics version; SQLite schema and existing audit bytes stay v1."""
+
+    LEGACY_V1 = "legacy_v1"
+    CLASSIFIED_V1 = "classified_v1"
+
+
 class OrderState(StrEnum):
     CREATED = "CREATED"
     SUBMITTED = "SUBMITTED"
@@ -372,3 +395,38 @@ class AuditEntry:
     broker_event: BrokerEvent | None = None
     account: AccountState | None = None
     limits: PaperLimits | None = None
+
+    @property
+    def recovery_fault(self) -> FaultKind:
+        """Unknown STALE_STATE provenance remains hard; no message parsing or defaults.
+
+        Only the precise rejection shape emitted by submit's risk handler is
+        recoverable. Journal replay must validate this record before trusting it.
+        This property adds no serialized field, preserving schema-v1 audit bytes.
+        """
+        if type(self.code) is not Code:
+            return FaultKind.AMBIGUOUS
+        if self.code is Code.STALE_STATE:
+            if self.broker_event is not None or self.account is not None or self.limits is not None:
+                return FaultKind.AMBIGUOUS
+            order = self.order
+            if (
+                type(order) is OrderRecord
+                and order.state is OrderState.REJECTED
+                and order.reason is Code.STALE_STATE
+                and order.acknowledged is False
+                and order.filled_quantity == 0
+                and order.filled_notional == 0
+                and order.fees == 0
+                and type(self.occurred_at) is datetime
+                and self.occurred_at == order.created_at
+            ):
+                return FaultKind.STALE_INPUT_REJECTION
+            if order is None and self.occurred_at is None:
+                return FaultKind.CLOCK
+            return FaultKind.AMBIGUOUS
+        return {
+            Code.INVALID_EVENT: FaultKind.PROTOCOL,
+            Code.STORAGE_FAILURE: FaultKind.STORAGE,
+            Code.BROKER_UNCERTAIN: FaultKind.TRANSPORT_UNCERTAIN,
+        }.get(self.code, FaultKind.NONE)

@@ -18,6 +18,7 @@ from alphaforge.paper.models import (
     OrderState,
     PaperLimits,
     Quote,
+    RecoveryPolicy,
     require,
 )
 
@@ -35,7 +36,7 @@ RECORDS = {
         Quote,
     )
 }
-ENUMS = {cls.__name__: cls for cls in (Side, FailureMode, Code, OrderState)}
+ENUMS = {cls.__name__: cls for cls in (Side, FailureMode, Code, OrderState, RecoveryPolicy)}
 
 
 def _pack(value):

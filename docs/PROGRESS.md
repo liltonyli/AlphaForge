@@ -1,5 +1,68 @@
 # Progress
 
+## Phase 3B-A — targeted recovery audit remediation, 2026-11-07
+
+On `feature/phase3ba-durable-paper`, verified a clean worktree at audited commit
+`582d9a2a9ce26bfba3aced343c9b0bd34fec760f` and read the independent conditional-pass
+finding. The Medium defect was recovery treating every historical STALE_STATE as
+a permanent fault, although submit also records that code for ordinary stale
+account/quote risk rejections. No Critical/High finding was reported by that audit.
+
+Added the typed FaultKind classification derived from validated AuditEntry
+provenance. Only the exact risk-rejection shape is recoverable: matching REJECTED
+order/reason/creation timestamp, no acknowledgment/fill/fees or unrelated context.
+Clock, protocol, recorded storage and ambiguous provenance remain hard. New
+recovery explicitly fences a hard marker even if a legacy halt flag was false.
+No diagnostic message matching or caller-provided safe labels are used. Account,
+reservation, idempotency, unresolved-transport and Kill Switch checks still apply.
+
+Preserved SQLite schema v1 and serialized AuditEntry fields. Historical RECOVERY
+records without a policy tag replay using RecoveryPolicy.LEGACY_V1, reproducing
+the old snapshots exactly. After validating history, current recovery uses the
+classified rule and appends RecoveryPolicy.CLASSIFIED_V1. Unknown/malformed tags
+fail closed. Existing raw payloads, header/prefix hashes and chain entries are not
+rewritten; no migration or downgrade support is claimed. Added a 13,811-byte pure
+synthetic golden RECOVERY fixture captured from the audited implementation before
+editing it, including its header/prefix/record hashes. Tests reconstruct the same
+prefix and prove byte preservation across repeated mixed-policy reopens.
+
+Actual verification:
+
+- Before changing implementation, the two new independent-scenario regressions
+  (stale account and stale quotes) both failed: the order was acknowledged once but
+  recovery_required remained true. Both now pass, retaining the same ID/key and
+  exact $600 + $3 reservation, requiring fresh account input and explicit enabling
+  before a new order can be accepted. Reopening again preserves the result.
+- Added 18 cases total, covering the two positive scenarios, the frozen legacy
+  record, ambiguous provenance, typed hard faults, a persisted regressing-clock
+  fault, a real out-of-order event after a stale rejection, an unresolved PREPARED
+  prefix, corrupt checkpoint and unknown recovery policy. Existing storage locks,
+  four-stage transaction rollback, crashes, partial fills and Kill Switch tests
+  remain unchanged/passing. Missing broker evidence stays unresolved and is never
+  automatically resubmitted, including after repeated reopening.
+- Focused paper run: `PYTHONPATH=src .venv/bin/python -B -m pytest -q
+  -p no:cacheprovider tests/test_durable_paper.py tests/test_paper.py --tb=short`:
+  **177 passed, 1 warning, 3.74 seconds**. The original external audit's two
+  known-acceptance control/reproduction cases also passed: **2 passed, 1 warning,
+  0.29 seconds**. Temporary audit scripts were not copied into the repository.
+- Full offline package rebuild/regression with committed uv.lock, Agg/UTC and the
+  existing writable temporary Matplotlib cache:
+  `UV_NO_EDITABLE=1 uv run --offline --locked --reinstall-package alphaforge
+  python -m pytest -q`: **1105 passed, 2110 warnings, 57.69 seconds**. All 1087
+  prior tests pass. Warnings remain existing exchange_calendars/NumPy generic
+  timedelta deprecations; no suppression was added.
+- Ruff lint/format and diff whitespace checks passed. No changes to the original
+  Phase 3A core, MockBroker, storage transactions/schema, financial ledgers,
+  historical admission/verification, strategies, dependencies or lockfile. No
+  credential access, network trading, external broker integration or paid service.
+
+Remaining limitations are the existing local SQLite/filesystem assumptions,
+caller-attested financial snapshots and lack of external broker reconciliation.
+This targeted verification is not a new independent approval. Recommend focused
+Astra verification of fault provenance, legacy/mixed-policy replay, hard-fault
+fences and unresolved-order reservations before PR preparation. No push, PR,
+merge or next phase is authorized by this milestone.
+
 ## Phase 3B-A — durable offline paper sessions, 2026-11-07
 
 The user explicitly authorized this offline persistence phase. Verified Darwin,

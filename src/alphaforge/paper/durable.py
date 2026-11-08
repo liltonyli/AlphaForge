@@ -21,6 +21,7 @@ from alphaforge.paper.models import (
     OrderState,
     PaperError,
     PaperLimits,
+    RecoveryPolicy,
     require,
     synchronized,
     utc,
@@ -112,7 +113,11 @@ class DurablePaperCore:
             instance._reconcile()
             store.append(
                 "RECOVERY",
-                {"at": instance._at, "state": instance._snapshot()},
+                {
+                    "at": instance._at,
+                    "state": instance._snapshot(),
+                    "policy": RecoveryPolicy.CLASSIFIED_V1,
+                },
                 instance._snapshot(),
             )
             instance._ready = True
@@ -264,9 +269,17 @@ class DurablePaperCore:
                     pass  # The recorded fixed failure and unchanged state were compared.
             elif kind == "RECOVERY":
                 payload = self._take("RECOVERY")
+                legacy = set(payload) == {"at", "state"}
+                if not legacy:
+                    require(set(payload) == {"at", "state", "policy"})
+                    require(payload["policy"] is RecoveryPolicy.CLASSIFIED_V1)
+                policy = RecoveryPolicy.LEGACY_V1 if legacy else RecoveryPolicy.CLASSIFIED_V1
                 self._at = payload["at"]
-                self._reconcile()
-                self._compare(payload, {"at": self._at, "state": self._snapshot()})
+                self._reconcile(policy)
+                actual = {"at": self._at, "state": self._snapshot()}
+                if not legacy:
+                    actual["policy"] = policy
+                self._compare(payload, actual)
             else:
                 payload = self._take("START")
                 require(set(payload) == {"command", "args", "at"})
@@ -281,12 +294,19 @@ class DurablePaperCore:
                 self._compare(self._take(self._peek()), result)
         return None
 
-    def _reconcile(self) -> None:
+    def _reconcile(self, policy: RecoveryPolicy = RecoveryPolicy.CLASSIFIED_V1) -> None:
         """Consume committed mock events, never call submit/cancel during reconciliation."""
         core = self._core
         # Only a lost response with durable matching mock evidence can clear its
         # uncertain fence. Protocol/clock faults remain permanently fail-closed.
-        hard_fault = any(e.code in (Code.INVALID_EVENT, Code.STALE_STATE) for e in core.audit)
+        require(type(policy) is RecoveryPolicy)
+        if policy is RecoveryPolicy.LEGACY_V1:
+            # Reproduce old checkpoints byte-for-byte; never rewrite their history.
+            hard_fault = any(e.code in (Code.INVALID_EVENT, Code.STALE_STATE) for e in core.audit)
+        else:
+            hard_fault = any(e.recovery_fault.blocks_recovery for e in core.audit)
+            if hard_fault:
+                core._halted = True  # Ambiguous legacy provenance cannot inherit a safe flag.
         for event in self._broker.events[core._last_sequence :]:
             core.receive(event)
         unresolved = any(

@@ -828,3 +828,276 @@ def test_exposure_and_order_caps_survive_restart(tmp_path, limit_kind):
         }[limit_kind]
         assert core.submit(proposed, "exceeds").reason == reason
         assert core.mock_submit_calls == 1
+
+
+def stale_then_uncertain(path, kind="account"):
+    """The independent audit sequence; the first rejection never contacts the mock."""
+    at = [NOW]
+    core = DurablePaperCore.create(
+        path, limits(), session_id="stale-risk", clock=lambda: at[0], failure=FailureMode.UNCERTAIN
+    )
+    initial = account()
+    if kind == "quotes":
+        initial = replace(
+            initial,
+            quotes=tuple(
+                Quote(q.symbol, q.price, NOW - timedelta(seconds=31)) for q in initial.quotes
+            ),
+        )
+    core.initialize_fresh(initial)
+    core.set_kill_switch(False)
+    if kind == "account":
+        at[0] += timedelta(seconds=31)
+    rejected = core.submit(intent(6, fee="3"), "expired-input")
+    assert rejected.state == OrderState.REJECTED and rejected.reason == Code.STALE_STATE
+    assert not core.recovery_required and core.mock_submit_calls == 0
+    core.update_account(
+        replace(
+            account(2),
+            observed_at=at[0],
+            quotes=(
+                Quote("SPY", D("100"), at[0]),
+                Quote("QQQ", D("100"), at[0]),
+            ),
+        )
+    )
+    pending = core.submit(intent(6, fee="3"), "accepted-after-refresh")
+    assert not pending.acknowledged and core.recovery_required
+    assert core.mock_submit_calls == 1 and len(core.mock_events) == 1
+    return core, at
+
+
+@pytest.mark.parametrize("kind", ["account", "quotes"])
+def test_stale_risk_rejection_does_not_poison_confirmed_recovery(tmp_path, kind):
+    path = tmp_path / "paper.sqlite3"
+    core, at = stale_then_uncertain(path, kind)
+    order_id = core.orders[-1].order_id
+    core.close()
+    for revision in (3, 4):
+        with DurablePaperCore.open(path, clock=lambda: at[0]) as core:
+            pending = next(o for o in core.orders if o.order_id == order_id)
+            assert pending.acknowledged and not core.recovery_required
+            assert pending.order_id == order_id and core.mock_submit_calls == 1
+            assert (pending.reserved_cash, pending.reserved_fees) == (D("600"), D("3"))
+            assert core.kill_switch
+            core.set_kill_switch(False)
+            assert (
+                core.submit(intent(), f"no-fresh-account-{revision}").reason == Code.ACCOUNT_UNKNOWN
+            )
+            core.update_account(
+                replace(
+                    account(revision, len(core.mock_events)),
+                    observed_at=at[0],
+                    quotes=(Quote("SPY", D("100"), at[0]), Quote("QQQ", D("100"), at[0])),
+                )
+            )
+            assert core.submit(intent(6, fee="3"), "accepted-after-refresh").order_id == order_id
+            assert core.mock_submit_calls == 1
+            if revision == 4:
+                core.set_kill_switch(False)
+                assert core.submit(intent(), "new-after-recovery").state == OrderState.SUBMITTED
+                assert core.mock_submit_calls == 2
+
+
+def test_frozen_legacy_v1_recovery_remains_byte_compatible(tmp_path):
+    import hashlib
+
+    from alphaforge.paper import RecoveryPolicy
+
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures/paper_legacy_recovery.json").read_text()
+    )
+    path = tmp_path / "paper.sqlite3"
+    core, at = stale_then_uncertain(path)
+    with sqlite3.connect(path) as db:
+        header = db.execute("SELECT payload FROM header").fetchone()[0]
+        head = db.execute("SELECT digest FROM journal ORDER BY sequence DESC LIMIT 1").fetchone()[0]
+    assert hashlib.sha256(header.encode("ascii")).hexdigest() == fixture["header_sha256"]
+    assert head == fixture["prefix_digest"]
+    legacy = loads(fixture["recovery_payload"])
+    assert set(legacy) == {"at", "state"}  # Actual old format, without a policy tag.
+    assert legacy["state"]["halted"] and legacy["state"]["orders"][-1].acknowledged
+    core._store.append("RECOVERY", legacy, legacy["state"])
+    core.close()
+    with sqlite3.connect(path) as db:
+        before = db.execute("SELECT * FROM journal ORDER BY sequence").fetchall()
+        assert before[-1][2:] == (fixture["recovery_payload"], fixture["recovery_digest"])
+    for _ in range(2):
+        with DurablePaperCore.open(path, clock=lambda: at[0]) as restored:
+            assert not restored.recovery_required and restored.kill_switch
+            assert restored.mock_submit_calls == 1
+            accepted = next(
+                o for o in restored.orders if o.idempotency_key == "accepted-after-refresh"
+            )
+            assert accepted.acknowledged and accepted.reserved_cash + accepted.reserved_fees == D(
+                "603"
+            )
+    with sqlite3.connect(path) as db:
+        after = db.execute("SELECT * FROM journal ORDER BY sequence").fetchall()
+        assert after[: len(before)] == before  # No rewriting of raw legacy payloads or hashes.
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("SELECT payload FROM header").fetchone() == (header,)
+        assert loads(after[-1][2])["policy"] is RecoveryPolicy.CLASSIFIED_V1
+
+
+@pytest.mark.parametrize(
+    "kind", ["no-order", "wrong-reason", "acknowledged", "no-time", "extra-context", "wrong-time"]
+)
+def test_ambiguous_legacy_stale_provenance_is_never_recoverable(kind):
+    from alphaforge.paper import AuditEntry, FaultKind, OrderRecord
+
+    rejected = OrderRecord(
+        "legacy-order", "legacy-key", intent(), OrderState.REJECTED, NOW, reason=Code.STALE_STATE
+    )
+    entry = AuditEntry(1, NOW, Code.STALE_STATE, order=rejected)
+    assert entry.recovery_fault is FaultKind.STALE_INPUT_REJECTION
+    entry = {
+        "no-order": replace(entry, order=None),
+        "wrong-reason": replace(entry, order=replace(rejected, reason=Code.BUYING_POWER)),
+        "acknowledged": replace(entry, order=replace(rejected, acknowledged=True)),
+        "no-time": replace(entry, occurred_at=None),
+        "extra-context": replace(entry, account=account()),
+        "wrong-time": replace(entry, occurred_at=NOW + timedelta(seconds=1)),
+    }[kind]
+    assert entry.recovery_fault is FaultKind.AMBIGUOUS
+    assert entry.recovery_fault.blocks_recovery
+
+
+@pytest.mark.parametrize(
+    "code,kind",
+    [
+        (Code.STALE_STATE, "clock"),
+        (Code.INVALID_EVENT, "protocol"),
+        (Code.STORAGE_FAILURE, "storage"),
+    ],
+)
+def test_genuine_fault_classes_block_recovery(code, kind):
+    from alphaforge.paper import AuditEntry
+
+    entry = AuditEntry(1, None, code)
+    assert entry.recovery_fault.value == kind and entry.recovery_fault.blocks_recovery
+
+
+def test_ambiguous_fault_marker_cannot_inherit_a_false_legacy_halt_flag(tmp_path):
+    from alphaforge.paper import AuditEntry, FaultKind
+
+    with create(tmp_path / "paper.sqlite3") as core:
+        # Fault-injected legacy metadata: evaluator must not rely on the old flag.
+        entry = AuditEntry(len(core.audit) + 1, NOW, Code.STALE_STATE)
+        assert entry.recovery_fault is FaultKind.AMBIGUOUS
+        assert not core.recovery_required
+        core._core._audit.append(entry)
+        core._reconcile()
+        assert core.recovery_required and core.kill_switch
+        with pytest.raises(PaperError, match="recovery_required"):
+            core._core.set_kill_switch(False)
+
+
+def test_persisted_clock_fault_stays_hard_across_classified_recovery(tmp_path):
+    from alphaforge.paper import FaultKind
+
+    path = tmp_path / "paper.sqlite3"
+    at = [NOW]
+    with DurablePaperCore.create(
+        path, limits(), session_id="clock-fault", clock=lambda: at[0]
+    ) as core:
+        core.initialize_fresh(account())
+        core.set_kill_switch(False)
+        core.submit(intent(), "known-open")
+        at[0] -= timedelta(seconds=1)  # Valid UTC, genuinely regressing core clock.
+        with pytest.raises(PaperError, match="stale_state"):
+            core.submit(intent(), "clock-regressed")
+        assert any(e.recovery_fault is FaultKind.CLOCK for e in core.audit)
+    at[0] = NOW
+    for _ in range(2):
+        with DurablePaperCore.open(path, clock=lambda: at[0]) as core:
+            assert core.recovery_required and core.kill_switch
+            assert core.mock_submit_calls == 1
+            with pytest.raises(PaperError, match="recovery_required"):
+                core.set_kill_switch(False)
+
+
+def test_real_protocol_fault_after_stale_rejection_cannot_be_cleared(tmp_path):
+    from alphaforge.paper import FaultKind
+
+    path = tmp_path / "paper.sqlite3"
+    core, at = stale_then_uncertain(path)
+    order_id = core.orders[-1].order_id
+    core.close()
+    with DurablePaperCore.open(path, clock=lambda: at[0]) as core:
+        assert not core.recovery_required
+        core.mock_fill(order_id, 1, D("100"), D("0"), at[0])
+        second = core.mock_fill(order_id, 1, D("100"), D("0"), at[0])
+        with pytest.raises(PaperError, match="invalid_event"):
+            core.receive(second)
+        assert any(e.recovery_fault is FaultKind.PROTOCOL for e in core.audit)
+    with DurablePaperCore.open(path, clock=lambda: at[0]) as core:
+        assert core.recovery_required and core.kill_switch
+        order = next(o for o in core.orders if o.order_id == order_id)
+        assert order.filled_quantity == 2 and order.reserved_cash == D("400")
+        assert core.mock_submit_calls == 1
+        with pytest.raises(PaperError, match="recovery_required"):
+            core.set_kill_switch(False)
+
+
+def test_missing_broker_record_stays_unresolved_even_after_ordinary_stale_rejection(tmp_path):
+    from alphaforge.paper.storage import order_rows
+
+    path = tmp_path / "paper.sqlite3"
+    core, at = stale_then_uncertain(path)
+    order_id = core.orders[-1].order_id
+    core.close()
+    # Reproduce the real PREPARED crash prefix; no durable broker outcome exists.
+    with sqlite3.connect(path) as db:
+        seq, payload = db.execute(
+            "SELECT sequence, payload FROM journal WHERE kind='PREPARED'"
+        ).fetchone()
+        prepared = loads(payload)["state"]
+        db.execute("DELETE FROM journal WHERE sequence > ?", (seq,))
+        db.execute("UPDATE checkpoint SET payload=?", (dumps(prepared),))
+        db.execute("DELETE FROM orders")
+        db.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)", order_rows(prepared))
+    for _ in range(2):
+        with DurablePaperCore.open(path, clock=lambda: at[0]) as core:
+            assert core.recovery_required and core.kill_switch
+            order = next(o for o in core.orders if o.order_id == order_id)
+            assert not order.acknowledged and order.reserved_cash + order.reserved_fees == D("603")
+            assert core.mock_submit_calls == 0
+            assert core.submit(intent(6, fee="3"), "accepted-after-refresh") == order
+            with pytest.raises(PaperError, match="recovery_required"):
+                core.set_kill_switch(False)
+
+
+@pytest.mark.parametrize("fault", ["ambiguous-checkpoint", "unknown-policy"])
+def test_untrusted_classified_recovery_state_is_rejected(tmp_path, fault):
+    from alphaforge.paper.storage import _digest
+
+    path = tmp_path / "paper.sqlite3"
+    core, at = stale_then_uncertain(path)
+    core.close()
+    with DurablePaperCore.open(path, clock=lambda: at[0]):
+        pass
+    with sqlite3.connect(path) as db:
+        if fault == "ambiguous-checkpoint":
+            checkpoint = loads(db.execute("SELECT payload FROM checkpoint").fetchone()[0])
+            checkpoint["audit"] = tuple(
+                replace(e, order=None) if e.code is Code.STALE_STATE else e
+                for e in checkpoint["audit"]
+            )
+            db.execute("UPDATE checkpoint SET payload=?", (dumps(checkpoint),))
+        else:
+            seq, kind, payload, digest = db.execute(
+                "SELECT * FROM journal ORDER BY sequence DESC LIMIT 1"
+            ).fetchone()
+            previous = db.execute(
+                "SELECT digest FROM journal WHERE sequence=?", (seq - 1,)
+            ).fetchone()[0]
+            decoded = loads(payload)
+            decoded["policy"] = "unknown-future-policy"
+            encoded = dumps(decoded)
+            db.execute(
+                "UPDATE journal SET payload=?, digest=? WHERE sequence=?",
+                (encoded, _digest(previous, seq, kind, encoded), seq),
+            )
+    with pytest.raises(StorageError):
+        DurablePaperCore.open(path, clock=lambda: at[0])

@@ -8,6 +8,7 @@ from alphaforge.paper.models import (
     AuditEntry,
     BrokerEvent,
     Code,
+    FaultKind,
     Holding,
     OrderIntent,
     OrderRecord,
@@ -15,6 +16,7 @@ from alphaforge.paper.models import (
     PaperError,
     PaperLimits,
     Quote,
+    RecoveryPolicy,
 )
 from alphaforge.paper.storage import StorageError
 
@@ -26,6 +28,7 @@ __all__ = [
     "Code",
     "DurablePaperCore",
     "FailureMode",
+    "FaultKind",
     "Holding",
     "MockBroker",
     "OfflinePaperCore",
@@ -35,5 +38,6 @@ __all__ = [
     "PaperError",
     "PaperLimits",
     "Quote",
+    "RecoveryPolicy",
     "StorageError",
 ]
