@@ -1,5 +1,77 @@
 # Progress
 
+## B3-D2 — offline Paper evidence and readiness contracts, 2026-11-08
+
+Started clean on macOS main `3aafad1c53ed4ffbd89e5ef94958bef6fba74c2b`, with local
+origin/main and GitHub main verified at the same commit. Main push
+[CI 42476284754](https://github.com/liltonyli/AlphaForge/actions/runs/42476284754)
+was completed/success. Created `feature/b3d2-paper-readiness` locally.
+
+Implemented frozen readiness/evidence records and a pure, no-I/O assessment with
+READY_FOR_FUTURE_AUTHORIZATION / BLOCKED / INDETERMINATE / ERROR. Reports bind
+the exact expected account, intent, policy, scope, timestamps, local revision and
+capture/provenance claims through the existing type-preserving reconciliation
+fingerprint. Reports remain non-atomic and non-authorizing; implicit truth-value
+use is rejected. Freshness checks reevaluate current inputs and original expiry.
+
+The deliberately narrow supported scope is a single simple whole-share USD
+limit/DAY buy on a flat account with complete unfiltered OPEN-order observation,
+no outstanding/unresolved local work, no adjustments and explicit zero reserves.
+It requires a killed/recovered local inventory claim, active unrestricted account,
+supported asset/tick evidence, fresh attributed SIP quotation, XNYS-consistent
+regular session, explicit fee bound and independent settled/unlevered spendable
+cash evidence. No cash, settled-funds or fee defaults are inferred. Nonzero holds
+block instead of guessing overlap with broker buying power. Equal capture brackets
+and bounded collection only support explicitly accepted non-atomic scope.
+
+Extracted existing projection arithmetic into pure `paper.risk.check_projection`
+for reuse by readiness and OfflinePaperCore. Original arithmetic and core guards
+are preserved; there is no new ledger, lifecycle, balance import or reservation
+mutation. No changes to durable storage, Fake execution, read-only HTTP, broker
+integration, historical admission, dependencies or lockfile are required.
+
+Evidence objects are synthetic or imported-unverified claims, not authenticated
+captures. Additional asset/session/fee/funds fields are normalized contracts, not
+implemented vendor-response parsers. Missing externally supported settlement,
+price-increment or fee semantics cannot be fabricated from existing GET fields.
+READY only describes provided scoped predicates; future trusted acquisition,
+ownership, durable dispatch, operator consent and transport remain separate gates.
+
+Final verification against frozen implementation source:
+
+- **173 new readiness cases**, with independent authored 201 versus 200.99 cash/
+  fee boundaries, conservative ask/premium checks, every missing evidence source,
+  explicit settlement/fee provenance, source relabeling, identity and restrictions,
+  duplicates, scope/pagination, reserve overlap, expiry/policy/context changes,
+  XNYS DST/early-close/holiday/weekend checks, Decimal adversaries and no-I/O traps.
+- Readiness plus existing durable/fake/core/read-only/reconciliation tests:
+  **1048 passed, 17 warnings, 9.77 seconds**.
+- Full offline regression: **2092 passed, 2126 warnings, 75.22 seconds**, preserving
+  all 1919 existing cases without editing their assertions. Warnings remain the
+  existing exchange_calendars/NumPy generic-timedelta deprecations; the new calendar
+  cases exercise 16 additional occurrences, without suppression.
+- Independent baseline-versus-extracted-risk comparison: **1296 combinations** of
+  buy/sell, quantities, cash, marks, holdings, pending buys/sales/partial fees and
+  limits returned identical allowed/fixed rejection outcomes.
+- Ruff lint and formatting passed (**104 Python files**). `git diff --check`,
+  documentation checks and scoped review passed. Commands used the committed
+  environment with `PYTHONPATH=src` and `uv run --offline --no-sync`; no dependency
+  or lockfile changes/downloads were required.
+
+The evaluation revalidates nested immutable inputs, and an explicit test proves
+a READY report cannot serve as a FakePermit, submit or disable Kill Switch.
+Network, credential loader and SQLite connection traps guard all new tests. No
+credentials, Alpaca calls, SQLite writes by the assessment, actual orders, push,
+PR, merge or subsequent execution phase occurred.
+
+Independent Astra review should focus on: conditional versus authenticated READY;
+strict scope/identity/completion validation; non-atomic intervals/brackets and
+expiry; settled-cash/fee provenance and reserve overlap; numerical equivalence
+of extracted risk rules; public report forgery/serialization never conferring a
+capability; and absence of storage, transport, Kill Switch or historical admission
+mutation. Real acquisition binding, account ownership, durable dispatch, terminal
+balance synchronization and a Paper write transport remain future work.
+
 ## B3-C audit remediation — interrupted malformed responses, 2026-11-08
 
 Started clean on `feature/phase3bb3c-durable-execution` at audited commit

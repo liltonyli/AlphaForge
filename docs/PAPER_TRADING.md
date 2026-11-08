@@ -1,5 +1,102 @@
 # Paper observation and offline order core
 
+## B3-D2: offline evidence and readiness
+
+`paper.readiness.assess_readiness(request, evidence, policy, evaluated_at=...)`
+is a deterministic assessment of explicitly supplied claims. It takes no core,
+database, transport, credential, clock callback or reconciliation report. It does
+not acquire data, submit/cancel orders, update reservations, import balances or
+change Kill Switch. A shared pure `risk.check_projection()` contains the existing
+exposure arithmetic; `OfflinePaperCore` retains its original initialization,
+freshness, sequence, lifecycle and stop guards. There is no new financial ledger.
+
+| Outcome | Scoped meaning |
+| --- | --- |
+| READY_FOR_FUTURE_AUTHORIZATION | All supported predicates passed for these exact inputs and time; no permission to dispatch |
+| BLOCKED | A known restriction, stale input, incomplete acquisition, unsupported scope or risk limit prevents readiness |
+| INDETERMINATE | Required evidence, provenance, completion or supported semantics are missing/unknown |
+| ERROR | Malformed or contradictory inputs invalidate the assessment |
+
+Priority is ERROR > BLOCKED > INDETERMINATE > READY. No positive finding survives
+an invalid assessment. `ReadinessReport` is frozen, deterministic and deliberately
+cannot be used as a truth-value authorization check. Its JSON contains fixed codes,
+policy version, evaluation/expiry times, evidence kind and a SHA-256 context
+fingerprint, not raw account IDs, orders, balances or quote data. The fingerprint
+uses the existing reconciliation type-preserving encoding and binds the entire
+request, policy and evidence, including capture hashes, scope, provenance and local
+revision. Exact captured Decimal representations remain distinct fingerprints.
+It establishes input identity/integrity, not vendor authenticity or market truth.
+
+### Explicit input contracts
+
+All fields must be supplied. Supported unknown optional values are explicit None;
+they cannot silently become zero, empty inventory, current timestamps or valid
+provenance. Frozen records revalidate nested existing models during assessment.
+
+| Record | Required content for the initial READY scope |
+| --- | --- |
+| ReadinessRequest | Expected canonical account UUID; existing OrderIntent; exact simple limit/day, extended_hours=false; explicit UTC deadline; BUY only |
+| ReadinessPolicy | Version, existing PaperLimits, unlevered cash budget, quote age, collection span, readiness TTL, pre-close buffer, approved quote provider/feed, fee/funds reference and explicit non-atomic policy acceptance |
+| EvidenceStamp | Synthetic or imported-unverified kind; provider, reference, UTC acquisition interval and captured-artifact SHA-256 |
+| BrokerCapture | Existing Observation with endpoint-specific validated records, matching acquisition interval and explicit completion assertion |
+| AssetEvidence | Exact symbol/security UUID, active/tradable US equity, USD and reviewed price increment; no assumed mapping from absent asset API fields |
+| QuotationEvidence | Exact symbol, positive bid/ask, quote event time, SIP feed, non-delayed unadjusted current-quote semantics and approved market-data provenance |
+| SessionEvidence | Explicit dated regular-session open/close, broker-open claim and provenance; XNYS independently validates schedule/holidays/early closes/DST |
+| FeeEvidence | Explicit USD nonnegative total-charge upper bound within the intent's fee budget, with the policy-approved source reference; never an inferred realized zero fee |
+| FundsEvidence | Matching account and supported settled/unlevered spendable-cash amount; separately attributed and policy-bound; never copied from cash or margin buying power without evidence |
+| LocalReadinessEvidence | Matching account/revision, complete inventory/recovery, Kill Switch ON, empty outstanding/unresolved/adjustment IDs and explicitly zero cash/fee/share reservations |
+
+These are public evidence claims, not unforgeable evidence or capabilities.
+SYNTHETIC inputs can satisfy predicates only as a simulation. IMPORTED_UNVERIFIED
+inputs remain unauthenticated even if their fields are coherent. JSON always
+preserves that limitation. A future trusted acquisition/authorization layer must
+establish provenance independently; renaming a provider or constructing a READY
+report cannot authorize the existing Fake adapter or any later Paper transport.
+No existing read-only endpoint allowlist or historical admission gate is expanded.
+
+### Scope, freshness and financial assumptions
+
+Only a flat account with no broker open orders or local outstanding work is
+supported. The broker query must be OPEN with no symbols, side or time filters and
+explicitly completed traversal. Partial/unknown pagination never proves no orders.
+Duplicates/conflicting IDs, invalid endpoint record types and terminal records in
+an OPEN query are errors. Any position, open order, unresolved local submission,
+pending adjustment or nonzero reservation blocks readiness. There is no terminal
+reservation release or netting logic here. Missing local inventory is not empty.
+
+For that scope, available headroom is the minimum of broker cash, buying power,
+separately evidenced spendable cash and the explicit policy cash budget. No local
+reserve is deducted a second time: nonzero reserves make the scope unsupported.
+The existing projection uses quantity*max(ask,limit) for order/exposure limits,
+quantity*limit plus the whole intent fee budget for cash, and its existing
+post-fee/no-leverage equity floor. Quiescent flat equity is the observed cash.
+For an authored example, two shares at limit 100 with fee budget 1 require 201;
+200.99 headroom blocks. These numbers are synthetic tests, not authorized limits.
+Rebates, unknown charges, tax/settlement adjustments and balance synchronization
+are not modeled. Missing/unsupported evidence stays indeterminate or blocked.
+
+Acquisition freshness is measured from the start, not completion. Individual
+retrieval times must lie in their intervals; future captures/quotes are invalid.
+Quote age is independently bounded. Collection span must fit the explicit budget,
+and order/position account brackets must match the account capture hash. Changed
+or absent brackets block. Policy must explicitly accept this bounded non-atomic
+scope; equal hashes still cannot prove absence of hidden intermediate activity.
+Broker and local clocks are not treated as perfectly synchronized execution clocks.
+
+Readiness expires at the earliest of policy TTL, request deadline, each evidence
+start plus maximum age, quote time plus quote maximum age, and XNYS close minus
+the explicit buffer. The request deadline cannot exceed that cutoff. Startup,
+holiday/weekend, pre-open/after-cutoff, a false broker-open claim or contradictory
+calendar fields cannot pass. `readiness_is_current(report, request, evidence,
+policy, evaluated_at=...)` rejects clock rollback, original expiry or any changed
+input/policy fingerprint and reevaluates current predicates. It is still no permit.
+
+The next phase must independently audit acquisition binding, external order/cash/
+fee semantics, persistent execution ownership and a separate authorization issuer.
+This phase supplies no real HTTP parser/lookup, trusted raw-capture verifier,
+SQLite changes, operator consent, transport, broker reconciliation completion or
+actual Paper-order permission. Existing offline/core behavior and tests remain.
+
 ## Phase 3B-B3-C: durable offline execution coordination
 
 `paper.DurableExecutionCore` combines the audited fake adapter with the existing
