@@ -411,6 +411,9 @@ class FakeExecutionAdapter:
         self._audit.append((self._last_at, code))
         return result
 
+    def _before_dispatch(self) -> None:
+        """Offline persistence seam, before the final clock/authorization checks."""
+
     def dispatch(self, order: PreparedOrder, permit: FakePermit) -> DispatchResult:
         with self._gate:
             entry = self._entry(order)
@@ -436,6 +439,7 @@ class FakeExecutionAdapter:
             try:
                 now = self._now()
                 with self._authority._guard(self._owner, now):
+                    self._before_dispatch()
                     # Recheck only after ALL potentially blocking dispatch locks.
                     now = self._now()
                     self._ready(now)

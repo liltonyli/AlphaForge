@@ -1,0 +1,726 @@
+"""SQLite coordination of the concrete offline fake adapter. No network capability.
+
+Replay uses a private scripted transport, never the caller's simulated broker.
+The reservation oracle and economic validation remain in the existing cores.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from threading import Event, RLock
+from uuid import uuid4
+
+from alphaforge.paper.codec import dumps
+from alphaforge.paper.durable import DurablePaperCore
+from alphaforge.paper.fake_execution import FakeExecutionAdapter, FakeOwnershipAuthority
+from alphaforge.paper.fake_models import (
+    FakeCode,
+    FakeError,
+    FakeObservation,
+    FakePermit,
+    OperatorApproval,
+    PreparedOrder,
+    SessionWindow,
+    check,
+)
+from alphaforge.paper.fake_transport import FakeExecutionTransport, FakeFailure, FakeStep
+from alphaforge.paper.models import AccountState, OrderIntent, PaperLimits, utc
+from alphaforge.paper.readonly_models import identity
+from alphaforge.paper.storage import StateStore, StorageError
+
+PROFILE = "offline-fake-execution-v1"
+COMMANDS = frozenset(
+    {
+        "prepare",
+        "authorize",
+        "dispatch",
+        "refresh",
+        "kill",
+        "revoke",
+        "context",
+        "account",
+        "restart",
+        "fence_owner",
+    }
+)
+
+
+@dataclass(frozen=True, repr=False)
+class ExecutionBinding:
+    """Operator-retained synthetic registration; never infer it from a copied DB.
+
+    This is not account-wide fencing or an authenticated credential. The operator
+    must retain one canonical binding and prohibit backups/clones as active owners.
+    """
+
+    account_id: str
+    database_id: str
+    path: str
+
+    @classmethod
+    def new(cls, path: Path, account_id: str) -> ExecutionBinding:
+        return cls(account_id, uuid4().hex, str(Path(path).resolve()))
+
+    def __post_init__(self) -> None:
+        identity(self.account_id)
+        check(type(self.database_id) is str and len(self.database_id) == 32)
+        check(all(c in "0123456789abcdef" for c in self.database_id))
+        check(type(self.path) is str and Path(self.path).is_absolute())
+
+
+class _JournalAdapter(FakeExecutionAdapter):
+    """Persistence/control seams only; all financial/lifecycle rules are inherited."""
+
+    coordinator: DurableExecutionCore
+
+    def _ready(self, now: datetime) -> None:
+        check(not self.coordinator._stop_seen(), FakeCode.STOPPED)
+        check(not self.coordinator._fresh_required, FakeCode.STALE)
+        super()._ready(now)
+
+    def _before_dispatch(self) -> None:
+        # SQLite latency precedes the inherited last-chance clock/risk/stop checks.
+        self.coordinator._barrier("PREPARED")
+
+    def _observe(self, entry, response):
+        host = self.coordinator
+        safe = None
+        if type(response) is FakeObservation:
+            try:
+                response.__post_init__()
+                dumps(response)
+                safe = response
+            except Exception:
+                pass  # Persist only the fixed malformed marker, never unsafe diagnostics.
+        # Malformed arbitrary objects never enter the codec or diagnostics.
+        at = host._read_clock()
+        host._barrier("BROKER", response=safe, at=at)
+        host._validation_at = at
+        try:
+            return super()._observe(entry, safe)
+        finally:
+            host._validation_at = None  # Quarantined observations do not sample a clock.
+
+
+class DurableExecutionCore:
+    """One canonical local SQLite owner; fake-only, no cross-host fencing.
+
+    SQLite profile v2 is deliberately incompatible with DurablePaperCore v1.
+    A single journal/checkpoint/order-row transaction includes all reservations.
+    No reservation is booked twice; the fake adapter's existing risk core is the
+    only financial authority. External fake broker state is never reconstructed
+    as if it survived a process crash.
+    """
+
+    @classmethod
+    def create(
+        cls,
+        path: Path,
+        *,
+        binding: ExecutionBinding,
+        account: AccountState,
+        limits: PaperLimits,
+        policy_version: str,
+        session: SessionWindow,
+        clock: Callable[[], datetime],
+        transport: FakeExecutionTransport | None = None,
+        timeout: float = 0.1,
+    ) -> DurableExecutionCore:
+        instance = cls(path, binding, clock, create=True, timeout=timeout)
+        try:
+            instance._header = {
+                "profile": PROFILE,
+                "binding": instance._binding_data(),
+                "account": account,
+                "limits": limits,
+                "policy": policy_version,
+                "session": session,
+            }
+            instance._start_trace()
+            instance._construct(transport or FakeExecutionTransport())
+            instance._header["clocks"] = tuple(instance._clocks)
+            instance._header["initial"] = instance._snapshot()
+            instance._store.initialize(instance._header, instance._snapshot())
+            instance._ready = True
+            return instance
+        except BaseException:
+            instance.close()
+            raise
+
+    @classmethod
+    def open(
+        cls,
+        path: Path,
+        *,
+        binding: ExecutionBinding,
+        clock: Callable[[], datetime],
+        transport: FakeExecutionTransport | None = None,
+        timeout: float = 0.1,
+    ) -> DurableExecutionCore:
+        instance = cls(path, binding, clock, create=False, timeout=timeout)
+        try:
+            header, entries, checkpoint = instance._store.read()
+            check(
+                set(header)
+                == {
+                    "profile",
+                    "binding",
+                    "account",
+                    "limits",
+                    "policy",
+                    "session",
+                    "clocks",
+                    "initial",
+                }
+            )
+            check(header["profile"] == PROFILE and header["binding"] == instance._binding_data())
+            instance._header = header
+            instance._replaying = True
+            instance._start_trace()
+            instance._clock_queue = deque(header["clocks"])
+            instance._construct(FakeExecutionTransport())
+            check(not instance._clock_queue)
+            check(dumps(instance._snapshot()) == dumps(header["initial"]))
+            pending = instance._replay(entries)
+            check(dumps(instance._persisted) == dumps(checkpoint))
+            instance._replaying = False
+            if pending is not None:
+                instance._recover_interrupted(*pending)
+            # The supplied broker is used ONLY by future explicit operations.
+            real = transport or FakeExecutionTransport()
+            check(type(real) is FakeExecutionTransport)
+            instance._adapter._transport = real
+            instance._ready = True
+            instance._operate("restart", ())
+            return instance
+        except BaseException as error:
+            instance.close()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def __init__(self, path, binding, clock, *, create, timeout):
+        check(type(binding) is ExecutionBinding and callable(clock))
+        binding.__post_init__()
+        check(Path(path).absolute() == Path(path).resolve())
+        check(str(Path(path).resolve()) == binding.path)
+        self._binding, self._clock = binding, clock
+        self._lock, self._stop = RLock(), Event()
+        self._control, self._waiting_stops = RLock(), 0
+        self._ready = self._failed = self._closed = self._replaying = False
+        self._fresh_required = False
+        self._epoch, self._next_handle = 1, 0
+        self._handles: dict[int, FakePermit] = {}
+        self._validation_at = None
+        self._clock_queue, self._stop_queue = deque(), deque()
+        self._rearm_queue = deque()
+        self._store = StateStore(path, create=create, timeout=timeout, execution=True)
+
+    def _binding_data(self):
+        return {
+            "account": self._binding.account_id,
+            "database": self._binding.database_id,
+            "path": self._binding.path,
+            "mode": "offline_canonical_single_instance",
+        }
+
+    def _construct(self, transport):
+        header = self._header
+        check(type(transport) is FakeExecutionTransport)
+        authority = FakeOwnershipAuthority()
+        owner = authority.claim(
+            self._binding.account_id,
+            self._binding.database_id,
+            "incarnation-1",
+            1,
+            header["session"].cutoff_at,
+        )
+        adapter = _JournalAdapter.__new__(_JournalAdapter)
+        adapter.coordinator = self
+        adapter.__init__(
+            authority=authority,
+            owner=owner,
+            account=header["account"],
+            limits=header["limits"],
+            namespace=self._binding.database_id[:16],
+            policy_version=header["policy"],
+            session=header["session"],
+            clock=self._read_clock,
+            transport=transport,
+        )
+        self._adapter = adapter
+        self._persisted = self._snapshot()
+
+    def _start_trace(self):
+        self._clocks, self._stops = [], []
+        self._rearms = []
+        self._markers = []
+
+    def _read_clock(self):
+        if self._validation_at is not None:
+            at, self._validation_at = self._validation_at, None
+            if self._replaying:
+                check(self._clock_queue and self._clock_queue.popleft() == at)
+        elif self._replaying:
+            check(bool(self._clock_queue))
+            at = self._clock_queue.popleft()
+        else:
+            at = self._clock()
+        utc(at)
+        self._clocks.append(at)
+        return at
+
+    def _stop_seen(self):
+        if self._replaying:
+            check(bool(self._stop_queue))
+            value = self._stop_queue.popleft()
+        else:
+            value = self._stop.is_set()
+        self._stops.append(value)
+        return value
+
+    def _snapshot(self):
+        a = self._adapter
+        risk = DurablePaperCore._capture(a._risk, a._risk._broker, False)
+        return {
+            "orders": risk["orders"],
+            "risk": risk,
+            "entries": tuple(
+                {
+                    "prepared": e.prepared,
+                    "risk_order": e.risk_order,
+                    "claimed": e.claimed,
+                    "result": e.result,
+                    "handoff_at": e.handoff_at,
+                    "evidence": e.evidence,
+                    "quarantine": e.quarantine,
+                }
+                for e in a._entries.values()
+            ),
+            "handles": tuple(
+                (
+                    n,
+                    a._permits[p].entry.prepared.idempotency_key,
+                    a._permits[p].approval,
+                    a._permits[p].revision,
+                    p in a._revoked,
+                )
+                for n, p in self._handles.items()
+            ),
+            "consents": tuple(sorted(a._consents)),
+            "next_handle": self._next_handle,
+            "revision": a._revision,
+            "killed": a._killed,
+            "latched": a._stops.is_set(),
+            "protocol": a._protocol_fault,
+            "baseline": a._needs_baseline,
+            "broker_ids": a._broker_ids.copy(),
+            "seen": a._seen.copy(),
+            "audit": tuple(a._audit),
+            "last_at": a._last_at,
+            "policy": a._policy,
+            "session": a._session,
+            "epoch": self._epoch,
+            "fresh": self._fresh_required,
+            "owner_fenced": a._owner.account_id in a._authority._fenced,
+        }
+
+    def _fence(self):
+        self._failed = True
+        self._stop.set()
+        if hasattr(self, "_adapter"):
+            self._adapter._killed = True
+            self._adapter._stops.set()
+
+    def _append(self, kind, payload):
+        try:
+            self._store.append(kind, payload, self._snapshot())
+            self._persisted = self._snapshot()
+        except BaseException:
+            self._fence()
+            raise
+
+    def _barrier(self, kind, **fields):
+        payload = {
+            "state": self._snapshot(),
+            "clocks": tuple(self._clocks),
+            "stops": tuple(self._stops),
+            **fields,
+        }
+        if self._replaying:
+            check(bool(self._markers))
+            expected_kind, expected = self._markers.pop(0)
+            check(kind == expected_kind and dumps(payload) == dumps(expected))
+            self._persisted = self._snapshot()
+        else:
+            self._append(kind, payload)
+
+    def _order(self, order_id):
+        found = [
+            e.prepared for e in self._adapter._entries.values() if e.prepared.order_id == order_id
+        ]
+        check(len(found) == 1, FakeCode.AUTHORIZATION)
+        return found[0]
+
+    def _invoke(self, command, args):
+        a = self._adapter
+        if command == "prepare":
+            value = a.prepare(*args)
+            self._barrier("PREPARED")  # Acceptance/key/reservations commit together.
+            return value
+        if command == "authorize":
+            p = a.authorize(self._order(args[0]), args[1])
+            self._next_handle += 1
+            self._handles[self._next_handle] = p
+            return self._next_handle
+        if command == "dispatch":
+            check(args[1] in self._handles, FakeCode.AUTHORIZATION)
+            return a.dispatch(self._order(args[0]), self._handles[args[1]])
+        if command == "refresh":
+            p = self._order(args[0])
+            entry = a._entry(p)
+            if entry.claimed and entry.handoff_at is None:
+                if args[1] is None:
+                    return entry.result  # No trustworthy simulated handoff evidence: no query.
+                utc(args[1])
+                check(p.prepared_at <= args[1] <= self._read_clock())
+                entry.handoff_at = args[1]
+            return a.refresh(p)
+        if command == "kill":
+            check(args[0] is True or not self._fresh_required, FakeCode.STALE)
+            with self._control:
+                if not args[0]:
+                    if self._replaying:
+                        check(bool(self._rearm_queue))
+                        allowed = self._rearm_queue.popleft()
+                    else:
+                        allowed = self._waiting_stops == 0
+                    self._rearms.append(allowed)
+                    check(allowed, FakeCode.STOPPED)
+                a.set_kill_switch(args[0])
+                if not args[0]:
+                    self._stop.clear()
+        elif command == "revoke":
+            check(args[0] in self._handles, FakeCode.AUTHORIZATION)
+            a.revoke(self._handles[args[0]])
+            a.set_kill_switch(True)
+        elif command == "context":
+            a.change_context(policy_version=args[0], session=args[1])
+        elif command == "fence_owner":
+            a._authority.revoke(self._binding.account_id)
+            a.set_kill_switch(True)
+        elif command == "account":
+            check(type(args[0]) is AccountState)
+            old, new = a._risk._account, args[0]
+            check(not a._needs_baseline and not a._protocol_fault, FakeCode.STOPPED)
+            # This is freshness renewal, NOT a fill/balance reconciliation import.
+            check(
+                (old.cash, old.buying_power, old.holdings)
+                == (new.cash, new.buying_power, new.holdings),
+                FakeCode.INVALID,
+            )
+            a._risk.update_account(new)
+            a._fresh(a._now())
+            self._fresh_required = False
+        elif command == "restart":
+            self._epoch += 1
+            self._handles.clear()
+            a._permits.clear()
+            a._revoked.clear()
+            a._revision += 1
+            self._fresh_required = True
+            a.set_kill_switch(True)
+            # A new process incarnation is never an old permit or owner lease.
+            authority = FakeOwnershipAuthority()
+            owner = authority.claim(
+                self._binding.account_id,
+                self._binding.database_id,
+                f"incarnation-{self._epoch}",
+                self._epoch,
+                a._session.cutoff_at,
+            )
+            if a._owner.account_id in a._authority._fenced:
+                authority.revoke(self._binding.account_id)
+            authority._attach(owner)
+            a._authority, a._owner = authority, owner
+        else:
+            check(False)
+        return None
+
+    def _run(self, command, args):
+        try:
+            return {"value": self._invoke(command, args), "error": None}
+        except FakeError as error:
+            return {"value": None, "error": error.code}
+
+    def _operate(self, command, args):
+        with self._lock:
+            if not self._ready or self._failed or self._closed:
+                raise StorageError()
+            check(command in COMMANDS)
+            self._start_trace()
+            try:
+                self._append("START", {"command": command, "args": args})
+                outcome = self._run(command, args)
+                if self._failed:
+                    raise StorageError()
+                self._append(
+                    "DONE",
+                    {
+                        "outcome": outcome,
+                        "state": self._snapshot(),
+                        "clocks": tuple(self._clocks),
+                        "stops": tuple(self._stops),
+                        "rearms": tuple(self._rearms),
+                    },
+                )
+            except BaseException as error:
+                self._fence()
+                if not isinstance(error, Exception):
+                    raise
+                raise StorageError() from None
+            if outcome["error"] is not None:
+                raise FakeError(outcome["error"])
+            return outcome["value"]
+
+    def _replay(self, entries):
+        cursor = 0
+        while cursor < len(entries):
+            kind, start = entries[cursor]
+            check(kind == "START" and set(start) == {"command", "args"})
+            check(start["command"] in COMMANDS and type(start["args"]) is tuple)
+            cursor += 1
+            markers = []
+            while cursor < len(entries) and entries[cursor][0] in ("PREPARED", "BROKER"):
+                markers.append(entries[cursor])
+                cursor += 1
+            if cursor == len(entries):
+                self._persisted = markers[-1][1]["state"] if markers else self._snapshot()
+                return start, markers
+            kind, done = entries[cursor]
+            cursor += 1
+            if kind == "INTERRUPTED":
+                self._apply_interrupted(start, markers)
+                check(dumps(self._snapshot()) == dumps(done["state"]))
+                self._persisted = self._snapshot()
+                continue
+            check(kind == "DONE" and set(done) == {"outcome", "state", "clocks", "stops", "rearms"})
+            self._start_trace()
+            self._clock_queue, self._stop_queue = deque(done["clocks"]), deque(done["stops"])
+            self._rearm_queue = deque(done["rearms"])
+            self._markers = markers.copy()
+            broker = [p for k, p in markers if k == "BROKER"]
+            # A separate private playback fake. Never submit to the caller's broker.
+            response = broker[0]["response"] if broker else FakeFailure.TIMEOUT
+            if broker and response is None:
+                response = object()  # None is the concrete fake's default-acceptance sentinel.
+            playback = FakeExecutionTransport(
+                (FakeStep(response),), (FakeStep(response if broker else None),)
+            )
+            self._adapter._transport = playback
+            actual = self._run(start["command"], start["args"])
+            check(
+                not self._clock_queue
+                and not self._stop_queue
+                and not self._rearm_queue
+                and not self._markers
+            )
+            check(dumps(actual) == dumps(done["outcome"]))
+            check(dumps(self._snapshot()) == dumps(done["state"]))
+            self._persisted = self._snapshot()
+        return None
+
+    def _apply_interrupted(self, start, markers):
+        command, args = start["command"], start["args"]
+        check(len(markers) <= 2)
+        if not markers:
+            if command == "refresh":
+                # A query may have observed a change before its evidence commit.
+                # Retain prior facts, but do not leave a stale confirmation usable.
+                entry = self._adapter._entry(self._order(args[0]))
+                self._adapter._unknown(entry, FakeCode.UNCERTAIN)
+            return  # No acceptance or dispatch barrier committed; no external handoff possible.
+        first_kind, first = markers[0]
+        if command == "prepare":
+            check(len(markers) == 1 and first_kind == "PREPARED")
+            self._start_trace()
+            self._clock_queue = deque(first["clocks"])
+            self._stop_queue = deque(first["stops"])
+            self._markers = markers.copy()
+            result = self._run(command, args)
+            check(
+                result["error"] is None
+                and not self._clock_queue
+                and not self._stop_queue
+                and not self._markers
+            )
+            return
+        if command == "dispatch":
+            check(first_kind == "PREPARED")
+            entry = self._adapter._entry(self._order(args[0]))
+            check(first["clocks"] and first["clocks"][-1] == first["state"]["last_at"])
+            prior = self._adapter._last_at
+            for at in first["clocks"]:
+                utc(at)
+                check(prior is None or at >= prior)
+                prior = at
+            entry.claimed = True
+            self._adapter._last_at = first["state"]["last_at"]
+            check(dumps(self._snapshot()) == dumps(first["state"]))
+        else:
+            check(command == "refresh" and first_kind == "BROKER")
+            entry = self._adapter._entry(self._order(args[0]))
+        broker = [p for k, p in markers if k == "BROKER"]
+        if broker:
+            check(len(broker) == 1)
+            evidence = broker[0]
+            saved_entry = next(
+                e for e in evidence["state"]["entries"] if e["prepared"].order_id == args[0]
+            )
+            utc(evidence["at"])
+            check(self._adapter._last_at <= evidence["state"]["last_at"] <= evidence["at"])
+            check(saved_entry["handoff_at"] is not None)
+            check(entry.prepared.prepared_at <= saved_entry["handoff_at"] <= evidence["at"])
+            entry.handoff_at = saved_entry["handoff_at"]
+            self._adapter._last_at = evidence["state"]["last_at"]
+            check(dumps(self._snapshot()) == dumps(evidence["state"]))
+            self._start_trace()
+            self._clock_queue = deque([evidence["at"]] if entry.quarantine is None else [])
+            # The raw response was committed, but unvalidated: validate it now.
+            FakeExecutionAdapter._observe(self._adapter, entry, evidence["response"])
+            check(not self._clock_queue)
+        else:
+            self._adapter._unknown(entry, FakeCode.UNCERTAIN)
+
+    def _recover_interrupted(self, start, markers):
+        self._replaying = True
+        self._apply_interrupted(start, markers)
+        self._replaying = False
+        self._append("INTERRUPTED", {"state": self._snapshot()})
+
+    def prepare(self, intent: OrderIntent, idempotency_key: str) -> PreparedOrder:
+        return self._operate("prepare", (intent, idempotency_key))
+
+    def authorize(self, order: PreparedOrder, approval: OperatorApproval) -> FakePermit:
+        with self._lock:
+            number = self._operate("authorize", (order.order_id, approval))
+            return self._handles[number]
+
+    def _handle(self, permit):
+        check(type(permit) is FakePermit, FakeCode.AUTHORIZATION)
+        numbers = [n for n, p in self._handles.items() if p is permit]
+        check(len(numbers) == 1, FakeCode.AUTHORIZATION)
+        return numbers[0]
+
+    def dispatch(self, order: PreparedOrder, permit: FakePermit):
+        with self._lock:
+            return self._operate("dispatch", (order.order_id, self._handle(permit)))
+
+    def refresh(self, order: PreparedOrder):
+        with self._lock:
+            # Only the retained concrete fake's actual sent-list is handoff evidence.
+            receipt = None
+            for request in self._adapter._transport.requests:
+                if request.account_id == self._binding.account_id and request.order == order:
+                    check(receipt is None, FakeCode.CONFLICT)
+                    receipt = request.at
+            return self._operate("refresh", (order.order_id, receipt))
+
+    def set_kill_switch(self, enabled: bool):
+        check(type(enabled) is bool)
+        if enabled:
+            self._request_stop()
+        try:
+            self._operate("kill", (enabled,))
+        finally:
+            if enabled:
+                self._finish_stop()
+
+    def _request_stop(self):
+        with self._control:
+            self._waiting_stops += 1
+            self._stop.set()
+
+    def _finish_stop(self):
+        with self._control:
+            self._waiting_stops -= 1
+
+    def revoke(self, permit: FakePermit):
+        self._request_stop()
+        try:
+            with self._lock:
+                self._operate("revoke", (self._handle(permit),))
+        finally:
+            self._finish_stop()
+
+    def change_context(self, *, policy_version: str, session: SessionWindow):
+        self._request_stop()
+        try:
+            self._operate("context", (policy_version, session))
+        finally:
+            self._finish_stop()
+
+    def fence_owner(self):
+        self._request_stop()
+        try:
+            self._operate("fence_owner", ())
+        finally:
+            self._finish_stop()
+
+    def refresh_account(self, account: AccountState):
+        self._operate("account", (account,))
+
+    @property
+    def orders(self) -> tuple[PreparedOrder, ...]:
+        with self._lock:
+            return tuple(e.prepared for e in self._adapter._entries.values())
+
+    def result(self, order: PreparedOrder):
+        with self._lock:
+            return self._adapter._entry(self._order(order.order_id)).result
+
+    def reservation(self, order: PreparedOrder):
+        with self._lock:
+            return self._adapter.reservation(self._order(order.order_id))
+
+    @property
+    def kill_switch(self) -> bool:
+        return self._stop.is_set() or self._adapter.kill_switch or self._closed or self._failed
+
+    @property
+    def recovery_required(self) -> bool:
+        with self._lock:
+            return (
+                self._closed
+                or self._failed
+                or not self._ready
+                or self._fresh_required
+                or self._adapter._blocked()
+                or self._binding.account_id in self._adapter._authority._fenced
+            )
+
+    def audit_json(self) -> str:
+        with self._lock:
+            report = json.loads(self._adapter.audit_json())
+            report["durable"] = True
+            report["profile"] = PROFILE
+            report["recovery_required"] = self.recovery_required
+            return json.dumps(report, sort_keys=True)
+
+    def close(self):
+        with self._lock:
+            self._closed, self._ready = True, False
+            self._stop.set()
+            self._store.close()
+
+    def __enter__(self):
+        check(not self._closed)
+        return self
+
+    def __exit__(self, *args):
+        self.close()

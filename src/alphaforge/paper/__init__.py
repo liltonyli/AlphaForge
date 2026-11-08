@@ -3,6 +3,7 @@
 from alphaforge.paper.broker import Broker, FailureMode, MockBroker
 from alphaforge.paper.core import OfflinePaperCore
 from alphaforge.paper.durable import DurablePaperCore
+from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
 from alphaforge.paper.models import (
     AccountState,
     AuditEntry,
@@ -27,6 +28,8 @@ __all__ = [
     "BrokerEvent",
     "Code",
     "DurablePaperCore",
+    "DurableExecutionCore",
+    "ExecutionBinding",
     "FailureMode",
     "FaultKind",
     "Holding",
