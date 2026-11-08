@@ -153,7 +153,11 @@ class DurablePaperCore:
         return lambda *args: self._broker_call(name, args)
 
     def _snapshot(self) -> dict:
-        core, broker = self._core, self._broker
+        return self._capture(self._core, self._broker, self._unresolved_transport)
+
+    @staticmethod
+    def _capture(core: OfflinePaperCore, broker: MockBroker, unresolved: bool) -> dict:
+        """Shared exact risk/Mock checkpoint; contains no execution transport state."""
         return {
             "orders": core.orders,
             "audit": core.audit,
@@ -173,7 +177,7 @@ class DurablePaperCore:
             "mock_events": broker.events,
             "mock_submit_calls": broker.submit_calls,
             "mock_failure": broker._failure,
-            "unresolved_transport": self._unresolved_transport,
+            "unresolved_transport": unresolved,
         }
 
     def _append(self, kind: str, payload: dict) -> None:

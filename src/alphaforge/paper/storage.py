@@ -56,11 +56,15 @@ class StateStore:
     filesystem sandbox or cryptographically authenticated evidence store.
     """
 
-    def __init__(self, path: Path, *, create: bool, timeout: float) -> None:
+    def __init__(
+        self, path: Path, *, create: bool, timeout: float, execution: bool = False
+    ) -> None:
         self._connection = None
         self._lease = None
         self._closed = False
         try:
+            require(type(execution) is bool)
+            self._version = 2 if execution else VERSION
             require(type(timeout) in (float, int) and 0 <= timeout <= 5)
             self.path = Path(path).absolute()
             require(self.path.suffix == ".sqlite3")
@@ -105,7 +109,7 @@ class StateStore:
             self._connection.execute("BEGIN IMMEDIATE")
             for statement in SCHEMA:
                 self._connection.execute(statement)
-            self._connection.execute(f"PRAGMA user_version = {VERSION}")
+            self._connection.execute(f"PRAGMA user_version = {self._version}")
             self._connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._connection.execute("INSERT INTO header VALUES (1, ?)", (dumps(header),))
             self._connection.execute("INSERT INTO checkpoint VALUES (1, ?)", (dumps(state),))
@@ -120,7 +124,7 @@ class StateStore:
     def _rows(self):
         self._check_path()
         c = self._connection
-        require(c.execute("PRAGMA user_version").fetchone()[0] == VERSION)
+        require(c.execute("PRAGMA user_version").fetchone()[0] == self._version)
         require(c.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID)
         actual = tuple(
             r[0]

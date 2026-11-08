@@ -1,5 +1,142 @@
 # Progress
 
+## B3-C audit remediation — interrupted malformed responses, 2026-11-08
+
+Started clean on `feature/phase3bb3c-durable-execution` at audited commit
+`66686e8561591844deb77caca2b4dc6b668356e4`. The independent Medium finding was
+reproduced before editing through both dispatch and refresh: a crash after BROKER
+commit and before validation made two successive opens raise StorageError, with
+one fake send and unchanged 200+1 reservations. Two targeted regression cases
+failed against that implementation before the correction.
+
+The interrupted reducer queued a validation clock for a malformed response whose
+type check returns before sampling the clock. The unused clock failed the replay
+assertion. Malformed outcomes now have an explicit closed versioned response tag;
+legacy schema-v2 None markers remain supported without rewriting journal bytes or
+hashes. Unknown encodings remain storage corruption. Interrupted replay supplies
+clock evidence only to typed, nonquarantined observations. No exception suppression,
+acknowledgment fabrication, reservation release or resend is introduced.
+
+40 new offline cases cover dispatch/query interruptions before confirmation, invalid
+objects and invalid typed responses, three consecutive restarts, preserved IDs/keys
+and 200+1 reservations, legacy completed/interrupted records and original hash
+prefixes, accepted/rejected/replacement responses, unknown types/tag versions even
+with recomputed hashes, and failure before/after the repair commit. Independent
+stdin reproductions now recover both original cases on three consecutive opens as
+MALFORMED/POTENTIALLY_SENT, with Kill Switch on and one original fake send only.
+Existing crash-window A-G and corruption tests remain in the validation scope.
+
+Final verification against frozen implementation source:
+
+- Durable execution: **119 passed, 1 existing warning, 4.66 seconds**.
+- Combined durable/fake/core/read-only/reconciliation: **875 passed, 1 existing
+  warning, 8.96 seconds**.
+- Full offline regression: **1919 passed, 2110 existing warnings, 73.82 seconds**,
+  preserving all 1879 prior tests. The warnings remain the existing
+  exchange_calendars/NumPy generic-timedelta deprecations, without suppression.
+- Ruff lint and format passed (**100 Python files**), as did `git diff --check`,
+  Markdown fence checks and review of the exact four changed files.
+
+The independent original dispatch and refresh reproductions also passed with
+actual child-process `os._exit` immediately after the malformed BROKER commit:
+three subsequent opens each returned inspectable quarantine with zero replay
+sends and full 200+1 reservations. Unknown tag/type/version records with independently
+recomputed hash chains were rejected on repeated opens without modifying DB bytes.
+Supported legacy None records retained their original header/journal/hash prefix.
+Repair commit failures before or after persistence remained safely recoverable.
+
+Commands used the committed environment via `PYTHONPATH=src`,
+`UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache uv run --offline --no-sync` and the
+existing Ruff executable; no dependency or lockfile changes were needed. Changes
+are limited to durable execution response/replay, its tests and documentation.
+No credentials, network, historical admission, ledger, strategy, risk implementation
+or real execution integration is involved. Local single-instance/filesystem and
+no-balance-import limitations remain; quarantine cannot be cleared by a plausible
+later query. Independent review of this repair is required before PR #16 approval;
+no new external approval is claimed, and no push, PR, merge or B3-D/E implementation
+was performed.
+
+## Phase 3B-B3-C — durable offline execution integration, 2026-11-08
+
+Started on clean macOS main `cd76da316b82ab7c12282a9ce5f65f012032c1a4`, fetched
+origin/main at that same commit and created `feature/phase3bb3c-durable-execution`.
+The main push CI [run 42471330238](https://github.com/liltonyli/AlphaForge/actions/runs/42471330238)
+was completed/success. This milestone is strictly offline and creates no Paper
+network execution path or trading authorization.
+
+Implemented `DurableExecutionCore` and operator-retained `ExecutionBinding` using
+the existing fake adapter, `DurablePaperCore` risk checkpoint representation,
+StateStore and exact typed codec. There is one existing risk/reservation oracle;
+no second ledger or new economic lifecycle machine. Changes to existing runtime
+modules are limited to a no-op pre-dispatch persistence seam before final checks,
+shared checkpoint capture, additional closed codec types, explicit v2 SQLite
+profile selection and public exports. Legacy v1 storage/replay remains unchanged.
+
+Acceptance commits intent/key/client identity, reservation and checkpoint together.
+Dispatch commits its consumed attempt before handoff, then resamples the clock and
+rechecks authorization, owner, session, policy, freshness and priority stop. Safe
+raw response evidence commits before validation. Completed and interrupted commands
+are replayed and compared to journal checkpoints/order rows; replay uses a private
+fake, never the caller's external fake broker. SQLite and transport are not atomic.
+An interrupted dispatch without response evidence remains POTENTIALLY_SENT with
+full reservations. An interrupted query with no committed observation retains prior
+facts but becomes uncertain. Captured unvalidated responses are validated during
+recovery. A repair is itself journaled and tested across further restarts.
+
+Restart advances the local incarnation, invalidates old opaque permits, preserves
+consumed consent IDs, enables Kill Switch and requires compatible fresh snapshots
+and explicit operator rearm. Stop/revoke/context/owner controls latch before waiting
+for the writer; pending stops cannot be cleared by rearming. Query-only uncertainty
+can resolve using supported matching fake evidence, never by blind submission.
+Unknown exact handoff requires the retained concrete fake's actual matching sent
+record; if the fake broker was lost in a process crash and no receipt survived,
+the order stays unresolved. Any fill/terminal/protocol/replacement activity retains
+full cash/share/fee reservations; balance import and automatic release are absent.
+
+79 new offline cases cover every requested crash window, five real child-process
+`os._exit`/SQLite rollback scenarios, duplicate keys and sends, concurrent capacity,
+stop/revocation/context/owner changes, transaction latency past authorization expiry,
+pre-handoff acknowledgements, malformed replies, Decimal/quantity boundaries,
+contradictory/unverified observations, coherent partial/cancel/duplicate histories,
+interrupted quarantine, schema/profile corruption, file ownership/path conflicts,
+copied-path rejection, old permits, fresh-input gates and safe diagnostic output.
+Numerical assertions independently check 200+1 and 300+1 reservations, and exact
+99.123456+99.765432=198.888888 gross notional with .10+.10=.20 fees; observations
+do not book those amounts again or release original risk capacity.
+
+Final verification against frozen source:
+
+- New durable execution tests: **79 passed, 1 existing warning, 3.27 seconds**.
+- Combined durable/fake/core/read-only/reconciliation tests: **835 passed,
+  1 existing warning, 7.38 seconds**.
+- Full offline regression: **1879 passed, 2110 warnings, 72.60 seconds**, preserving
+  all 1800 original tests unchanged. Existing exchange_calendars/NumPy generic
+  timedelta deprecations remain unsuppressed.
+- Ruff lint and format passed (**100 Python files**); documentation local links,
+  fenced blocks, changed-file scope/size/private-key markers and `git diff --check`
+  passed. `.env` was checked as ignored without opening it; no database/evidence
+  artifact or existing test modification is included.
+
+The first full run had 1877 passes and one provenance-integrity failure because
+implementation source was edited during that run; that guard was not weakened.
+The successful final run used
+`PYTHONPATH=src UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache uv run --offline --no-sync python -m pytest -q`.
+All verification uses `PYTHONPATH=src` explicitly: the
+initial local environment contained an older noneditable package, and macOS hidden
+flags on editable `.pth` files make implicit import resolution unreliable here.
+The project was rebuilt using only existing offline uv cache; no dependency/lockfile
+or CI configuration changed, and no new package download was performed.
+
+Limitations: canonical single-instance/operator binding is not account-wide fencing;
+whole-file rollback at the original path requires an independent watermark and is
+unsupported. No restored/copied registration takeover, NFS/power-loss certification,
+remote exactly-once claim, broker idempotency, fee/correction/rebate support or
+ledger import is added. Full replay/checkpoints grow with history and retain the
+existing 16 MB codec cap. Recommend independent B3-D review of normal/interrupted
+reducers, journal/response binding, lock ordering, receipt recovery, profile isolation
+and copied-state assumptions before any further stage. No B3-D/E implementation,
+credentials, Alpaca calls, spending, push, PR or merge occurred in this milestone.
+
 ## Phase 3B-B3-B — retain unverified execution evidence, 2026-11-08
 
 Started clean at `7574e3e429fff51fbf9aa7ebeb112fdfd481d4d6` on

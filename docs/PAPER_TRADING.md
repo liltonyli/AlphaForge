@@ -1,5 +1,146 @@
 # Paper observation and offline order core
 
+## Phase 3B-B3-C: durable offline execution coordination
+
+`paper.DurableExecutionCore` combines the audited fake adapter with the existing
+SQLite `StateStore`, typed codec, and `DurablePaperCore` checkpoint representation.
+It **does not** call `DurablePaperCore.submit()` and then submit the order again.
+There is one reservation/risk oracle: the adapter's existing `OfflinePaperCore`
+and concrete `MockBroker`. The Mock acknowledgement used by this private oracle
+is not evidence that the separate fake execution transport accepted anything.
+No second ledger, fill settlement, balance importer or broker HTTP client is added.
+
+### Public contract and registration
+
+| Interface | Contract |
+| --- | --- |
+| `ExecutionBinding.new(path, account_uuid)` | Operator-retained synthetic database UUID, canonical path and account binding; retain it separately and supply it on open |
+| `DurableExecutionCore.create(path, binding=..., account=..., limits=..., policy_version=..., session=..., clock=..., transport=...)` | New SQLite file, explicit synthetic inputs, exact concrete fake transport only; starts killed |
+| `DurableExecutionCore.open(path, binding=..., clock=..., transport=...)` | Validate schema, hashes, full deterministic replay and materialized reservations; never query or dispatch to the supplied transport during open; invalidate authorizations and require fresh input |
+| `prepare(intent, key)` / `authorize(order, approval)` / `dispatch(order, permit)` | Existing risk, stable identity, scoped opaque consent and last-chance gate; acceptance and consent records are durable before returning |
+| `refresh(order)` | Explicit fake query only; never submit, clear Kill Switch or release a handed-off reservation |
+| `refresh_account(account)` | Freshness renewal with increasing revision and correct Mock sequence; cash, buying power and holdings must equal the prior baseline; no possible fills/protocol faults allowed |
+| `set_kill_switch(...)`, `revoke(permit)`, `change_context(...)`, `fence_owner()` | Serialized durable controls; stop/revocation/context/owner requests latch before waiting for the writer; pending stops prevent rearm |
+| `orders`, `result(order)`, `reservation(order)`, `recovery_required`, `audit_json()` | Immutable views and safe diagnostic codes; `trading_authorized` remains false |
+
+Binding is a **trusted operator assumption**, not an unforgeable account capability.
+Open rejects symlink/changed paths and mismatched database/account registrations.
+The existing lifetime file lease excludes cooperating processes on the same
+canonical database. It does not exclude independently created databases or new
+registrations for the same account. Unmodified copies at another path are rejected;
+whole-file rollback at the original path cannot be detected without an independent
+non-rollback watermark. Restored backups, independently copied/edited registrations,
+multi-host operation and parallel account owners are unsupported and must not be
+used. There is no automatic clone takeover, registration discovery or live mode.
+
+### Transactions and replay
+
+SQLite **user_version 2**, profile `offline-fake-execution-v1`, deliberately rejects
+legacy `DurablePaperCore` v1 files; v1 continues to use its original code path and
+encoding. No automatic migration is provided. Both profiles use the existing
+header, hash-linked journal, checkpoint and unique-key order tables. Each append
+atomically commits its journal record, exact checkpoint, order identities and
+financial reservations using `BEGIN IMMEDIATE`, rollback journaling and
+`synchronous=FULL`. These are ordinary local-filesystem guarantees, not verified
+power-loss/NFS guarantees or authenticated evidence against a malicious local user.
+
+The journal uses existing START / PREPARED / BROKER / DONE / INTERRUPTED kinds.
+START identifies the operation; the surrounding operation determines PREPARED's
+meaning. For `prepare`, PREPARED commits accepted intent/key/client identity and
+reservations. For `dispatch`, PREPARED commits a consumed dispatch attempt before
+any fake handoff. A dispatch PREPARED alone means **POTENTIALLY_SENT on recovery**,
+even if a live test later demonstrates that no send occurred. Live proven denial
+records NOT_SENT and releases only the unsent shadow reservation in DONE. A crash
+before that DONE cannot inherit the volatile release.
+
+BROKER preserves a structurally safe raw synthetic response, acquisition/validation
+clock and pre-validation checkpoint. Invalid arbitrary objects use a fixed malformed
+outcome, encoded explicitly as `{"kind":"malformed-response","version":1}` in
+the response field. This closed tag cannot be a typed broker observation. Unknown
+tags/versions, extra fields and other response types are corrupt records, even if
+their hashes match. The arbitrary malformed response body is never persisted.
+Existing schema-v2 `None` malformed markers remain readable; the original journal
+bytes/hashes are preserved and only their outcome meaning is compared during
+replay. Downgrading to a reader that predates the explicit encoding is unsupported.
+Neither encoding authorizes default fake acceptance or a fabricated final state.
+
+An interrupted malformed response recovers as MALFORMED/POTENTIALLY_SENT, retaining
+the existing identity/key, full reservations and sticky quarantine. Its inherited
+validator returns before reading a clock, so interrupted replay queues a validation
+timestamp only for a typed observation that is not already quarantined. Repairs
+are journaled and survive further restarts; an interrupted repair commit can be
+retried by opening the database, without resubmitting the order. Schema, hash,
+checkpoint and typed-outcome corruption still reject open rather than repairing
+untrusted storage. DONE binds the validated result and post-state. Unverified/contradictory
+typed observations remain in the journal; the adapter separately retains its
+consistent-history tuple and sticky quarantine. Full replay executes the same
+risk/lifecycle/authorization validation against a **private playback fake** and
+compares every checkpoint, result, clock/control trace and order row. It never
+submits to or reconstructs the caller's external fake broker as a recovered broker.
+An interrupted operation is conservatively repaired and the repair is journaled.
+Missing/invalid/incompatible records, mismatches or storage errors fail closed.
+
+There is no transaction across SQLite and the fake transport. Journal commits occur
+before transport and after observation. All possibly blocking dispatch locks are
+acquired before the durable dispatch barrier; the inherited final clock, expiry,
+owner, policy, session, freshness and stop checks run **after** that SQLite commit.
+The existing sent-list append remains the fake handoff boundary. A stop admitted
+first denies handoff; a stop after admission cannot recall the request. This is not
+a guarantee against process suspension between a final clock read and handoff.
+Lock order is coordinator writer -> fake transport -> adapter gate -> authority;
+the small stop-control lock never waits for the writer. Public controls only latch
+before writer acquisition, and no public operation acquires these locks in reverse.
+
+### Crash-window matrix
+
+| Window | Durable evidence / restart outcome | Reservations and recovery |
+| --- | --- | --- |
+| A: before acceptance commits | No accepted key; incomplete START discarded | No reservation; fresh input, new consent and explicit rearm required |
+| B: after acceptance, before dispatch preparation | Accepted PREPARED/key survives; no dispatch claim | Full reservation; new consent after restart, no automatic dispatch |
+| C: after dispatch PREPARED, before handoff | Claimed attempt becomes POTENTIALLY_SENT | Full reservation, no retry; absence from a query cannot prove NOT_SENT |
+| D: fake broker accepted, response not recorded | Same conservative uncertainty | Same identity, full reservation; explicit query with retained simulated handoff evidence only |
+| E: response committed, confirmation unfinished | Revalidate captured response; persist repair | Confirm only coherent identity/economics/clock evidence; malformed/uncertain stays fenced |
+| F: partial-fill/cancel observation persistence interrupted | Replay committed observations; revalidate committed raw response; a query interrupted before evidence commit retains prior facts but becomes uncertain | No double application and no release; partial/terminal activity still needs a compatible balance-import contract |
+| G: unresolved/contradictory evidence at restart | Uncertainty/quarantine survives; unsupported replacement remains isolated | Kill ON, no new submission, no blind retry |
+
+An uncertain attempt lacking a durable exact handoff timestamp cannot be made
+confirmed using a caller's status label. `refresh()` can recover that timestamp
+only from the retained concrete fake transport's actual matching sent-list entry.
+If the fake broker was lost with the process, this evidence is unavailable:
+refresh stays uncertain without querying/resending. If an exact handoff was
+already durable, a new authored query can resolve an ordinary lost response.
+These are simulation evidence rules, not real broker timestamp or reconciliation
+guarantees. A future external broker requires a reviewed query/identity/clock and
+durable evidence contract, not fabricated sent-list records.
+
+### Restart, accounting and limits
+
+Every open advances the local incarnation, kills submissions, invalidates all old
+opaque permits and preserves consumed consent IDs. It requires compatible fresh
+account/quote inputs plus explicit operator rearm and new consent. A query never
+does these steps automatically, and a scoped reconciliation MATCHED is never input
+to this authorization path. An unresolved dispatch cannot be authorized again.
+
+All handed-off cash/share/fee reservations remain at their full original bound,
+including terminal observations. Possible fills, unknown/replacement states and
+contradictions block further preparation. There is deliberately no automatic
+cash/position mutation or terminal-reservation release: those need a reviewed
+balance/fee reconciliation importer. For example, partial gross amounts 99.123456
+and 99.765432 sum exactly to 198.888888; fee totals remain exact Decimals. Observing
+these cumulative amounts does not debit a second ledger or create available cash.
+Supported unchanged-balance zero-fill recovery can explicitly resume under the
+original conservative reservations. Rebates, corrections and reordered cumulative
+status snapshots remain unsupported as in B3-B.
+
+Remaining limits: local trusted single-instance ownership; no remote exactly-once
+promise; no broker-side idempotency; no independent authenticity from SHA-256;
+full replay/checkpoints grow with history and codec records are capped at 16 MB.
+No compaction, ledger importer or automatic release is implemented. B3-D must audit
+both incomplete-command reducers and normal replay, crash/stop interleavings,
+clock traces, profile isolation, copied-state assumptions and receipt recovery.
+B3-E remains blocked: no network execution transport or real Paper authorization
+exists in B3-C.
+
 ## Phase 3B-B3-B: isolated fake execution experiment
 
 `paper.fake_execution.FakeExecutionAdapter` implements the offline subset of the

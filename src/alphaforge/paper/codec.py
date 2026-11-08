@@ -7,6 +7,19 @@ from decimal import Decimal
 
 from alphaforge.backtesting.models import OrderRequest, Side
 from alphaforge.paper.broker import FailureMode
+from alphaforge.paper.fake_models import (
+    DispatchOutcome,
+    DispatchResult,
+    FakeClockDomain,
+    FakeCode,
+    FakeObservation,
+    Lifecycle,
+    OperatorApproval,
+    PreparedOrder,
+    Reservation,
+    SessionWindow,
+    Transmission,
+)
 from alphaforge.paper.models import (
     AccountState,
     AuditEntry,
@@ -34,9 +47,29 @@ RECORDS = {
         OrderRecord,
         PaperLimits,
         Quote,
+        DispatchResult,
+        FakeObservation,
+        OperatorApproval,
+        PreparedOrder,
+        Reservation,
+        SessionWindow,
     )
 }
-ENUMS = {cls.__name__: cls for cls in (Side, FailureMode, Code, OrderState, RecoveryPolicy)}
+ENUMS = {
+    cls.__name__: cls
+    for cls in (
+        Side,
+        FailureMode,
+        Code,
+        OrderState,
+        RecoveryPolicy,
+        DispatchOutcome,
+        FakeClockDomain,
+        FakeCode,
+        Lifecycle,
+        Transmission,
+    )
+}
 
 
 def _pack(value):
