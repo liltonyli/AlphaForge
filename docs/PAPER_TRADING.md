@@ -491,6 +491,40 @@ values; the separate unknown `local_history` explicitly prevents treating them
 as fully verified execution history. Missing remote fees and replacement lineage
 remain unknown regardless of local history consistency.
 
+Truncation does not erase financial facts already proved by the supplied Mock
+execution details. For each distinct fill whose cumulative quantity is no greater
+than the local snapshot's filled quantity, the comparison validates a lower
+bound. A consecutive predecessor in the supplied global sequence proves the
+exact execution delta. A suffix or gap proves only that the execution contains
+at least one whole share; its cumulative quantity must not be multiplied by its
+price as though it were the execution delta. Known minimum execution quantities
+times their recorded positive execution prices are summed. Any remaining shares
+contribute only the contract minimum positive price tick (`0.000001`) to the bound,
+not an invented observation. Interleaved known orders do not create a gap. Events
+with greater cumulative quantity belong after this snapshot and are excluded.
+
+Each eligible fill's fee is a distinct incremental charge under the existing
+`BrokerEvent` contract: nonnegative, cent-representable and required. Sum those
+known charges even when a gap makes execution quantities unknown. The snapshot's
+gross notional and fees cannot be below these bounds. For example, one known
+share costing 100 cannot be followed by a four-share total of 99; a known .50
+charge cannot become a total .25. Such contradictions return ERROR without
+surviving MATCHED findings, even if the remaining history is missing. Passing a
+bound does not establish exact totals or upgrade incomplete history to MATCHED.
+A caller-created default zero is an assertion of a zero Mock charge, not proof
+that an upstream provider reported a fee. Absent remote fees are never imported
+into this local field by the comparison layer.
+
+These bounds concern unsigned per-order **gross execution notional**, for either
+side. They make no claim about signed position cash flows, net sale proceeds,
+settlement balances, current prices, broker buying power or average-price trends.
+Rebates, negative fees, trade corrections/busts and other fee adjustments are not
+supported by the current Mock contract; they must not be coerced into zero fees
+or new fills. Malformed/unsupported typed local events fail closed as ERROR.
+Remote fees remain unobserved, and replacement lineage remains INDETERMINATE.
+A future correction/rebate contract requires separately reviewed applicability
+rules before these nonnegative incremental bounds can be used with it.
+
 Positions require explicit caller attestation of compatible whole-share long
 holding semantics and a fresh holdings timestamp. Equal quantities can establish
 only that those observed values agree. Differences/missing holdings remain unknown

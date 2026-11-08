@@ -1,5 +1,55 @@
 # Progress
 
+## Phase 3B-B2 — truncated-history financial lower bounds
+
+Started from clean audited `edf2352465ba3cbcb03af948e96c43c805784f31` on the
+existing `feature/phase3bb2-reconciliation` branch. The final scoped independent
+audit confirmed the original four cases fixed, but reproduced one remaining
+Medium issue: known earlier execution amounts/fees could contradict a later
+snapshot while being classified merely as incomplete history. Both independent
+cases and two new repository regressions failed before the production change.
+
+The comparison now checks mathematical lower bounds before incomplete-history
+classification. Only distinct typed Mock fill events whose cumulative quantity
+does not exceed the snapshot's filled quantity contribute. An uninterrupted
+predecessor establishes the exact execution delta; a suffix/gap establishes at
+least one whole share at the given execution price. Other shares contribute only
+the existing minimum positive price tick to the bound. This does not reconstruct
+missing executions or hold a historical price constant. Known incremental fees
+are summed independently of unknown execution deltas. Greater-quantity future
+events are excluded from the earlier snapshot's bounds. The existing isolated
+Decimal context is reused, without rounding the aggregate to hide differences.
+
+Both original cases now return ERROR with no surviving MATCHED findings: a known
+100 gross execution cannot produce a four-share total of 99; a known .50 charge
+cannot become a .25 total. Supported valid incomplete histories stay unknown;
+passing a bound never certifies exact history. The bound concerns unsigned
+per-order gross execution notional on either side, not cash/net proceeds. The
+existing Mock contract explicitly has whole shares, six-decimal positive prices,
+nonnegative incremental fees and no corrections/rebates. Missing mandatory typed
+details and unsupported corrections are never defaulted or silently accepted;
+remote fees and replacement lineage remain unverified. Caller-authored zero Mock
+fees do not prove an upstream provider supplied fee evidence.
+
+Verification adds **25 tests**, preserving all existing test bytes. Reconciliation
+tests: **154 passed**. Relevant reconciliation/core/durable/read-only adapter
+tests: **590 passed, 1 existing dependency warning**. The original independent
+audit scripts: **34 passed**, including all six historical/lower-bound cases and
+192 legitimate history-subset/snapshot combinations without false ERROR. New
+negative tests cover price changes, suffixes/gaps, cancellation, duplicate fills,
+future unconsumed events, unknown fees, unsupported corrections/rebates, BUY/SELL
+gross semantics and exact minimum-tick boundaries under precision/trap changes.
+Full offline regression: **1634 passed, 2110 warnings in 61.17 seconds**,
+preserving all original 1609 tests. Warnings remain the existing unsuppressed
+exchange_calendars/NumPy deprecations. Ruff lint and format checks passed for
+**93 files**, as did `git diff --check`.
+
+Production changes are confined to `reconciliation.py`; appended tests and paper/
+progress documentation are the other changes. No contracts/models, SQLite/core,
+broker adapter, ledger, strategy, historical admission gate or dependency changed.
+No credentials, authenticated requests, automatic imports, Kill Switch changes,
+push, PR or merge. An independent targeted review is recommended before approval.
+
 ## Phase 3B-B2 — local event evidence audit remediation
 
 Started from audited `3d4ac5e6afb69eb31c4b277e1bba4abddbc08240` on

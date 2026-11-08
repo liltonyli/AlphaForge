@@ -1022,3 +1022,180 @@ def test_complete_history_cannot_support_an_impossible_terminal_prefix(case):
     report = run(local(order, events=events))
     assert report.outcome is Outcome.ERROR
     assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+
+
+@pytest.mark.parametrize("contradiction", ["notional", "fees"])
+def test_astra_truncated_prefix_lower_bound_contradictions(contradiction):
+    # Independently known prefix: one execution costs $100 and charges $.50.
+    events = (
+        history_event(1, OrderState.SUBMITTED, 0),
+        history_event(2, OrderState.PARTIALLY_FILLED, 1, price="100", fee="0.50"),
+    )
+    amount, fees, average = (
+        ("99", "0.50", "24.75") if contradiction == "notional" else ("400", "0.25", "100")
+    )
+    order = replace(record(OrderState.FILLED, filled=4, notional=amount), fees=D(fees))
+    report = run(
+        local(order, events=events),
+        remote((remote_order(RemoteOrderStatus.FILLED, filled="4", average=average),)),
+    )
+    assert report.outcome is Outcome.ERROR
+    assert report.findings[0].code is FindingCode.INVALID
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+    assert not report.trading_authorized
+
+
+def lower_bound_history(form):
+    ack = history_event(1, OrderState.SUBMITTED, 0)
+    if form == "prefix":
+        return (ack, history_event(2, OrderState.PARTIALLY_FILLED, 1, price="100", fee="0.50"))
+    if form == "suffix":
+        return (history_event(5, OrderState.PARTIALLY_FILLED, 3, price="100", fee="0.50"),)
+    if form == "gap":
+        return (ack, history_event(3, OrderState.PARTIALLY_FILLED, 3, price="100", fee="0.50"))
+    return (
+        ack,
+        history_event(3, OrderState.PARTIALLY_FILLED, 2, price="1", fee="0.01"),
+        history_event(4, OrderState.FILLED, 4, price="100", fee="0.49"),
+    )
+
+
+@pytest.mark.parametrize("form", ["suffix", "gap", "after_gap"])
+@pytest.mark.parametrize("contradiction", ["notional", "fees"])
+def test_provable_execution_lower_bounds_survive_missing_predecessors(form, contradiction):
+    # A suffix/gap still proves at least one share at the recorded execution price.
+    # After a gap, consecutive cumulative quantities 2 -> 4 prove exactly two shares.
+    amount = "199" if form == "after_gap" else "99"
+    if contradiction == "fees":
+        amount = "400"
+    fees = "0.25" if contradiction == "fees" else "0.50"
+    order = replace(record(OrderState.FILLED, filled=4, notional=amount), fees=D(fees))
+    report = run(local(order, events=lower_bound_history(form)))
+    assert report.outcome is Outcome.ERROR
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+
+
+@pytest.mark.parametrize("form", ["prefix", "suffix", "gap", "after_gap"])
+def test_unknown_execution_deltas_are_not_replaced_with_cumulative_quantity(form):
+    # Possible independent histories: a single $100 execution, other shares at $.000001;
+    # or known $1 and 2*$100 executions plus one $.000001 share after a sequence gap.
+    amount = "201.000001" if form == "after_gap" else "100.000003"
+    order = replace(record(OrderState.FILLED, filled=4, notional=amount), fees=D("0.50"))
+    report = run(local(order, events=lower_bound_history(form)))
+    assert report.outcome is Outcome.INDETERMINATE
+    assert has(report, "local_history", Outcome.INDETERMINATE)
+    assert has(report, "fees", Outcome.INDETERMINATE)
+    assert not has(report, "local_history", Outcome.MATCHED)
+    assert not report.trading_authorized
+
+
+@pytest.mark.parametrize("side", [Side.BUY, Side.SELL])
+@pytest.mark.parametrize("contradiction", [False, True])
+def test_lower_bound_is_unsigned_gross_notional_not_signed_cash_or_net_proceeds(
+    side, contradiction
+):
+    # Prices may fall from $100 to $1: 100 + 3*1 = 103 remains valid for either side.
+    # SELL has a $1 limit, BUY a $100 limit; no cash/position balance enters the check.
+    order = replace(
+        record(OrderState.FILLED, filled=4, notional="99" if contradiction else "103"),
+        fees=D("0.50"),
+    )
+    order = replace(
+        order,
+        intent=replace(
+            order.intent,
+            request=OrderRequest("SPY", side, 4),
+            limit_price=D("1" if side is Side.SELL else "100"),
+        ),
+    )
+    rem = remote(
+        (
+            remote_order(
+                RemoteOrderStatus.FILLED,
+                filled="4",
+                average="24.75" if contradiction else "25.75",
+                side=side.value,
+            ),
+        )
+    )
+    report = run(local(order, events=lower_bound_history("prefix")), rem)
+    assert report.outcome is (Outcome.ERROR if contradiction else Outcome.INDETERMINATE)
+
+
+def test_later_unconsumed_executions_do_not_raise_the_earlier_snapshot_bound():
+    order = record(OrderState.PARTIALLY_FILLED, filled=1, notional="1")
+    events = (
+        history_event(1, OrderState.SUBMITTED, 0),
+        history_event(2, OrderState.PARTIALLY_FILLED, 1, price="1"),
+        history_event(3, OrderState.PARTIALLY_FILLED, 3, price="100", fee="1"),
+    )
+    report = run(local(order, events=events))
+    assert report.outcome is Outcome.INDETERMINATE
+    assert has(report, "local_event", Outcome.INDETERMINATE)
+    assert not has(report, "fill_average", Outcome.MATCHED)
+
+
+def test_distinct_execution_fees_are_known_even_when_execution_quantities_are_not():
+    events = (
+        history_event(5, OrderState.PARTIALLY_FILLED, 2, price="100", fee="0.25"),
+        history_event(7, OrderState.PARTIALLY_FILLED, 3, price="100", fee="0.30"),
+    )
+    # Both execution charges are known: .25 + .30 = .55, regardless of missing prices.
+    order = replace(record(OrderState.FILLED, filled=4, notional="400"), fees=D("0.50"))
+    assert run(local(order, events=events)).outcome is Outcome.ERROR
+
+
+def test_cumulative_status_update_is_not_counted_as_a_second_execution():
+    order = replace(record(OrderState.CANCELED, filled=1, notional="100"), fees=D("0.50"))
+    events = lower_bound_history("prefix") + (history_event(3, OrderState.CANCELED, 1),)
+    report = run(local(order, events=events))
+    assert has(report, "local_history", Outcome.MATCHED)
+    assert report.outcome is Outcome.INDETERMINATE
+    # An apparent repeated fill is not a supported cumulative-only status notification.
+    duplicate = events[:2] + (history_event(3, OrderState.PARTIALLY_FILLED, 1, price="100"),)
+    assert run(local(order, events=duplicate)).outcome is Outcome.ERROR
+
+
+@pytest.mark.parametrize(
+    "unsupported", ["missing_fee", "rebate", "correction_state", "price_correction"]
+)
+def test_unsupported_fee_and_correction_semantics_are_never_coerced(unsupported):
+    order = replace(record(OrderState.FILLED, filled=4, notional="400"), fees=D("0.50"))
+    events = lower_bound_history("prefix")
+    loc = local(order, events=events)
+    if unsupported == "missing_fee":
+        object.__setattr__(events[-1], "fee", None)
+    elif unsupported == "rebate":
+        object.__setattr__(events[-1], "fee", D("-0.50"))
+    elif unsupported == "correction_state":
+        object.__setattr__(events[-1], "state", "CORRECTED")
+    else:
+        # Same cumulative qty with a revised price is an unsupported correction,
+        # not a new distinct execution. Real correction support requires a new contract.
+        loc = replace(
+            loc, events=events + (history_event(3, OrderState.PARTIALLY_FILLED, 1, price="99"),)
+        )
+    report = run(loc)
+    assert report.outcome is Outcome.ERROR
+    assert not any(f.outcome is Outcome.MATCHED for f in report.findings)
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_lower_bound_minimum_tick_is_exact_under_low_decimal_precision(valid):
+    from decimal import Inexact
+
+    # One known share at 99.123456 plus three unknown whole-share fills:
+    # the model's six-decimal positive price minimum gives a bound of 99.123459.
+    amount = "99.123459" if valid else "99.123458"
+    order = replace(record(OrderState.FILLED, filled=4, notional=amount), fees=D("0.50"))
+    events = (
+        history_event(1, OrderState.SUBMITTED, 0),
+        history_event(2, OrderState.PARTIALLY_FILLED, 1, price="99.123456", fee="0.50"),
+    )
+    loc = local(order, events=events)
+    expected = run(loc)
+    assert expected.outcome is (Outcome.INDETERMINATE if valid else Outcome.ERROR)
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[Inexact] = True
+        assert run(loc).to_json() == expected.to_json()

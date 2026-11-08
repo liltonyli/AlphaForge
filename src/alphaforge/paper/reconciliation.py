@@ -12,7 +12,7 @@ from enum import Enum
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from alphaforge.backtesting.models import Side, decimal_math
+from alphaforge.backtesting.models import PRICE_TICK, Side, decimal_math
 from alphaforge.paper.alpaca_readonly import ACCOUNT_STATUSES, CLOSED_STATUSES
 from alphaforge.paper.models import TRANSITIONS, BrokerEvent, Code, OrderRecord, OrderState
 from alphaforge.paper.readonly_models import (
@@ -61,13 +61,16 @@ def _history(
     """Validate existing Mock execution semantics without applying/replaying any event.
 
     Only an initial acknowledgement/rejection and an uninterrupted sequence through
-    the compared prefix support exact totals. Gaps never become invented fills.
+    the compared prefix support exact totals. Across gaps/suffixes, each distinct
+    execution proves at least one whole share, not its cumulative quantity. Typed
+    Mock fees are incremental and nonnegative; no rebates/corrections are modeled.
     """
     if not events:
         return _History.MISSING
     total = record.intent.request.quantity
     complete = events[0].state in (OrderState.SUBMITTED, OrderState.REJECTED)
     qty, notional, fees = 0, Decimal(0), Decimal(0)
+    known_qty, known_notional, known_fees = 0, Decimal(0), Decimal(0)
     matched = record.state is OrderState.SUBMITTED and not record.acknowledged
     previous = None
     for event in events:
@@ -99,6 +102,18 @@ def _history(
                 check(event.cumulative_quantity > qty)
             elif contiguous:
                 check(event.cumulative_quantity == qty)
+        if fill and event.cumulative_quantity <= record.filled_quantity:
+            # This execution cannot be after the snapshot's cumulative quantity.
+            # Without a consecutive predecessor, the execution delta is unknown
+            # but is at least one whole share. Never multiply by cumulative qty.
+            delta = event.cumulative_quantity - qty if previous is not None and contiguous else 1
+            known_qty += delta
+            known_notional += delta * event.fill_price
+            known_fees += event.fee
+            # Remaining shares have a contract minimum price tick. This is a
+            # mathematical bound, not an imputed price or an account cash flow.
+            minimum = known_notional + (record.filled_quantity - known_qty) * PRICE_TICK
+            check(minimum <= record.filled_notional and known_fees <= record.fees)
         if complete:
             if fill:
                 # fill_price and fee are incremental; cancellation/status quantities
