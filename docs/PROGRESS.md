@@ -1,5 +1,45 @@
 # Progress
 
+## Phase 3B-B1 — bootstrap cleanup race remediation
+
+Started from audited `b539c2f67e7a5bab226d9ec23c95009d06365674` on
+`test/alpaca-paper-readonly-smoke`. Independently reproduced delayed cleanup
+deleting a newly published identity in a temporary repository before editing
+production code. Added two cross-process regressions first; both failed on the
+old implementation (2 failed, 7 deselected).
+
+`identity_directory` now holds the same nonblocking exclusive POSIX `flock` for
+all cooperating identity operations. The stable `.identity.lock` is a private,
+owner-only, regular 0600 file in the existing ignored 0700 directory. Links,
+unsafe metadata and changed named inodes are rejected. The critical section spans
+bootstrap preflight/account GET/publication, identity-file reads, or cleanup's
+validation through unlink/fsync. Lock contention and system errors fail closed
+without retries. Descriptor close or process exit releases the lock; cleanup never
+deletes/replaces its pathname. Existing atomic exclusive publication is unchanged.
+
+Actual verification:
+
+- The original independent stale-cleanup sequence now rejects both competing
+  operations while cleanup is active; a later explicit publication survives.
+- **11 new locking tests** cover real spawned processes, stale cleanup, paused
+  publication, four simultaneous publishers, process exit, stable lock inode,
+  normal cleanup, unsafe locks, replaced inode and fixed lock-error diagnostics.
+- Combined locking/identity/smoke/adapter suite: **375 passed, 1 existing warning**.
+- Full offline regression: **1480 passed, 2110 warnings in 68.07 seconds**,
+  preserving all prior 1469 tests. Existing exchange_calendars/NumPy deprecations
+  remain unsuppressed.
+- Ruff lint passed; formatting passed for **90 files**; diff whitespace checks passed.
+- Only the identity helper, new locking tests and documentation changed. Account-
+  number/UUID matching, adapter, smoke CLI, credential loader, SQLite, financial
+  ledger, orders/reservations, Kill Switch, historical admission and dependencies
+  remain unchanged. No credentials were accessed and no Alpaca calls were made.
+
+Guarantees require cooperating processes using the same stable path on a trusted
+local macOS/Linux filesystem. Do not manually delete the lock while operations
+may be active. NFS, root/same-user malicious tampering, ACL security and power-loss
+durability remain outside these guarantees. The identity pin remains operator
+configuration rather than signed broker evidence. No push, PR or merge is included.
+
 ## Phase 3B-B1 — first-use Paper account identity bootstrap
 
 Extended the audited smoke entry point at `d88a5903bbbc06b55a1595d692e721b97c0e32e7`

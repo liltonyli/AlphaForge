@@ -1,5 +1,6 @@
 """Private local operator identity pin. Not a broker credential or authorization token."""
 
+import fcntl
 import json
 import os
 import stat
@@ -13,6 +14,7 @@ from alphaforge.paper.readonly_models import ReadErrorCode, ReadOnlyError, check
 
 DIRECTORY = ".paper-identity"
 FILENAME = "account.json"
+LOCK_NAME = ".identity.lock"
 
 
 def _private(info: os.stat_result, *, directory: bool) -> None:
@@ -25,8 +27,8 @@ def _private(info: os.stat_result, *, directory: bool) -> None:
 
 @contextmanager
 def identity_directory(*, create: bool = False) -> Iterator[int]:
-    """Use a fixed ignored, owner-only directory; no configurable paths or symlinks."""
-    fd = None
+    """Hold one exclusive process lock for the complete read/publish/cleanup operation."""
+    fd = lock_fd = None
     try:
         ignored = subprocess.run(
             ["git", "check-ignore", "-q", "--", f"{DIRECTORY}/{FILENAME}"],
@@ -41,10 +43,24 @@ def identity_directory(*, create: bool = False) -> Iterator[int]:
                 pass
         fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         _private(os.fstat(fd), directory=True)
+        lock_fd = os.open(
+            LOCK_NAME,
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=fd,
+        )
+        _private(os.fstat(lock_fd), directory=False)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        leased = os.fstat(lock_fd)
+        named = os.stat(LOCK_NAME, dir_fd=fd, follow_symlinks=False)
+        _private(named, directory=False)
+        check((leased.st_dev, leased.st_ino) == (named.st_dev, named.st_ino))
         yield fd
     except (OSError, subprocess.SubprocessError):
         raise ReadOnlyError(ReadErrorCode.CONFIGURATION) from None
     finally:
+        if lock_fd is not None:
+            os.close(lock_fd)  # Closing/crashing releases flock; never unlink the lock pathname.
         if fd is not None:
             os.close(fd)
 

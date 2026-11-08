@@ -140,6 +140,17 @@ a partial JSON record. No raw response, account number, credential, financial da
 or identifier is written to stdout/stderr. Only the UUID, fixed host, schema version
 and account-number-match label are retained in the private file.
 
+All cooperating bootstrap, identity-read and cleanup operations acquire the same
+nonblocking exclusive `fcntl.flock` on `.paper-identity/.identity.lock`. This stable
+regular file is owned by the current user with mode `0600`; links, unsafe modes
+and a changed named inode at acquisition are rejected. The lock covers the whole
+directory context, including bootstrap's absence check, account GET and publication,
+or cleanup's read/check through unlink/fsync. A stale cleanup cannot overlap a new
+publication. Contention or lock errors fail closed with fixed configuration
+diagnostics, without waiting or automatic retries. An operator may explicitly
+retry after the current operation ends. Closing the descriptor or exiting the
+process releases the lock; the lock file itself is never removed by these commands.
+
 Use this pin in the existing smoke test, without any identifier in command history:
 
 ```sh
@@ -161,14 +172,19 @@ PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_bo
 ```
 
 The cleanup command removes only the validated private fixed file; it never
-contacts a broker, follows a symlink or changes financial state. The empty ignored
-directory may remain. After an interrupted filesystem operation, `.pending-*`
+contacts a broker, follows a symlink or changes financial state. The ignored
+directory and stable lock file remain. Never manually remove/replace the lock
+file or directory while any process may be using them: doing so can create separate
+lock domains. After an interrupted filesystem operation, `.pending-*`
 files are never used as identity pins; inspect/remove leftovers locally without
 printing their contents before removing the directory. A pin is local operator
 configuration, not signed evidence: a malicious process running as the same OS
 user can alter it. POSIX permissions assume a trusted local filesystem and user;
 ACLs, root, hostile filesystem behavior, memory zeroization and power-loss
-durability are not guaranteed. Normal publication failures are tested; broad
+durability are not guaranteed. Advisory lock guarantees require all participating
+processes to use this helper and the same stable local filesystem path; NFS,
+uncooperative same-user programs and malicious filesystem replacement are outside
+the guarantee. Normal publication failures are tested; broad
 filesystem failures can prevent cleanup and require operator intervention.
 
 ### Configuration and endpoint isolation
