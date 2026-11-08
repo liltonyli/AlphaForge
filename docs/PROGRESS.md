@@ -1,5 +1,188 @@
 # Progress
 
+## Phase 3B-B3-B — retain unverified execution evidence, 2026-11-08
+
+Started clean at `7574e3e429fff51fbf9aa7ebeb112fdfd481d4d6` on
+`feature/phase3bb3b-fake-execution`. Addressed the confirmed Medium observation
+retention finding without changing the previously audited dispatch-lock/handoff
+chronology implementation, fake transport, core/ledger or historical admission.
+
+An independent stdin reproduction before editing confirmed that UNVERIFIED
+filled=2/notional=198/fee=.10 followed by SHARED accepted=0/notional=0/fee=0
+became BROKER_CONFIRMED, permitted explicit rearming, and sent a second order.
+Four new regression cases failed before the correction: the original sequence,
+pending_replace, replaced and unknown-status quarantine loss.
+
+`_Entry` now retains a tuple of all consistent typed observations, including their
+original UNVERIFIED clock labels and timestamps. Event/broker identity binding
+occurs before clock-only uncertainty returns. Every new observation respects all
+retained cumulative quantity, known notional/fee and shared-clock time constraints.
+Latest effective lifecycle rules preserve terminality and pending cancellation.
+Exact duplicates remain no-ops; a clock-label/payload change under an existing
+event ID is contradictory, not retroactive verification.
+
+Possible fills/terminal activity require a new balance baseline regardless of
+clock provenance. Replacement/unknown statuses quarantine regardless of clock.
+Per-order hard-fault quarantine prevents later plausible/empty queries from
+relabeling the order confirmed or erasing its fault reason. Consistent earlier
+evidence remains retained; contradictory inputs do not enter that history.
+
+Recovery remains supported for a lost response or clock-only uncertainty through
+a new coherent known-ID shared-clock observation. A zero-fill OPEN order can then
+be explicitly rearmed with fresh prerequisites. Compatible increasing fills and
+newly known financial fields can be confirmed, but fill/terminal observations
+still require the unavailable balance-baseline import before new work. Neither
+query nor duplicate observation grants consent, rearms, releases full handed-off
+reservations or retries. Protocol/unsupported-state quarantine cannot be cleared
+in B3-B. Clocks without a common domain are retained but never treated as aligned.
+
+Independent after-fix reproduction: the original filled-to-zero sequence returns
+MALFORMED/POTENTIALLY_SENT, rearm and new preparation are denied, sends remain one,
+and cash 200 plus fee 1 stay reserved. Pending replacement stays UNSUPPORTED and
+uncertain after an ordinary query, with the same retained reservations.
+
+Added 22 regression cases. Actual focused verification: **166 fake-execution tests
+passed, 1 warning**; related paper/core/durable/read-only/reconciliation tests
+**590 passed, 1 warning**. Full regression: **1800 passed, 2110 warnings in
+70.13 seconds**, preserving all previous 1778 tests. Existing exchange_calendars/
+NumPy timedelta deprecations remain unsuppressed. Ruff lint and format passed
+(98 Python files), as did diff whitespace, documentation links/fences and scope
+checks. Only fake_execution.py, its tests and PAPER_TRADING/PROGRESS changed.
+
+Limits remain arrival-ordered cumulative snapshots without correction, rebate or
+stale-query rollback support; in-memory retention is not durable replay/recovery.
+No account-wide fencing, real clocks, network transport, credentials, Alpaca API,
+SQLite changes, broker execution, B3-C, push, PR or merge.
+
+## Phase 3B-B3-B — targeted fake-execution audit remediation, 2026-11-08
+
+Worked on `feature/phase3bb3b-fake-execution`, starting from clean macOS commit
+`f56e3f4b8d504069ab6a77ff4cec4be91c7e38f2`. Main and origin/main remain
+`0396a281b094a7f728c63dab93eac4790046a0c2`. Scope is the two confirmed Medium
+findings; this milestone does not imply independent reapproval or start B3-C.
+
+- **Unchecked transport-lock wait:** the old final authorization sample preceded
+  acquiring the transport lock. Dispatch/refresh now acquire transport before the
+  adapter gate; dispatch then acquires authority and rechecks every prerequisite.
+  Constructor attachment follows the same transport-before-authority order.
+  Stop/revocation/context controls can complete while a sender waits for transport.
+  The sent-list append remains the fake linearization point, under all locks;
+  `_send()` only re-enters an already owned RLock after final validation.
+- **Pre-handoff broker chronology:** each claimed attempt now records `handoff_at`
+  from the same admission-clock sample as the request. Initial acknowledgments,
+  fills and query observations cannot predate that boundary. Shared simulation
+  times are exact UTC/microsecond values; equal boundary times remain valid.
+  The typed `FakeClockDomain.UNVERIFIED` explicitly represents unrelated, coarse
+  or ambiguous clocks and cannot produce trusted confirmation. Financial/lifecycle
+  contradictions remain malformed even when the clock is unverified. All uncertain
+  or quarantined attempts retain full reservations, remain stopped and never retry.
+
+Before implementation changes, the three new original-reproduction cases failed:
+expiry after a transport wait incorrectly sent once, and both accepted/filled
+events preceding handoff were confirmed. After correction all three pass. A
+separate stdin reproduction paused a public `requests` reader under its lock:
+advancing past consent expiry now returns DENIED/NOT_SENT with zero sends and
+releases only the proven unsent shadow reservation. Independent public-interface
+early-ack/fill scripts return MALFORMED/POTENTIALLY_SENT, retaining cash 200 and
+fee budget 1; repeated dispatch does not send again.
+
+Added **31 regression cases**: transport contention, concurrent control changes,
+owner/session/snapshot expiration, query/dispatch lock order, concurrent dispatch,
+handoff-first revocation, initial/later chronology, microsecond boundaries,
+unverified clocks, contradiction preservation and query resolution without rearm.
+Existing test assertions are unchanged; the synthetic harness gains an optional
+owner lifetime for deterministic lease-expiry testing.
+
+Actual focused verification: **144 fake-execution tests passed, 1 warning**;
+related core/durable/read-only/reconciliation tests **590 passed, 1 warning**.
+Final full regression: **1778 passed, 2110 warnings in 69.02 seconds** (all original
+1747 plus 31 added cases). Existing exchange_calendars/NumPy timedelta deprecations
+remain unsuppressed. Ruff lint and format passed (98 Python files); diff whitespace,
+documentation links/fences and the exact six-file change scope were checked.
+
+Limitations remain in-memory-only idempotency and shared-authority ownership,
+caller-authored clock alignment, conservative full holds after handoff, no durable
+recovery/fencing and no real broker-clock or network support. No credentials,
+Alpaca requests, SQLite/core/ledger/strategy changes or historical-admission changes.
+No push, PR, merge or B3-C work.
+
+## Phase 3B-B3-B — isolated offline fake execution adapter, 2026-11-08
+
+Started from clean macOS main `0396a281b094a7f728c63dab93eac4790046a0c2`, matching
+`origin/main` after a fresh fetch. Created `feature/phase3bb3b-fake-execution`.
+Read AGENTS, the approved execution design, existing Mock/core risk and lifecycle,
+durable SQLite recovery, read-only adapter and reconciliation boundaries.
+
+**CI evidence limitation:** queried GitHub's connected combined-status and commit
+workflow-run tools for that exact main SHA. Both returned empty arrays; the latter
+tool filters to PR-triggered runs and cannot establish the push-to-main result.
+The local machine has no `gh`. Latest main CI success is therefore **unverified**,
+not assumed green. Verify the actual main Actions run before PR integration.
+No GitHub credentials were inspected, and no tools/services were installed.
+
+Added three isolated modules, without public package exports or production wiring:
+
+- `fake_models.py`: immutable synthetic session, preparation, operator consent,
+  opaque permit, cumulative observation, reservation and typed outcome records.
+  Explicit NOT_SENT/POTENTIALLY_SENT/BROKER_CONFIRMED and lifecycle projections.
+- `fake_transport.py`: exact concrete scripted emitter/query store with bounded
+  deterministic pause barriers. No URL, HTTP method, credential or live-mode input;
+  no network client. Accept/reject, timeouts before/after simulated acceptance,
+  interruption and arbitrary malformed-object responses are authored offline.
+- `fake_execution.py`: identity-owned single-use permit registry, stable synthetic
+  IDs/keys, simulated account ownership, final dispatch gate, priority Kill Switch,
+  cumulative event validation, safe fixed diagnostics and conservative reservations.
+
+Risk and reservation calculations reuse a private `OfflinePaperCore(MockBroker())`
+instead of copying financial logic. Shadow acceptance reserves an intent only;
+the separate fake handoff determines transmission. Context/session/policy/consent,
+owner expiry and account/quote age are checked after setup **and after all authority
+locks are acquired**. An adversarial test first failed when the old clock sample
+was reused across authority-lock waiting; moving the final sampling/check inside
+that lock made it pass. Stop requests cannot be erased by concurrent rearming.
+Same-key preparation reserves once; duplicate dispatch returns its existing result
+or rejects an in-progress duplicate. Uncertain attempts are never resent.
+
+All handed-off orders retain full original cash/share/fee reservations, including
+terminal responses, until a compatible balance/fee reconciliation implementation
+exists. Partial/terminal activity blocks new work; no funds are silently released
+or imported into a ledger. Only a proven pre-handoff denial releases that unsent
+shadow reservation. Missing cumulative notional/fees remain unknown; known values,
+limits, quantities, times and event/broker IDs are checked without booking fills.
+Pending cancellation remains nonterminal, replacement/unknown states fence the
+instance, and conflicting late terminal events are quarantined. Explicit fake
+query recovery of a lost acknowledgment leaves Kill Switch ON.
+
+Ownership is provable only among cooperating instances sharing one in-memory
+authority. Conflicting registrations fence both owners; token forgery, stale copies,
+reattachment and copy/restore/multi-host modes are rejected. Independent authority
+objects, process restarts, database copies and account-wide fencing remain outside
+the guarantee. There is no durable attempt/journal, schema/migration, recovery or
+real broker adapter. The diagnostic JSON is not a replayable durable audit trail.
+
+Actual verification:
+
+- **113 new adversarial cases**, with network/HTTPS, credential-loader and SQLite
+  traps. Tests cover expiry/revocation/kill pauses, both handoff/stop interleavings,
+  queued stop/rearm, authority-lock aging, concurrent keys/capacity, forged/cross-order
+  permits, unknown ownership, lost responses, malformed/duplicate IDs/events,
+  partial/cancel/late/expired states, exact Decimal arithmetic and safe diagnostics.
+- Combined fake/core/durable/read-only/reconciliation tests: **703 passed, 1 warning
+  in 4.87 seconds**.
+- Full offline suite: **1747 passed, 2110 warnings in 70.34 seconds**, preserving
+  the original 1634 tests unchanged. Existing exchange_calendars/NumPy generic
+  timedelta deprecations remain unsuppressed.
+- Ruff lint and format passed (**98 Python files**). Documentation local links,
+  fences/table structure, changed-file scope and `git diff --check` were checked.
+
+Only the three new modules, new `test_fake_execution.py` and PAPER_TRADING/PROGRESS
+documentation changed. No dependencies, previous tests, financial/core/storage,
+GET-only adapter, reconciliation, Kill Switch implementation or historical gate
+changes. No `.env`/credential access, Alpaca request, broker order, spending, push,
+PR or merge. B3-C has not started. Recommend Astra review of exact handoff and
+authority/stop lock ordering, permit reuse, conservative reservation behavior,
+synthetic lifecycle evidence and isolation before authorizing further integration.
+
 ## Phase 3B-B3-A — architecture audit remediation, 2026-11-08
 
 Design-only remediation on `feature/phase3bb3a-execution-design`, starting clean
