@@ -1,5 +1,119 @@
 # Progress
 
+## Phase 3B-B3-A — architecture audit remediation, 2026-11-08
+
+Design-only remediation on `feature/phase3bb3a-execution-design`, starting clean
+at `65b066dc5333c9cb2a601993a4b3abe2e70d1d23`. The independent Astra architecture
+review returned CONDITIONAL PASS with two Medium design gaps and one Low lifecycle
+mapping gap. This milestone revises only the three authorized documentation files;
+it does not implement, test or authorize broker execution.
+
+- **Dispatch boundary:** DISPATCH_COMMITTED now claims one durable attempt but
+  does not exempt it from a last-chance account/intent/policy/ownership/session/
+  expiry/deadline/Kill Switch check. Consent has a unique ID and order/key binding.
+  Define local linearization at the trusted transport's first potentially emitting
+  operation, under the same gate as revocation and switch activation. Separate
+  NOT_SENT, POTENTIALLY_SENT and confirmed outcomes. Proven pre-handoff aborts need
+  a committed ABORTED_NOT_SENT record before reservation release; crashes without
+  that proof stay uncertain. No claim of a zero-width clock/network race, timely
+  remote receipt, successful rollback after handoff or blind retry.
+- **Account ownership:** distinguish the single-database lease from account-wide
+  fencing. Specify account/backend/database/path/process/policy-epoch registration,
+  restart re-registration, expiry/revocation and no automatic takeover. Future
+  operation is restricted to reviewed manual single-instance assumptions until
+  stronger ownership enforcement is validated. Copies, restored/rolled-back or
+  ambiguous registrations stay fenced. Unknown copies cannot be detected by a
+  file lock; reliable fencing needs independent non-rollback authority and an
+  actual egress/credential enforcement point that stale workers cannot bypass.
+  An independently retained journal watermark is required to detect rollback
+  within one epoch; session/registration update gaps fence dispatch rather than
+  pretending the two stores commit atomically.
+- **Lifecycle:** add an explicit external projection table for new/accepted,
+  partial/filled, pending_cancel, canceled, expired, rejected, replacement and
+  unknown states. Preserve expiry and replacement semantics instead of guessing
+  a Mock state. Specify terminality, admission, reservation and evidence rules;
+  stale DAY expiry and cancel requests never justify release. Late/conflicting
+  events quarantine readiness; duplicate cumulative updates never become fills.
+
+The design failure matrix covers the eight requested audit scenarios plus
+same-account competing processes and post-admission timing uncertainty. Each row
+states the expected outcome, submission fence, reservation policy and recovery
+evidence. Deterministic clocks/pause barriers and both stop/handoff interleavings
+are future B3-B/C acceptance requirements, not implemented concurrency tests.
+B3-E also requires independent review of the actual runtime transport; a fake-only
+audit cannot approve newly added network behavior.
+
+Actual lightweight validation: `tests/test_paper.py` and
+`tests/test_reconciliation.py` passed **251 tests, 1 existing dependency warning,
+in 0.65 seconds**, using offline uv/no-sync and current source. Ruff lint and format
+checks passed (**94 Python files**). Documentation UTF-8, code fences, local links
+and table structure were checked, as was `git diff --check`. No full regression or
+new runtime tests were needed for these documentation changes; these checks do
+not prove that the proposed dispatch/ownership mechanisms are implemented.
+
+Source/tests, credentials, SQLite, financial ledger, Kill Switch, reservations,
+historical admission and endpoint implementations have no changes. No credentials
+or broker API calls, spending, push, PR or merge. Independent focused Astra review
+of these three revised contracts is recommended before B3-B implementation.
+
+## Phase 3B-B3-A — controlled Paper execution architecture, 2026-11-08
+
+Design-only / offline-only milestone on `feature/phase3bb3a-execution-design`.
+Started from a clean macOS main at `781175b596a0e729fcc91b3b5858d55914b1fc14`,
+matching `origin/main` after `git fetch origin main`. That commit merges Phase
+3B-B2 PR #13. Read the existing core, risk/lifecycle contracts, durable journal/
+recovery, read-only adapter, reconciliation models and current paper documentation.
+
+Added `docs/PAPER_EXECUTION_DESIGN.md` and linked it from `PAPER_TRADING.md`.
+The design specifies proposed typed evidence/authority, private single-use permits,
+explicit one-attempt operator consent, separate observation/submit/cancel scopes,
+fixed Paper transport isolation and fail-closed final dispatch checks. Existing
+MATCHED reports and identity files never grant execution authority. All names and
+types in the design are future contracts; no runtime API or authorization exists.
+
+Preparation commits intent, keys, client ID, reservation and audit together. A
+separate dispatch transaction precedes the network boundary; subsequent result/
+fill persistence is another transaction. The crash matrix retains uncertain
+reservations, prohibits automatic resubmission and requires bounded lookup by the
+same client ID. Missing/404/query exhaustion never proves nonacceptance. Restart
+always stays killed and invalidates consent; Mock schema-v1 replay stays offline.
+A distinct versioned external backend/schema needs later review before integration.
+
+The risk specification requires explicit monetary/freshness/session policies,
+fresh quotes and account restrictions, complete current open-order inventory,
+conservative post-fee exposures and justified buying-power/reservation overlap.
+It grants no numeric spending/order budget. Kill Switch semantics distinguish
+blocked new dispatch from in-flight attempts and separately authorized cancellation;
+neither a switch change nor a cancellation request proves remote orders stopped.
+Current observation gaps in execution prices/fees, broker event sequencing and
+non-atomic snapshots remain explicit implementation blockers.
+
+B3-B/C/D/E gates respectively require fake-only adapter evidence, durable crash/
+concurrency integration, independent Astra adversarial review, then separate exact
+first-order user authorization and runtime readiness evidence. No later stage is
+started or authorized. Official Alpaca documentation was consulted on 2026-11-08
+through documentation URLs only; no authenticated or broker API request occurred.
+The sources support protocol design, not runtime correctness or account identity.
+
+Actual verification:
+
+- Offline targeted regression of paper core, durable recovery, read-only adapter,
+  reconciliation, Phase 2C audit and admission tests: **753 passed, 656 warnings
+  in 26.29 seconds**. Warnings are existing exchange_calendars/NumPy deprecations.
+- `uv run --offline --no-sync ruff check .` and `ruff format --check .` passed;
+  **94 Python files** already formatted. `git diff --check` passed.
+- UTF-8 readability, balanced code fences and local documentation links checked.
+  No runtime contract tests were added because this milestone implements no
+  executable contract. Full 1,634-test regression was not rerun for documentation
+  changes; the previous full result is recorded in the preceding milestone.
+
+Only three documentation files changed. Source, tests, dependency locks, SQLite,
+ledger, reservations, Kill Switch, historical admission and GET-only endpoints
+remain unchanged. No `.env`/credential access, broker calls, spending, push, PR or
+merge. Recommend independent Astra design review of authority forgery/revocation,
+dispatch/kill races, uncertain outcomes, copied-state ownership and financial
+reservation/observation semantics before authorizing B3-B implementation.
+
 ## Phase 3B-B2 — truncated-history financial lower bounds
 
 Started from clean audited `edf2352465ba3cbcb03af948e96c43c805784f31` on the

@@ -1,5 +1,20 @@
 # Paper observation and offline order core
 
+Phase 3B-B3-A adds the [controlled Paper execution design](PAPER_EXECUTION_DESIGN.md).
+Its authorization types, dispatch phases, crash matrix and B3-B/C/D/E gates are
+proposed contracts only. This milestone changes documentation, not runtime behavior;
+it grants no write capability or permission for a first Paper order. Existing
+Mock execution, GET-only observations and read-only reconciliation remain as below.
+
+The architecture audit remediation defines a last-chance transport handoff gate,
+NOT_SENT versus potentially sent outcomes, explicit broker lifecycle projection
+(including pending cancellation and expiry), and a design failure matrix. Preparation
+or a dispatch journal marker never bypasses expiry, session or Kill Switch checks.
+Account ownership is separately registered: local database locks do not fence
+copies or other hosts. Until stronger fencing is validated, future operation is
+restricted to reviewed manual single-instance assumptions; copied/restored or
+ambiguous ownership stays blocked. These are future acceptance requirements only.
+
 The Phase 3A/3B-A execution core remains an offline foundation. Only the concrete
 `MockBroker` is enabled for execution. Its interfaces have no network transport,
 credential loader, broker URL, SDK, live mode or automatic fallback. The separate
