@@ -14,9 +14,69 @@ is not sandboxed by type checks.
 `paper.alpaca_readonly.AlpacaPaperReadOnly` is separate from `Broker`,
 `OfflinePaperCore`, `DurablePaperCore` and SQLite. It exposes `read_account()`,
 `read_orders(OrdersQuery(...))` and `read_positions()`. It does not submit, modify,
-cancel or liquidate orders. It has no polling loop, CLI entry point, credential
-discovery, report writer, automatic account-state conversion or reconciliation.
+cancel or liquidate orders. It has no polling loop, credential discovery, report
+writer, automatic account-state conversion or reconciliation. A separate manually
+opted-in smoke CLI is described below.
 The historical execution admission gates are unchanged.
+
+### Manual read-only smoke CLI
+
+Run from the repository root with the existing locked environment. The default
+command loads no credentials, constructs no client and makes no requests:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke
+```
+
+Only a later, separately authorized manual invocation should enable network reads:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.readonly_smoke \
+  --allow-paper-get \
+  --paper-host paper-api.alpaca.markets \
+  --expected-account-id '<independently obtained Paper account UUID>'
+```
+
+Replace the placeholder with an independently obtained Paper account UUID, never
+with an identity inferred from the response being tested. Shell history/process
+arguments may retain this operator-supplied UUID; stdout/stderr redact it. The
+host must exactly match the literal hostname, without a scheme, port or path.
+Flag abbreviations are disabled. Invalid opt-in arguments fail before credentials
+are loaded. `uv --offline` controls dependency access; `--allow-paper-get` is the
+separate application network gate. No authenticated smoke invocation was performed
+during implementation.
+
+After all opt-in checks, the entry point calls only the existing approved
+`verification.alpaca.load_credentials()` mechanism: named assignments in the
+ignored, untracked local project `.env`, without shell evaluation. It does not
+accept credentials as CLI arguments, discover credentials or provide alternate
+configuration paths. Use only credentials independently confirmed as belonging to
+the intended Paper account. The entry point delegates every request and all data
+validation to `AlpacaPaperReadOnly`; it never implements HTTP or broker writes.
+
+It reads account, orders and positions in that order, stopping on the first error.
+Identity checks around order/position reads add account GETs. All three may be
+non-atomic observations of different moments. Existing limits (500 orders/page,
+10 pages, bounded socket timeouts, no retries) remain in effect. Unsupported
+account/order/position representations fail closed under the adapter's documented
+subset; this smoke test cannot broaden supported broker data.
+
+Output is one JSON summary containing only authored operation/status labels and
+booleans. No account/order/asset IDs, balances, symbols, quantities, raw response
+bodies, hashes or exception text are printed or written to files. Argument errors
+also omit the supplied values. `request_success` means the whole adapter read
+returned validated data; on error, the CLI does not infer whether individual HTTP
+requests succeeded. `schema_validation=not_confirmed` preserves that uncertainty.
+Order `pagination=traversal_exhausted` means bounded API traversal completed, not
+proof of complete vendor history. Failed order reads retain `not_confirmed` and
+a typed failure category. Prior successful checks remain visible when a later
+check fails; the overall status is FAILED. Exit codes are 0 for dry-run/validated
+reads, 1 for credential/read failures and 2 for invalid operator arguments.
+
+`reconciled` and `atomic` are always false. There is no report publication,
+SQLite access, local order/reservation update, Kill Switch change or execution
+authorization. Mocks exercise all automated tests; real authenticated runtime
+behavior remains unverified.
 
 ### Configuration and endpoint isolation
 
@@ -25,7 +85,7 @@ failures without constructing a connection. A future operator must explicitly
 provide `PaperReadConfig(enabled=True, credentials=..., account_id=...)`, including
 a known expected account UUID. Credentials are in-memory `Credentials` instances
 from the existing audited verification code. Only its validators/security guard
-are reused; the `.env` loader is never called. Config/credential representations
+are reused; the adapter itself never calls the `.env` loader. Config/credential representations
 hide keys, secrets and account IDs. No real credential environment variables/files,
 real account or authenticated endpoint was accessed while implementing/testing this phase.
 

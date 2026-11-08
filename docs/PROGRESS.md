@@ -1,5 +1,44 @@
 # Progress
 
+## Phase 3B-B1 — manual Paper read-only smoke entry point
+
+Started from clean merged main `99d57209bc2f17e9fcf52c6c8a5e9f0d3a73bf34`,
+matching the local `origin/main` reference. Work is isolated on
+`test/alpaca-paper-readonly-smoke`.
+
+Added `python -m alphaforge.paper.readonly_smoke`, reusing the existing observation
+adapter and its validation/transport unchanged. Default dry-run neither loads
+credentials nor constructs a client. Real reads require the full
+`--allow-paper-get` flag, exact Paper hostname and an independently supplied valid
+expected account UUID before the approved local credential loader is called.
+Only account/orders/positions reads are exposed; failures stop subsequent reads.
+Output contains fixed summary labels and booleans, including typed errors, schema
+validation and order traversal status. It never serializes financial responses,
+identifiers or exception messages, and always declares observations unreconciled
+and non-atomic. Argument errors also omit private supplied values.
+
+Actual verification:
+
+- New mock-only smoke tests: **37 passed, 1 existing dependency warning**.
+- Smoke plus existing adapter tests: **296 passed, 1 existing dependency warning**.
+- Full offline regression: **1401 passed, 2110 warnings in 64.40 seconds**,
+  preserving all 1364 existing tests. Warnings remain existing
+  exchange_calendars/NumPy timedelta deprecations, without suppression.
+- Ruff lint passed; format check passed for **86 files**; `git diff --check` passed.
+- Executed the default dry-run only: DRY_RUN, credentials_loaded=false,
+  requests_attempted=false. No authenticated API invocation occurred.
+- Existing adapter/models, SQLite, durable/offline core, reservations, Kill Switch,
+  historical admission, ledger, strategies, dependencies and lockfile are unchanged.
+- `.env` ignore/tracking status checked without opening its contents. No real
+  credentials, account responses or generated evidence were accessed or committed.
+
+Runtime broker compatibility and real authentication remain unverified. Bounded
+pagination exhaustion does not certify vendor history completeness, and validated
+GETs are not reconciliation or authorization. Any later manual network invocation
+requires separate operator authorization and independently confirmed Paper
+credentials/account identity. No push, PR, merge or next-phase work is authorized
+by this milestone.
+
 ## Phase 3B-B1 — targeted read-only audit remediation, 2026-11-07
 
 Started with a clean worktree on `feature/phase3bb1-alpaca-readonly` at audited
