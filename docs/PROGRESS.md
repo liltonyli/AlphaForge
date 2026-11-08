@@ -1,5 +1,67 @@
 # Progress
 
+## Phase 3B-B2 — offline read-only broker reconciliation
+
+Started from clean main `a7145875ba7ca52b8b8ad05704ba6a953845fc61`, matching
+both local `origin/main` and a fresh `git ls-remote origin refs/heads/main` check.
+PR #12 is confirmed merged through GitHub. Created
+`feature/phase3bb2-reconciliation` from that baseline.
+
+**Preparation limitation:** main Actions success could not be independently
+confirmed: the local machine has no `gh`, the connected combined-status endpoint
+returned no legacy statuses, and the workflow-run connector filters to PR events
+and returned no runs for the main merge. This is not evidence of either success
+or failure. The intended main workflow remains configured; verify its actual run
+before a future PR. No CI configuration was changed or tools installed.
+
+Implementation is a separate comparison layer:
+
+- Frozen local/remote evidence, explicit local/client/broker ID bindings, query and
+  pagination assertions, fixed failure/finding codes, freshness policy and scoped
+  immutable reports. No mapping is inferred from Mock IDs or idempotency strings.
+- Deterministic injected evaluation time, exact rational cumulative-fill price
+  checks and local/remote/policy fingerprints. No dependency on caller Decimal
+  rounding; report JSON excludes raw private identifiers and financial values.
+- MATCHED describes specific scoped input facts; aggregate precedence is ERROR,
+  MISMATCH, INDETERMINATE, MATCHED. Missing orders never prove nonexistence.
+  Empty queries do not certify orders; evolving reads, replacement lineage gaps,
+  balance semantics and unobserved limits/fees remain explicit unknowns.
+- Existing account/observation constructors and financial codecs are revalidated.
+  Duplicate/malformed records fail closed. Known acquisition errors stay ERROR
+  even if stale local state prevents comparison. No source-truth authentication
+  or all-time history guarantee is inferred from hashes or pagination assertions.
+- `capture_local` reads an already-owned DurablePaperCore memory snapshot under
+  its existing RLock. It never opens/replays SQLite or projects holdings. Normal
+  reconciliation consumes data objects only, with no broker/core write methods.
+- Default FULL scope does not certify an atomic account. Trading authorization,
+  atomicity and account-wide reconciliation flags always remain false, including
+  a completely MATCHED identity-only report.
+
+Final verification: 82 new synthetic tests; combined reconciliation, original
+paper, durable and read-only adapter tests **518 passed, 1 existing dependency
+warning**. A development edge-case regression exposed replacement term/ID changes
+being overclassified (3 failing cases before correction); final behavior leaves
+them unknown without lineage. Independent hand check: 2 x 100.505 = 201.010,
+still consistent at Decimal precision 2 without authorizing trading. Core memory,
+SQLite bytes, submission counts, reservations and Kill Switch are unchanged by
+capture/reporting, including after offline crash recovery.
+
+Full offline regression on the final code: **1562 passed, 2110 warnings in 61.48
+seconds**, preserving all original 1480 tests. Warnings are existing
+exchange_calendars/NumPy generic timedelta deprecations, without suppression.
+Ruff lint passed, format checks passed for **93 files**, and `git diff --check`
+passed. Existing tests, dependencies and all prior implementation files are
+unchanged; only the two reconciliation modules, new test file and two docs changed.
+
+No authenticated broker calls, credential reads, new trading endpoints, schema
+migrations, accounting/strategy/Phase 2C admission changes, push, PR or merge.
+Phase 3B-B3 remains unimplemented and requires separate approval, stronger broker
+identity/event/lineage evidence and independent review. Current local state remains
+MockBroker simulation; caller-supplied bindings/position compatibility and captured
+observations are not cryptographically authenticated. Full financial settlement,
+fees, corporate actions, consistent broker snapshot cuts and real reconciliation
+remain unsupported rather than silently assumed.
+
 ## Phase 3B-B1 — bootstrap cleanup race remediation
 
 Started from audited `b539c2f67e7a5bab226d9ec23c95009d06365674` on
