@@ -680,6 +680,8 @@ def financial_claims_are_current(
 
     Present revocations/missing/expired approvals invalidate the snapshot. An old
     caller-supplied registry cannot establish authoritative revocation freshness.
+    Rebuild the original assessment from current independent inputs and compare
+    its entire actual content, including nested evidence, findings and hashes.
     No Python object, label or digest is an unforgeable authorization capability.
     """
     try:
@@ -699,6 +701,18 @@ def financial_claims_are_current(
             reviews=reviews,
             evaluated_at=now,
         )
+        # Snapshot timestamps/TTL legitimately differ from the current evaluation.
+        # Rebuild at the recorded instant to verify all original report fields;
+        # the evaluation above separately enforces validity at `now`.
+        expected = bridge_with_financial_evidence(
+            request,
+            inputs,
+            policy,
+            fee_policy=fee_policy,
+            funds_claim=funds_claim,
+            reviews=reviews,
+            evaluated_at=report.readiness.evaluated_at,
+        )
         return (
             current.financial_validation_status
             is FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
@@ -707,6 +721,9 @@ def financial_claims_are_current(
             and report.binding_sha256 == current.binding_sha256
             and report.input_fingerprint == current.input_fingerprint
             and report.readiness.context_fingerprint == current.readiness.context_fingerprint
+            # Recompute type-preserving fingerprints over every actual field.
+            # Stored digests alone cannot bind substituted nested report content.
+            and _hash(report) == _hash(expected)
         )
     except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError):
         return False

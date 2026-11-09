@@ -31,6 +31,13 @@ authoritative revocation freshness. A future trusted admission authority remains
 necessary for real approval/settlement authenticity. No legacy schema, journal,
 ledger, risk algorithm, SIP rule or SYNTHETIC execution gate changes.
 
+Currentness also rebuilds the candidate's complete original assessment from the
+separately supplied inputs at its recorded evaluation instant and recomputes a
+type-preserving fingerprint over every actual report field. This rejects altered
+embedded evidence, nested fee/funds results or findings even when candidate digest
+strings are copied/recomputed. A separate current-time evaluation enforces present
+expiry/revocation without rejecting unchanged historical snapshot timestamps/TTL.
+
 See [E4A review assumptions and limits](PAPER_TRADING.md#b3-e4a-offline-fee-policy-and-funds-claim-validation).
 Local inventory capture and authenticated evidence admission remain separate work;
 even fully supported claims do not authorize dispatch, rearm or network access.

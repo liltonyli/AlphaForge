@@ -152,6 +152,18 @@ periods, not just a source hash. Removing a claim does not inherit an older
 projection. Repackaging an expired projection in a fresh ordinary report cannot
 restore current E4A claim consistency.
 
+Content validation rebuilds the expected original report from the separately
+supplied inputs at the report's recorded evaluation instant. It recomputes
+type-preserving fingerprints over the entire actual candidate and rebuilt report:
+embedded ReadinessEvidence, account capture, fee/funds projections, nested
+FinancialValidation records, findings, metadata, expiry and stored fingerprints.
+Copied or recomputed candidate digest strings cannot conceal altered report
+content. Independently rebuilding at the recorded instant preserves legitimate
+snapshot timestamps and TTL; a separate full evaluation at the requested current
+instant enforces freshness, expiry, revocation and applicability now. A valid
+untouched report can therefore be checked later without changing its recorded
+assessment. This is content consistency with supplied claims, not authentication.
+
 Reports and their statuses describe the recorded evaluation instant; they are
 not self-updating approval objects. `readiness_is_current()` and
 `paper_evidence_is_current()` retain their informational contracts and cannot

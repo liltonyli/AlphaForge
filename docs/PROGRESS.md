@@ -1,5 +1,58 @@
 # Progress
 
+## B3-E4A — financial report content consistency repair, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`68ddec8c313d29ae4ca9b0638e8e3923d3a37795`. Independently reproduced both audit
+cases before editing production code: replacing assessment funds with zero made
+direct Readiness BLOCKED while financial_claims_are_current returned true;
+replacing nested FinancialValidation funds and independently recomputing the
+altered subject digest also incorrectly returned true. Both new regression tests
+failed against that implementation.
+
+The targeted repair adds 17 lines only within financial_claims_are_current. It
+retains full current-time fee/funds/approval/applicability validation and also
+rebuilds the expected original report from the separately supplied inputs at the
+candidate's recorded evaluation time. Type-preserving fingerprints are recomputed
+over every actual field of both complete reports, including embedded evidence,
+nested FinancialValidation results, findings, expiry and metadata. Candidate
+digest strings alone cannot validate substituted contents. Rebuilding the original
+snapshot separately preserves legitimate recorded timestamps/TTL and allows an
+unchanged report to pass a later currentness evaluation while still valid.
+
+Both original independent scripts now return false for the altered report;
+direct assessment of the zero-funds projection remains BLOCKED. No financial
+calculations, evidence/readiness models, generic Bridge or trust status were
+changed. AST comparison confirms every other top-level financial_evidence node
+is unchanged. The original three trust-boundary fixes remain intact: generic
+NOT_ASSESSED, imported/unverified reviewer/source claims, no authentication or
+dispatch capability, explicit expiry/revocation and no stale funds inheritance.
+
+Actual verification:
+
+- **50 new synthetic content-consistency tests** cover the two original audit
+  reproductions, assessment/nested/both replacements, unchanged/recomputed/forged
+  digests, fee ceilings, findings/outcomes/provenance, expiry and policy metadata,
+  account/order/policy reuse, revocation/missing claims, exact fee-budget/cash
+  boundaries, Decimal representation, deterministic replay and later evaluation.
+  Hash mutation oracles use the separate test-side encoder. Existing network,
+  credential, storage, authorization and Kill Switch traps remain active.
+- Financial content/trust/evidence/Readiness/Bridge: **583 passed**, 76 existing
+  dependency deprecation warnings, 3.00s. All prior tests are unchanged.
+- Complete regression: **3160 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.40s. All **3110 previous tests** preserved.
+- Ruff lint and format passed (**123 files already formatted**); diff and
+  documentation checks passed.
+
+Candidate/report hash equality establishes content consistency with supplied
+inputs only. Reviewer identity, authoritative revocation freshness and real
+settlement provenance remain unauthenticated. No signatures or in-process
+unforgeability are claimed. No new ledger, risk engine, database/journal schema,
+reservation, Kill Switch, SIP/SYNTHETIC gate or historical admission change.
+No credentials/.env access, authenticated GET, Paper POST or Alpaca call; full
+regression uses existing temporary synthetic SQLite fixtures only. Delivery is
+local, without push/PR/merge. Independent focused retest is required before merge.
+
 ## B3-E4A — explicit financial-claim trust boundary remediation, 2026-11-08
 
 Started from clean `feature/b3e4a-fee-funds-validation` at
