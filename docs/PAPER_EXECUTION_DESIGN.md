@@ -1,6 +1,60 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
-Status: **DESIGN ONLY / OFFLINE ONLY**, 2026-11-08. Baseline: main
+## B3-D2 implementation boundary
+
+The original architecture below remains a future execution design. B3-D2 adds
+only the pure `paper.readiness.assess_readiness()` assessment and immutable
+`paper.readiness_models` records, documented in
+[Paper Trading](PAPER_TRADING.md#b3-d2-offline-evidence-and-readiness).
+`READY_FOR_FUTURE_AUTHORIZATION` is a dated, scoped finding about supplied claims,
+not `READY_FOR_ONE_DISPATCH`, a permit, operator consent or an ownership lease.
+Public constructors, imported capture labels and SHA-256 fingerprints confer no
+trust or dispatch authority. This phase has no transport or credential acquisition.
+
+The supported assessment is one simple whole-share USD limit/DAY buy on a flat,
+quiescent account. Broker open-order scope must be unfiltered and acquisition
+complete; local outstanding/unresolved IDs, adjustments and cash/share/fee
+reservations must be explicitly empty/zero. Other inventory states block the
+assessment instead of guessing broker/local hold overlap. All monetary and age
+policies are explicit, with no default order budget. Unknown settlement/cash
+semantics and fee bounds remain indeterminate. The initial scope does not include
+sales, existing positions, non-SIP quotes, replacements or balance import.
+
+Account/position/order observations reuse the existing read-only models. Additional
+asset, quote, session, funds, fee and local-inventory records are authored or
+imported normalized evidence contracts, not implemented Alpaca endpoint parsers.
+Price increment, settlement and fee facts require separately reviewed provenance;
+they must not be fabricated from absent vendor fields. The evaluator validates
+capture intervals, identity bindings, supported semantics and XNYS session facts.
+It never marks imported responses authenticated or treats vendor clocks as the
+Fake adapter's SHARED simulation clock.
+
+The readiness audit remediation requires an explicit session observation instant
+and clock basis, bounded by its own capture interval. A pre-open capture claiming
+open cannot become valid through a later evaluation. XNYS open/close, early-close
+and New York date transitions during acquisition produce an ambiguity finding;
+missing or unverified clock evidence cannot support READY. Definite state conflicts
+block, while structurally contradictory time/schedule evidence is ERROR. Eligibility
+at evaluation time remains an independent gate. See the session-time table in
+[Paper Trading](PAPER_TRADING.md#session-observation-time-audit-remediation).
+Known blocking facts must remain in findings even alongside missing fields.
+The versioned readiness fingerprint binds these additional inputs; prior reports
+are not implicitly upgraded. No authorization or execution interface is added.
+
+Explicit policy acceptance permits only bounded, stable-bracket, quiescent
+non-atomic evidence to satisfy the narrow assessment. Reports remain `atomic=false`
+and `trading_authorized=false`. Equal account hashes do not establish an atomic
+broker snapshot. A future authorization issuer must independently establish trusted
+acquisition, ownership, current readiness, durable preparation and operator consent
+at the reviewed dispatch boundary. No readiness result can disable Kill Switch.
+
+`readiness_is_current()` reevaluates all current inputs and checks the original
+expiry and context fingerprint. The immutable outcome is historical, not a
+self-updating approval. Consumers must not reuse it based only on its label or
+policy version. B3-D2 implements none of the later coordinator, HTTP, cancellation
+or first-order gates described below.
+
+Original B3-A design status: **DESIGN ONLY / OFFLINE ONLY**, 2026-11-08. Baseline: main
 `781175b596a0e729fcc91b3b5858d55914b1fc14`. Nothing in this document enables
 network order execution, supplies operator consent, or satisfies an implementation
 gate. All types, components, operations and guarantees described as proposed
