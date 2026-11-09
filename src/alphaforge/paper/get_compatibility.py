@@ -12,14 +12,17 @@ from alphaforge.paper.evidence_bridge import (
     bridge_paper_observations,
     observation_fingerprint,
 )
+from alphaforge.paper.market_evidence import MarketEvidenceClient, QuoteFeed
 from alphaforge.paper.models import OrderIntent
 from alphaforge.paper.paper_identity import load_identity
 from alphaforge.paper.readiness_models import (
     EvidenceKind,
     EvidenceStamp,
+    ReadinessCode,
     ReadinessOutcome,
     ReadinessPolicy,
     ReadinessRequest,
+    SessionClockBasis,
 )
 from alphaforge.paper.readonly_models import (
     Endpoint,
@@ -62,6 +65,7 @@ def check_compatibility(
     policy: ReadinessPolicy,
     *,
     clock: Callable[[], datetime],
+    market: MarketEvidenceClient | None = None,
 ) -> dict:
     """Assess in-memory captures. Injected transports/clocks are trusted test code.
 
@@ -71,11 +75,19 @@ def check_compatibility(
     result = _summary("PAPER_GET_ONLY")
     captures = {"account": None, "orders": None, "positions": None}
     failures = []
+    supplemental = {name: None for name in MISSING}
+    market_failed = False
     try:
         check(type(client) is AlpacaPaperReadOnly)
         check(type(request) is ReadinessRequest and type(policy) is ReadinessPolicy)
         request.__post_init__()
         policy.__post_init__()
+        if market is not None:
+            check(type(market) is MarketEvidenceClient)
+            check(market.symbol == request.intent.request.symbol, ReadErrorCode.IDENTITY)
+            result["market_checks"] = {
+                name: "NOT_RUN" for name in ("asset", "quotation", "session")
+            }
         query = OrdersQuery(status=OrderSelection.OPEN)
         for name, endpoint, read in (
             ("account", Endpoint.ACCOUNT, client.read_account),
@@ -109,13 +121,33 @@ def check_compatibility(
                     result[name + "_request"] = "FAIL"
                 break  # No further broker reads after a failed/partial operation.
 
+        if market is not None and not failures:
+            for name, read in (
+                ("asset", market.read_asset),
+                ("quotation", market.read_quotation),
+                ("session", market.read_session),
+            ):
+                try:
+                    capture = read()
+                    supplemental[name] = capture.evidence
+                    result["market_checks"][name] = "PASS"
+                except Exception as exc:
+                    code = exc.code if type(exc) is ReadOnlyError else ReadErrorCode.DATA
+                    result["market_checks"][name] = "FAIL"
+                    result["failure_category"] = code.value
+                    market_failed = True
+                    break
+
         remote = RemoteSnapshot(
             **captures,
             orders_complete=result["orders_pagination"] == "PASS",
             failures=tuple(failures),
         )
         result["missing_evidence"] = sorted(
-            (*MISSING, *(name for name, value in captures.items() if value is None))
+            (
+                *(name for name, value in supplemental.items() if value is None),
+                *(name for name, value in captures.items() if value is None),
+            )
         )
         observations = [o for o in captures.values() if o is not None]
         source = (
@@ -130,7 +162,7 @@ def check_compatibility(
             if observations
             else None
         )
-        inputs = PaperEvidenceInputs(remote, source, None, None, None, None, None, None)
+        inputs = PaperEvidenceInputs(remote, source, **supplemental)
         report = bridge_paper_observations(request, inputs, policy, evaluated_at=utc_time(clock()))
         result["readiness"] = report.outcome.value
         result["bridge_mapping"] = (
@@ -140,11 +172,23 @@ def check_compatibility(
         )
         # Fixed category names only; even caller-authored policy strings are not displayed.
         result["findings"] = sorted({f.code.value for f in report.readiness.findings})
+        result["missing_evidence"] = sorted(
+            set(result["missing_evidence"])
+            | {
+                f.subject
+                for f in report.readiness.findings
+                if f.code
+                in (ReadinessCode.MISSING, ReadinessCode.PROVENANCE, ReadinessCode.SESSION_TIME)
+            }
+        )
         check(
             report.outcome
             in (ReadinessOutcome.BLOCKED, ReadinessOutcome.INDETERMINATE, ReadinessOutcome.ERROR)
         )
-        if not failures and result["bridge_mapping"] == "PASS":
+        if market_failed:
+            # Acquisition errors are not silently converted to missing evidence success.
+            result.update(readiness="ERROR", bridge_mapping="FAIL")
+        if not failures and not market_failed and result["bridge_mapping"] == "PASS":
             result["status"] = "COMPATIBILITY_CHECKED"
     except Exception:
         result.update(status="FAILED", bridge_mapping="FAIL", readiness="ERROR")
@@ -176,6 +220,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-paper-get", action="store_true")
     parser.add_argument("--paper-host")
     parser.add_argument("--assessment-file", help="Canonical existing intent/deadline/policy JSON")
+    parser.add_argument("--include-market-evidence", action="store_true")
+    parser.add_argument("--quote-feed", choices=[v.value for v in QuoteFeed])
+    parser.add_argument(
+        "--market-clock-basis",
+        choices=[v.value for v in SessionClockBasis],
+        default=SessionClockBasis.UNVERIFIED.value,
+    )
     args = parser.parse_args(argv)
     if not args.allow_paper_get:
         _emit(_summary("OFFLINE"))
@@ -184,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         check(args.paper_host == PAPER_HOST, ReadErrorCode.CONFIGURATION)
         check(args.assessment_file is not None, ReadErrorCode.CONFIGURATION)
+        check(
+            not args.include_market_evidence or args.quote_feed is not None,
+            ReadErrorCode.CONFIGURATION,
+        )
+        check(args.include_market_evidence or args.quote_feed is None, ReadErrorCode.CONFIGURATION)
         account_id = load_identity()
         request, policy = _assessment(args.assessment_file, account_id)
         check(request.deadline > datetime.now(UTC), ReadErrorCode.CONFIGURATION)
@@ -192,10 +248,23 @@ def main(argv: list[str] | None = None) -> int:
         _emit(result)
         return 2
     try:
-        client = AlpacaPaperReadOnly(
-            PaperReadConfig(enabled=True, credentials=load_credentials(), account_id=account_id)
+        config = PaperReadConfig(
+            enabled=True, credentials=load_credentials(), account_id=account_id
         )
-        result = check_compatibility(client, request, policy, clock=lambda: datetime.now(UTC))
+        client = AlpacaPaperReadOnly(config)
+        market = (
+            MarketEvidenceClient(
+                request.intent.request.symbol,
+                QuoteFeed(args.quote_feed),
+                config,
+                clock_basis=SessionClockBasis(args.market_clock_basis),
+            )
+            if args.include_market_evidence
+            else None
+        )
+        result = check_compatibility(
+            client, request, policy, clock=lambda: datetime.now(UTC), market=market
+        )
     except Exception:
         result["failure_category"] = "credentials_or_client_failed"
     _emit(result)

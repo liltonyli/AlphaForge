@@ -1,5 +1,27 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E3 GET-only acquisition boundary
+
+The compatibility diagnostic can explicitly extend its read scope with the exact
+assessment symbol's Paper asset, Market Data latest quote with an explicit feed,
+and Paper clock. Separate fixed transports reuse the bounded TLS GET primitive
+and guarded exact JSON parser; no execution HTTP backend is connected. Existing
+account/order/position request types and financial engines are unchanged.
+
+Captures map to existing AssetEvidence, QuotationEvidence and SessionEvidence and
+retain original timestamp strings/nanoseconds separately from acquisition stamps.
+Asset currency/increment are not inferred. XNYS session bounds are derived and
+never substituted for broker next_open/next_close. Clock compatibility is an
+explicit operator assumption, default UNVERIFIED; exact out-of-interval/future
+samples cannot silently become verified timing. Feed entitlement and origin
+labels remain acquisition claims, with IMPORTED_UNVERIFIED provenance. Fees,
+funds and local inventory stay missing, so this phase issues no readiness or
+operator dispatch permission. No SQLite, journal or execution permit is touched.
+
+See [E3 mappings, clock assumptions and limitations](PAPER_TRADING.md#b3-e3-asset-quote-and-clock-get-acquisition).
+All tests use synthetic captures and fake HTTP only. Real authenticated GETs still
+require separate manual authorization; Paper POST remains disabled.
+
 ## B3-E1 captured-evidence boundary
 
 `paper.evidence_bridge` maps explicit captured RemoteSnapshot account/order/
