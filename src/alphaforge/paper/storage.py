@@ -49,6 +49,41 @@ def order_rows(state: dict) -> tuple:
     )
 
 
+def read_rows(connection: sqlite3.Connection, version: int) -> tuple:
+    """Shared SQL shape checks; caller owns the connection, locks and transaction."""
+    c = connection
+    require(c.execute("PRAGMA user_version").fetchone()[0] == version)
+    require(c.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID)
+    actual = tuple(
+        r[0] for r in c.execute("SELECT sql FROM sqlite_master WHERE type != 'index' ORDER BY name")
+    )
+    require(sorted(actual) == sorted(SCHEMA))
+    header = c.execute("SELECT id, payload FROM header").fetchall()
+    checkpoint = c.execute("SELECT id, payload FROM checkpoint").fetchall()
+    require(len(header) == len(checkpoint) == 1 and header[0][0] == checkpoint[0][0] == 1)
+    journal = tuple(c.execute("SELECT * FROM journal ORDER BY sequence"))
+    orders = tuple(c.execute("SELECT * FROM orders ORDER BY rowid"))
+    return header[0][1], checkpoint[0][1], journal, orders
+
+
+def validate_rows(rows: tuple) -> tuple[dict, tuple, dict, str]:
+    """Shared codec, chain and materialization checks, without storage side effects."""
+    header, checkpoint, journal, orders = rows
+    previous = hashlib.sha256(header.encode("ascii")).hexdigest()
+    decoded = []
+    for expected, (sequence, kind, payload, digest) in enumerate(journal, 1):
+        require(
+            sequence == expected
+            and kind in ("START", "PREPARED", "BROKER", "DONE", "INTERRUPTED", "RECOVERY")
+        )
+        require(digest == _digest(previous, sequence, kind, payload))
+        decoded.append((kind, loads(payload)))
+        previous = digest
+    state = loads(checkpoint)
+    require(orders == order_rows(state))
+    return loads(header), tuple(decoded), state, previous
+
+
 class StateStore:
     """Advisory lifetime lease plus bounded SQLite transactions on one local file.
 
@@ -123,40 +158,15 @@ class StateStore:
 
     def _rows(self):
         self._check_path()
-        c = self._connection
-        require(c.execute("PRAGMA user_version").fetchone()[0] == self._version)
-        require(c.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID)
-        actual = tuple(
-            r[0]
-            for r in c.execute("SELECT sql FROM sqlite_master WHERE type != 'index' ORDER BY name")
-        )
-        require(sorted(actual) == sorted(SCHEMA))
-        header = c.execute("SELECT id, payload FROM header").fetchall()
-        checkpoint = c.execute("SELECT id, payload FROM checkpoint").fetchall()
-        require(len(header) == len(checkpoint) == 1 and header[0][0] == checkpoint[0][0] == 1)
-        journal = tuple(c.execute("SELECT * FROM journal ORDER BY sequence"))
-        orders = tuple(c.execute("SELECT * FROM orders ORDER BY rowid"))
-        return header[0][1], checkpoint[0][1], journal, orders
+        return read_rows(self._connection, self._version)
 
     def read(self) -> tuple[dict, tuple, dict]:
         try:
             require(self._connection.execute("PRAGMA quick_check").fetchall() == [("ok",)])
             rows = self._rows()
-            header, checkpoint, journal, orders = rows
-            previous = hashlib.sha256(header.encode("ascii")).hexdigest()
-            decoded = []
-            for expected, (sequence, kind, payload, digest) in enumerate(journal, 1):
-                require(
-                    sequence == expected
-                    and kind in ("START", "PREPARED", "BROKER", "DONE", "INTERRUPTED", "RECOVERY")
-                )
-                require(digest == _digest(previous, sequence, kind, payload))
-                decoded.append((kind, loads(payload)))
-                previous = digest
-            state = loads(checkpoint)
-            require(orders == order_rows(state))
+            header, decoded, state, previous = validate_rows(rows)
             self._expected, self._head = rows, previous
-            return loads(header), tuple(decoded), state
+            return header, decoded, state
         except Exception:
             raise StorageError() from None
 

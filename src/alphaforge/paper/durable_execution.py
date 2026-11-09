@@ -239,6 +239,11 @@ class DurableExecutionCore:
         binding.__post_init__()
         check(Path(path).absolute() == Path(path).resolve())
         check(str(Path(path).resolve()) == binding.path)
+        self._initialize_memory(binding, clock)
+        self._store = StateStore(path, create=create, timeout=timeout, execution=True)
+
+    def _initialize_memory(self, binding, clock):
+        """Shared volatile replay state; never opens a store or registers a live owner."""
         self._binding, self._clock = binding, clock
         self._lock, self._stop = RLock(), Event()
         self._control, self._waiting_stops = RLock(), 0
@@ -249,7 +254,36 @@ class DurableExecutionCore:
         self._validation_at = None
         self._clock_queue, self._stop_queue = deque(), deque()
         self._rearm_queue = deque()
-        self._store = StateStore(path, create=create, timeout=timeout, execution=True)
+        self._store = None
+
+    @classmethod
+    def _inspect_history(cls, binding, header, entries, checkpoint):
+        """Private, storeless historical verification, never open/restart/recovery.
+
+        The caller must reject a pending tail. Its unvalidated marker checkpoint
+        is not evidence of a complete inventory. Already committed INTERRUPTED
+        records are checked by the existing replay rules, without appending any.
+        The returned private replica is never ready for public operations and
+        must not escape the read-only inventory mapper.
+        """
+
+        def no_clock():
+            raise StorageError()
+
+        instance = cls.__new__(cls)
+        instance._initialize_memory(binding, no_clock)
+        check(set(header) == cls._header_fields)
+        check(header["profile"] == cls._profile and header["binding"] == instance._binding_data())
+        instance._header = header
+        instance._replaying = True
+        instance._start_trace()
+        instance._clock_queue = deque(header["clocks"])
+        instance._construct(FakeExecutionTransport())
+        check(not instance._clock_queue)
+        check(dumps(instance._snapshot()) == dumps(header["initial"]))
+        pending = instance._replay(entries)
+        check(dumps(instance._persisted) == dumps(checkpoint))
+        return instance, pending is not None
 
     def _binding_data(self):
         return {

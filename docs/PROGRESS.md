@@ -1,5 +1,76 @@
 # Progress
 
+## B3-E4B — pinned SQLite local inventory inspection, 2026-11-09
+
+Started from clean main/origin/main at
+`dfcbe826e00928bcdfb8e764046a2e5ba31e974a`, independently checked against remote
+main with git ls-remote. GitHub main push CI
+[42593552778](https://github.com/liltonyli/AlphaForge/actions/runs/42593552778)
+completed successfully. Local work is on
+`feature/b3e4b-local-inventory-readonly`; no push/PR/merge or broker request.
+
+Added `paper.local_inventory` with mandatory independent registration pins,
+fixed redacted diagnostics and existing LocalReadinessEvidence projections.
+The reader uses only existing O_RDONLY/O_NOFOLLOW descriptors, the existing
+stable lease (no lock creation), and SQLite mode=ro/query_only with a restrictive
+SQL authorizer. It rejects WAL headers, all rollback/WAL/SHM sidecars, unsafe
+permissions/links/paths, wrong identities/epochs/tips and unsupported schema.
+One read transaction and lease cover capture, validation, replay and final
+inode/content/sidecar checks. Database size is bounded at 64 MiB. No immutable
+URI, writable database connection, migration, initialization or recovery path.
+
+Extracted the existing StateStore row/schema and chain/materialization validation
+into shared functions, preserving writer behavior. Extracted volatile core setup
+and added a private storeless history-inspection seam: all three existing v2
+offline execution/coordination/fake-HTTP profiles reuse their current replay and
+reservation authority. v1 lacks the required execution binding and is rejected.
+Completed recovery records can be historically replayed; unfinished tails return
+INCOMPLETE without applying new recovery, appending or claiming zero reservations.
+Only immutable evidence escapes; no core, owner or permit handle is returned.
+
+Evidence sums existing Decimal cash/fee reservations and symbol share reservations
+once. Risk rows must match execution entries; unrepresented rows can only be
+zero-reservation rejected prechecks. Partial fills, terminal observations and
+quarantines retain the existing reservation behavior. Recovery/freshness faults,
+unsupported local holdings and unresolved activity block readiness. Persisted
+Kill Switch state is observed, never modified. No balance imports or new ledger.
+
+Actual verification:
+
+- **93 new tests**, including all three profiles, active owners in one and
+  separate processes, reader/writer exclusion, closed-owner restart, independent
+  tip rollback detection, symlink/hardlink/path/lease replacement, expiry and
+  clock bounds, corruption with recomputed hashes, schema/profile mismatch,
+  exact cash/fee/share totals and incomplete journal boundaries.
+- Real synthetic child-process exits after BROKER commit cover dispatch and
+  refresh; three repeat reads remain incomplete and non-mutating. Actual SQLite
+  process crashes leave hot rollback/WAL artifacts; inspection rejects them
+  without recovery. No production database is inspected.
+- Read paths are trapped against writable StateStore initialization/append,
+  DurablePaperCore.open, DurableExecutionCore.open/create/recovery, network and
+  credential loading. Pre/post manifests compare file bytes, names, inode and
+  modes; atime is intentionally not considered database-content mutation.
+- Local/durable/execution/coordination/HTTP/reconciliation/Readiness/Bridge:
+  **1036 passed**, 78 dependency deprecation warnings, 31.54s.
+- Complete regression: **3327 passed**, 2297 dependency deprecation warnings,
+  101.45s. All original 3234 tests remain unchanged.
+- Separately authored temporary-database probe verifies active-owner rejection,
+  valid quiescent capture, wrong tip and future schema rejection, unchanged bytes
+  and artifact inventory.
+- Ruff lint and format passed (**127 files**); diff checks passed.
+
+The supported guarantee requires a trusted local POSIX filesystem and cooperating
+owners respecting the stable lease. Registration pins are caller assertions,
+not an authenticated anti-rollback authority. Jointly rolled-back/forged pins,
+cross-host clones, NFS and hostile same-user filesystem mutation remain outside
+the guarantee. No automatic registration capture or active-owner snapshot handoff
+is implemented. A later owner restart invalidates the old epoch/tip; evidence
+objects do not self-refresh and must never be reused as execution permission.
+SIP, SYNTHETIC admission, Fee/Funds validation, disabled real HTTP, SQLite schema,
+financial ledger, Kill Switch implementation and historical gates are unchanged.
+Independent Astra review remains required; these implementation tests are not
+independent merge approval.
+
 ## B3-E4A — complete nested evidence validation boundary, 2026-11-09
 
 Started from clean `feature/b3e4a-fee-funds-validation` at

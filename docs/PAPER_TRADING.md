@@ -1,5 +1,119 @@
 # Paper observation and offline order core
 
+## B3-E4B: Pinned read-only local inventory
+
+`paper.local_inventory.inspect_local_inventory(expected, clock=...)` inspects one
+quiescent, independently registered local SQLite file. There is no CLI, automatic
+database discovery, registration bootstrap or connection to the GET checker.
+It returns an immutable `InventoryReport` with optional existing
+`LocalReadinessEvidence`; public JSON contains only fixed diagnostics. Account,
+client/order identities, paths, balances and raw journal data are not logged.
+All projections remain `IMPORTED_UNVERIFIED` and `trading_authorized=False`.
+
+### Independent pins and supported environment
+
+`InventoryExpectation` requires the existing ExecutionBinding (account UUID,
+database ID, canonical absolute path), profile, filesystem device and database
+and lease inodes, owner ID/epoch, applicable operator ID, exact journal sequence
+and digest, exact checkpoint digest, registration verification/expiry timestamps,
+an explicit collection-span bound (at most five seconds), and the explicit
+`trusted_local_single_database` deployment assertion. There are no permissive
+ownership defaults. These pins must be retained separately from the file being
+inspected; deriving them from that same file cannot prove freshness or ownership.
+The tests obtain pins from their synthetic writer, not a production reader API.
+
+The supported environment is a trusted local POSIX filesystem, an owned mode-0700
+parent directory, owned mode-0600 single-link regular database/lease files, and
+cooperating owners using the stable StateStore lease. The reader does not change
+permissions. Canonical paths exclude symlink components; final opens also use
+O_NOFOLLOW. It rejects replacement inodes, hardlinks, missing leases and observed
+path changes. The separately pinned lease inode detects replacement before
+inspection while an old owner still holds the original lease.
+
+This is not account-wide fencing or an authenticated registration authority.
+Copied/restored databases fail relative to a current independent anchor; a
+jointly rolled-back registration and database, forged pins, unknown copies on
+other hosts, or a malicious same-user filesystem cannot be excluded. NFS, other
+network filesystems, hostile path races, noncooperating SQLite connections
+(including in the same process), and owners bypassing the lease are unsupported.
+The deployment assertion is an operator prerequisite, not automatic filesystem
+or ownership authentication. Stores larger than 64 MiB are explicitly unsupported.
+
+### Read-only connection and consistency boundary
+
+The reader opens **existing** database/lease descriptors read-only, without
+O_CREAT, and takes a nonblocking exclusive flock on the existing lease. A running
+cooperating execution owner, including in the same process, blocks inspection.
+The lease is held through validation and output construction and is never deleted.
+
+Before SQLite opens, the raw header must specify rollback format, and every
+`-journal`, `-wal` and `-shm` pathname must be absent, including empty files and
+symlinks. WAL headers are rejected even without sidecars. A read-only WAL open can
+otherwise require/create shared-memory sidecars; hot rollback journals may require
+recovery. Neither mode is supported here. See SQLite's official
+[URI](https://www.sqlite.org/uri.html), [WAL](https://www.sqlite.org/wal.html) and
+[rollback locking](https://www.sqlite.org/lockingv3.html) contracts.
+
+SQLite uses `mode=ro&cache=private`, `query_only=ON`, `trusted_schema=OFF` and
+memory-only temporary storage. It never uses `immutable=1` or `nolock`. A closed
+authorizer allows only required SELECT/READ, read-only introspection PRAGMAs,
+BEGIN and ROLLBACK; writes, ATTACH, schema changes, extension/function invocation
+and disabling query_only are denied. One read transaction spans SQL capture,
+replay, mapping and final path/sidecar/content checks. Full file SHA-256, size,
+mtime/ctime, identity and permissions must remain unchanged. Ordinary atime is
+not treated as a database-content change. No initialization, migration, append,
+checkpoint write, lock creation or repair path is used.
+
+The shared StateStore SQL/schema, codec, sequence/digest-chain and materialized
+order-row checks are reused. A private storeless DurableExecutionCore replica
+then reuses the existing deterministic replay for the exact allowlisted profile:
+
+| Schema/profile | Inspection behavior |
+| --- | --- |
+| v2 `offline-fake-execution-v1` | Existing fake lifecycle/risk replay |
+| v2 `offline-single-order-coordination-v1` | Existing coordination replay and operator binding |
+| v2 `offline-single-order-http-v1` | Existing recorded fake-HTTP evidence replay; no external transport |
+| v1 DurablePaperCore, unknown schema/profile | Reject; lacks the required execution binding or is unsupported; no migration |
+
+The private replica has no StateStore and is never ready for public operations.
+Historical fake permits, owner incarnations and Kill Switch transitions may be
+reconstructed solely to verify already committed records; no handle escapes the
+mapper. Already committed INTERRUPTED records use the existing replay rules.
+An **unfinished** START/PREPARED/BROKER tail returns INCOMPLETE with no local
+evidence: it never invokes open/restart/_recover_interrupted, applies a new
+recovery transition, queries a broker, appends records or invents zero reservations.
+Complete replay must equal the checkpoint, including every profile-specific field.
+Checksums establish consistency with supplied pins, not external truth.
+
+### Local evidence meaning
+
+| Field | Source/meaning |
+| --- | --- |
+| account_id | Exact independent binding, verified against header and replayed owner |
+| revision | Journal sequence + 1 (initial sequence 0 maps to positive revision 1) |
+| inventory_complete | Complete supported local journal replay and order-row/checkpoint agreement only |
+| recovery_complete | False for fresh-state requirements, existing recovery/protocol/baseline faults, unresolved/quarantined activity, fenced/expired owners or unsupported non-flat local holdings |
+| kill_switch_enabled | Persisted adapter stop/kill state; not a command or a claim about a future owner |
+| outstanding_order_ids | Prepared entries with open risk state or any retained reservation, including broker-terminal orders still awaiting accounting evidence |
+| unresolved_order_ids | Claimed-but-unconfirmed, uncertain, malformed, quarantined or pending-cancellation entries |
+| reserved_cash / reserved_fees / reserved_shares | Exact sums of the existing adapter reservation records, using the shared Decimal context; no fees, proceeds, balances or holds recomputed |
+| pending_adjustments | Unknown (`None`) when a new balance baseline is required; empty only within the supported profile with no such requirement; no real-account adjustment proof |
+| stamp | Actual collection interval, local-inventory source, imported-unverified provenance, fingerprint of the validated identity/journal/file snapshot |
+
+Every materialized risk order is checked against its execution entry. Only a
+zero-reservation REJECTED precheck record can exist without an entry. No known
+obligation is omitted and no terminal reservation is automatically released.
+
+OBSERVED means this pinned local snapshot satisfies the narrow inventory checks;
+BLOCKED can still carry verified local facts for diagnosis. UNAVAILABLE, INVALID
+and INCOMPLETE carry no fabricated partial inventory. Empty local orders do not
+prove absence of remote broker orders. A snapshot may become stale immediately
+after releasing the lease: a future owner open changes epoch and recovery state,
+invalidating the old pins. This phase cannot collect an execution-owner-attached
+fresh snapshot; such integration and authentic registration remain future work.
+Fee/Funds validation, SIP, SYNTHETIC admission, disabled real HTTP, accounting and
+historical execution gates are unchanged.
+
 ## B3-E4A: Offline fee policy and funds-claim validation
 
 `paper.financial_evidence` validates separately supplied, reviewed supporting

@@ -1,0 +1,358 @@
+"""Pinned, quiescent SQLite inspection; no initialization, recovery or execution API.
+
+Supported filesystem contract: trusted local POSIX directory, cooperating owners
+using StateStore's stable lease, one externally registered canonical database.
+Hostile same-user filesystem changes and distributed fencing are not supported.
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+from urllib.parse import quote
+
+from alphaforge.backtesting.models import decimal_math
+from alphaforge.paper.codec import dumps
+from alphaforge.paper.coordination import _CoordinationCore
+from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
+from alphaforge.paper.fake_models import DispatchOutcome, Lifecycle
+from alphaforge.paper.http_coordination import _HTTPCore
+from alphaforge.paper.models import OPEN_STATES, OrderState, identifier
+from alphaforge.paper.readiness_models import (
+    EvidenceKind,
+    EvidenceStamp,
+    LocalReadinessEvidence,
+)
+from alphaforge.paper.readonly_models import check, utc_time
+from alphaforge.paper.storage import read_rows, validate_rows
+
+
+class InventoryProfile(StrEnum):
+    FAKE = "offline-fake-execution-v1"
+    COORDINATION = "offline-single-order-coordination-v1"
+    HTTP = "offline-single-order-http-v1"
+
+
+class InventoryCode(StrEnum):
+    OBSERVED = "validated_local_snapshot"
+    BLOCKED = "local_state_blocks_readiness"
+    INCOMPLETE = "unfinished_journal_requires_separate_recovery"
+    UNAVAILABLE = "local_snapshot_unavailable"
+    INVALID = "invalid_local_snapshot_or_expectation"
+
+
+@dataclass(frozen=True, repr=False)
+class InventoryExpectation:
+    """Externally retained exact anchor; never bootstrap this from the inspected DB.
+
+    Caller assertions are not an authenticated registry. Exact pins detect a
+    different/older file relative to this anchor, not a jointly rolled-back anchor
+    and database or another host's copy. No defaults manufacture ownership proof.
+    """
+
+    binding: ExecutionBinding
+    profile: InventoryProfile
+    device: int
+    inode: int
+    lock_inode: int
+    owner_id: str
+    owner_epoch: int
+    operator_id: str | None
+    journal_sequence: int
+    journal_sha256: str
+    checkpoint_sha256: str
+    verified_at: datetime
+    expires_at: datetime
+    max_collection_span: timedelta
+    deployment: str
+
+    def __post_init__(self) -> None:
+        check(type(self.binding) is ExecutionBinding)
+        self.binding.__post_init__()
+        check(type(self.profile) is InventoryProfile)
+        for value in (self.device, self.inode, self.lock_inode, self.owner_epoch):
+            check(type(value) is int and value > 0)
+        check(type(self.journal_sequence) is int and self.journal_sequence >= 0)
+        identifier(self.owner_id)
+        if self.operator_id is not None:
+            identifier(self.operator_id)
+        check((self.operator_id is None) == (self.profile is InventoryProfile.FAKE))
+        for digest in (self.journal_sha256, self.checkpoint_sha256):
+            check(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+        check(utc_time(self.verified_at) < utc_time(self.expires_at))
+        check(
+            type(self.max_collection_span) is timedelta
+            and timedelta(0) < self.max_collection_span <= timedelta(seconds=5)
+        )
+        check(self.deployment == "trusted_local_single_database")
+
+
+@dataclass(frozen=True, repr=False)
+class InventoryReport:
+    code: InventoryCode
+    evidence: LocalReadinessEvidence | None
+
+    @property
+    def trading_authorized(self) -> bool:
+        return False
+
+    def __bool__(self):
+        raise TypeError("local inventory is not execution authorization")
+
+    def to_json(self) -> str:
+        # IDs, balances, paths, hashes and raw journal/exception content stay private.
+        return json.dumps(
+            {
+                "code": self.code.value,
+                "evidence_available": self.evidence is not None,
+                "trading_authorized": False,
+                "reconciled": False,
+                "limitations": [
+                    "caller_supplied_registration_not_authenticated",
+                    "quiescent_local_snapshot_not_account_wide_ownership",
+                    "no_remote_inventory_or_settlement_proof",
+                    "subsequent_owner_restart_invalidates_snapshot",
+                ],
+            },
+            sort_keys=True,
+        )
+
+
+def _file_info(path: Path, fd: int) -> tuple:
+    actual, opened = path.lstat(), os.fstat(fd)
+    for info in (actual, opened):
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        check(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600)
+    check((actual.st_dev, actual.st_ino) == (opened.st_dev, opened.st_ino))
+    return (actual.st_dev, actual.st_ino, actual.st_size, actual.st_mtime_ns, actual.st_ctime_ns)
+
+
+def _directory(path: Path) -> tuple[int, int]:
+    check(path.is_absolute() and path == path.resolve(strict=True))
+    info = path.parent.lstat()
+    check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid())
+    check(stat.S_IMODE(info.st_mode) == 0o700)
+    return info.st_dev, info.st_ino
+
+
+def _no_sidecars(path: Path) -> None:
+    for suffix in ("-journal", "-wal", "-shm"):
+        check(not os.path.lexists(str(path) + suffix))
+
+
+def _file_digest(fd: int, size: int) -> str:
+    check(100 <= size <= 64 * 1024 * 1024)  # Larger stores need a separately reviewed reader.
+    digest = hashlib.sha256()
+    for start in range(0, size, 1024 * 1024):
+        block = os.pread(fd, min(1024 * 1024, size - start), start)
+        check(len(block) == min(1024 * 1024, size - start))
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def _read_authorizer(action, first, second, database, trigger):
+    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ):
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_TRANSACTION and first in ("BEGIN", "ROLLBACK"):
+        return sqlite3.SQLITE_OK
+    if (
+        action == sqlite3.SQLITE_PRAGMA
+        and second is None
+        and first in ("quick_check", "application_id", "user_version", "journal_mode", "query_only")
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+@contextmanager
+def _snapshot(expected: InventoryExpectation) -> Iterator[tuple]:
+    """Existing read-only fds + stable lease + one SQLite read transaction.
+
+    Preflight rejects WAL-format headers BEFORE SQLite can create WAL sidecars.
+    All rollback/sidecar files (even cold/empty ones) are unsupported. No immutable
+    URI, no nolock option and no writable SQLite connection are used.
+    """
+    path = Path(expected.binding.path)
+    check(path.suffix == ".sqlite3")
+    directory = _directory(path)
+    with ExitStack() as stack:
+        lock = path.with_name(path.name + ".lock")
+        lease = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stack.callback(os.close, lease)
+        lock_info = _file_info(lock, lease)
+        check(lock_info[:2] == (expected.device, expected.lock_inode))
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stack.callback(os.close, fd)
+        info = _file_info(path, fd)
+        check(info[:2] == (expected.device, expected.inode))
+        _no_sidecars(path)
+        prefix = os.pread(fd, 100, 0)
+        check(prefix[:16] == b"SQLite format 3\x00" and prefix[18:20] == b"\x01\x01")
+        before = _file_digest(fd, info[2])
+        connection = sqlite3.connect(
+            "file:" + quote(str(path), safe="/") + "?mode=ro&cache=private",
+            uri=True,
+            timeout=0,
+            isolation_level=None,
+        )
+        stack.callback(connection.close)
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("PRAGMA trusted_schema=OFF")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.set_authorizer(_read_authorizer)
+        connection.execute("BEGIN")
+        check(connection.execute("PRAGMA query_only").fetchone() == (1,))
+        check(connection.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+        check(connection.execute("PRAGMA quick_check").fetchall() == [("ok",)])
+        rows = read_rows(connection, 2)
+        yield rows, before
+        # Keep transaction and lease held until all validation and mapping finish.
+        _no_sidecars(path)
+        check(_directory(path) == directory)
+        check(_file_info(path, fd) == info and _file_info(lock, lease) == lock_info)
+        check(_file_digest(fd, info[2]) == before)
+        connection.execute("ROLLBACK")
+
+
+@decimal_math
+def inspect_local_inventory(
+    expected: InventoryExpectation, *, clock: Callable[[], datetime]
+) -> InventoryReport:
+    """Observe persisted state only; never read a database without explicit pins.
+
+    Evidence is complete for this exact local profile/revision only. Opening a
+    future execution owner changes epoch/recovery state and invalidates it.
+    """
+    try:
+        check(type(expected) is InventoryExpectation and callable(clock))
+        expected.__post_init__()
+        started = utc_time(clock())
+        check(utc_time(expected.verified_at) <= started < utc_time(expected.expires_at))
+        with _snapshot(expected) as (rows, digest):
+            header, entries, checkpoint, head = validate_rows(rows)
+            check(len(entries) == expected.journal_sequence and head == expected.journal_sha256)
+            check(hashlib.sha256(rows[1].encode("ascii")).hexdigest() == expected.checkpoint_sha256)
+            cls = {
+                InventoryProfile.FAKE: DurableExecutionCore,
+                InventoryProfile.COORDINATION: _CoordinationCore,
+                InventoryProfile.HTTP: _HTTPCore,
+            }[expected.profile]
+            check(header.get("operator") == expected.operator_id)
+            replica, interrupted = cls._inspect_history(
+                expected.binding, header, entries, checkpoint
+            )
+            if interrupted:
+                return InventoryReport(InventoryCode.INCOMPLETE, None)
+            adapter = replica._adapter
+            owner = adapter._owner
+            check(owner.owner_id == expected.owner_id and replica._epoch == expected.owner_epoch)
+            check(owner.epoch == expected.owner_epoch)
+            check(owner.account_id == expected.binding.account_id)
+            check(owner.database_id == expected.binding.database_id)
+            completed = utc_time(clock())
+            check(started <= completed < utc_time(expected.expires_at))
+            check(completed - started <= expected.max_collection_span)
+            check(utc_time(adapter._last_at) <= completed)
+            blocked = (
+                replica._fresh_required
+                or adapter._blocked()
+                or adapter._risk.recovery_required
+                # This projection cannot establish readiness for a non-flat
+                # local account; separate position/balance reconciliation is absent.
+                or bool(adapter._risk._account.holdings)
+                or owner.account_id in adapter._authority._fenced
+                or completed >= utc_time(owner.expires_at)
+            )
+            represented = {e.risk_order.order_id: e.risk_order for e in adapter._entries.values()}
+            check(len(represented) == len(adapter._entries))
+            for order in adapter._risk.orders:
+                if order.order_id in represented:
+                    check(order == represented[order.order_id])
+                else:
+                    # Ordinary failed prechecks may leave a rejected risk record
+                    # without a prepared execution entry. Never omit an obligation.
+                    check(order.state is OrderState.REJECTED)
+                    check(not (order.reserved_cash or order.reserved_fees or order.reserved_shares))
+            check(set(represented) <= {o.order_id for o in adapter._risk.orders})
+            outstanding, unresolved, shares = [], [], {}
+            cash = fees = Decimal(0)
+            for entry in adapter._entries.values():
+                reservation = adapter.reservation(entry.prepared)
+                cash += reservation.cash
+                fees += reservation.fees
+                if reservation.shares:
+                    symbol = entry.prepared.intent.request.symbol
+                    shares[symbol] = shares.get(symbol, 0) + reservation.shares
+                if (
+                    entry.risk_order.state in OPEN_STATES | {OrderState.CREATED}
+                    or reservation.cash
+                    or reservation.fees
+                    or reservation.shares
+                ):
+                    outstanding.append(entry.prepared.order_id)
+                if (
+                    entry.quarantine is not None
+                    or (entry.claimed and entry.result is None)
+                    or (
+                        entry.result is not None
+                        and (
+                            entry.result.outcome
+                            in (DispatchOutcome.UNCERTAIN, DispatchOutcome.MALFORMED)
+                            or entry.result.lifecycle is Lifecycle.CANCEL_PENDING
+                        )
+                    )
+                ):
+                    unresolved.append(entry.prepared.order_id)
+            evidence = LocalReadinessEvidence(
+                expected.binding.account_id,
+                len(entries) + 1,
+                True,
+                not blocked and not unresolved,
+                adapter.kill_switch or adapter._stops.is_set(),
+                tuple(sorted(outstanding)),
+                tuple(sorted(unresolved)),
+                cash,
+                fees,
+                tuple(sorted(shares.items())),
+                None if adapter._needs_baseline else (),
+                EvidenceStamp(
+                    EvidenceKind.IMPORTED_UNVERIFIED,
+                    "local-inventory",
+                    "offline-local-inventory",
+                    started,
+                    completed,
+                    hashlib.sha256(
+                        dumps((expected.binding.database_id, head, digest)).encode()
+                    ).hexdigest(),
+                ),
+            )
+            code = (
+                InventoryCode.BLOCKED
+                if (
+                    blocked
+                    or outstanding
+                    or unresolved
+                    or cash
+                    or fees
+                    or shares
+                    or not evidence.kill_switch_enabled
+                )
+                else InventoryCode.OBSERVED
+            )
+            return InventoryReport(code, evidence)
+    except (OSError, sqlite3.OperationalError):
+        return InventoryReport(InventoryCode.UNAVAILABLE, None)
+    except Exception:
+        # Fixed public diagnostics; invalid data/program failures never yield evidence.
+        return InventoryReport(InventoryCode.INVALID, None)

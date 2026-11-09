@@ -1,5 +1,26 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E4B local inventory inspection boundary
+
+The read-only local inventory reader supports pinned, quiescent schema-v2 offline
+execution/coordination/fake-HTTP profiles. It uses an existing read-only lease fd,
+SQLite mode=ro/query_only, rollback-only preflight, the shared StateStore validators
+and a storeless historical replay replica. It never opens an execution owner,
+performs new recovery, appends a record or changes financial/authorization state.
+Unsupported schema, sidecars, unfinished journals and ambiguous identity return
+no local inventory evidence. Verified blocked snapshots retain existing cash,
+fee and share reservations without recomputation or release.
+
+The account/database/path/inode/lease/owner/epoch/journal/checkpoint expectations
+must come from a separately retained current registration. Their format and hash
+consistency are not authentication or cross-host fencing. Same-database owners
+must honor the stable lease; a running owner excludes inspection. Consequently,
+the snapshot does not establish readiness for a later restarted owner: new owner
+registration, recovery and fresh evidence invalidate its old anchor. An active
+owner snapshot handoff and authenticated anti-rollback authority remain external
+prerequisites before real execution. No CLI, auto-discovery or Paper POST is added.
+See [Paper Trading](PAPER_TRADING.md#b3-e4b-pinned-read-only-local-inventory).
+
 ## B3-E4A supporting financial evidence boundary
 
 `paper.financial_evidence` adds pure, explicitly reviewed FeePolicy/FundsClaim
