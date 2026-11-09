@@ -1,5 +1,17 @@
 # Paper observation and offline order core
 
+## B3-E5: separate Paper simulated spending-cap contract
+
+`paper_spending_cap` assesses `paper_simulated_spending_cap_v1` as offline,
+non-authorizing Contract B. It reuses existing typed captures, inventory pins,
+six-category fee validation and risk arithmetic, requires zero remote/local
+exposure, and computes a downward-rounded simulated cap against an upward-rounded
+candidate using the full fee budget. Outcomes never authenticate sources/reviewers
+or issue permits. The strict settled-funds Contract A, ordinary Readiness,
+SYNTHETIC gate, SIP rule, SQLite and disabled broker transport are unchanged.
+See [Financial trust contracts](FINANCIAL_TRUST_CONTRACT.md) for exact inputs,
+currentness, arithmetic, trust assumptions and remaining admission requirements.
+
 ## B3-E4B: Pinned read-only local inventory
 
 `paper.local_inventory.inspect_local_inventory(expected, clock=...)` inspects one

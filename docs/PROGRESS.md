@@ -1,5 +1,52 @@
 # Progress
 
+## B3-E5 — Paper-only simulated spending cap, 2026-11-09
+
+Verified clean main/origin/main and GitHub main at
+`b65f74826efdd499c4cf39aa44d14d2eef6b741f`; PR #25 was merged and main CI
+[42610098175](https://github.com/liltonyli/AlphaForge/actions/runs/42610098175)
+succeeded. Local development uses `feature/b3e5-paper-spending-cap-contract`.
+
+Added frozen PaperSpendingPolicy/Inputs/Report for separate Contract B,
+`paper_simulated_spending_cap_v1`, plus a bounded offline consistency vocabulary
+and runtime-schema validator. Reused captured broker/local evidence,
+InventoryExpectation, strict six-category fee validation, isolated Decimal math
+and existing risk projection. The policy binds account, exact request, risk/fee
+versions and content, inventory owner/epoch/revision/pins and local snapshot.
+Complete zero exposure is mandatory; missing fields stay missing, and nonzero
+remote/local obligations block rather than being netted. H floors the minimum of
+explicit budget, Paper cash and buying power to cents. The hypothetical candidate
+rounds notional plus the FULL intent fee budget upward to cents; modeled fees are
+reported separately. No reservation is created, released or imported.
+
+Reports can only establish CONSISTENT_UNVERIFIED, BLOCKED, INDETERMINATE or INVALID.
+Authentication, approval, execution readiness and trading authorization are always
+false. Currentness validates actual nested types and recomputes original/current
+content from separately provided inputs; candidate digests cannot hide mutations.
+Caller-controlled labels/review registries/pins cannot prove authority, settlement
+or revocation completeness. Contract A's settled-funds semantics/validators,
+Readiness, SYNTHETIC gate, SIP rule, coordination, journal, Kill Switch, broker
+transport and historical admission code are unchanged. No codec registration,
+network/credential access, existing trading DB inspection or execution path added.
+
+Actual verification using the existing clean Python 3.12 locked-dependency test
+environment, without a PYTHONPATH override:
+
+- **135 new offline adversarial cases**: arithmetic/fee boundaries, Decimal
+  context and types, missing/paginated exposure, policy/account/order/owner binding,
+  expiry/revocation, forged registries, nested mutations/recomputed digests,
+  sanitized serialization, A/B injection and trapped network/storage/permit paths.
+- New plus relevant financial/Readiness/Bridge/local inventory/coordination
+  regression: **986 passed**, 78 existing dependency warnings, 11.06s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3551 passed**, 2299 dependency warnings, 100.40s. All original tests retained.
+- Ruff lint and format passed (**133 files**); diff checks passed.
+
+No authenticated Paper GET/POST, credentials/.env, push, PR or merge. Independent
+Astra High review remains required. Authentic financial/evidence admission,
+authority/revocation, owner handoff and real execution/recovery remain future work;
+this milestone grants no Paper trading permission.
+
 ## B3-E4B — terminal evidence-publication gate, 2026-11-09
 
 Started from clean audited HEAD `9bec17370b4a451ceaf4739ffd16cc45b8c352fa`
