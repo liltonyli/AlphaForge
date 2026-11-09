@@ -1,5 +1,98 @@
 # Progress
 
+## PR #26 — explicit activity coverage and local span remediation, 2026-11-09
+
+Started from clean audited commit `9692a6e21d5b54c8640e6c1a6182f0c260756775`
+on `feature/b3e5-paper-spending-cap-contract`. Before source changes, two permanent
+regressions failed: absent activity/liability coverage and a 1ms local registration
+with a one-second local capture both returned CONSISTENT_UNVERIFIED with H=201.
+A separate fixture-driven probe observed the same results; no auditor script was
+supplied. After repair they return INDETERMINATE and BLOCKED respectively, with
+no computed headroom or candidate reservation.
+
+Added frozen PaperActivityCoverage schema v1 with explicit account/Paper/USD,
+exact policy/account-capture fingerprints, source and coverage intervals,
+exclusive expiry, completeness, unresolved activity, six gross pending obligation
+amounts and revocation. Missing/incomplete/unsupported/stale coverage remains
+INDETERMINATE; known nonzero activity/liabilities block even alongside missing
+facts. Malformed or contradictory clocks/types fail INVALID. No field is inferred
+from empty inventory or balances. Coverage participates in actual input hashing
+and independent currentness recomputation. Old calls omitting it fail closed.
+
+The local stamp must now independently fit its registration's inclusive
+max_collection_span as well as the existing global collection limit. Original
+timestamps are preserved. No timeout is extended. The existing positive synthetic
+fixture now explicitly supplies coverage; its cash-boundary variants bind their
+changed account captures. Existing test assertions and risk/fee rules are retained.
+
+Actual verification:
+
+- **66 new targeted regressions** cover both original failures, coverage gaps,
+  stale/expired/revoked/source claims, nonzero obligations, binding conflicts,
+  nested mutations/forged digests, non-authentication, 999/1000/1001us boundaries,
+  independent global limits, registration expiry and clock rollback.
+- Relevant spending/financial/Readiness/Bridge/inventory/coordination regression:
+  **1052 passed**, 78 dependency warnings, 11.02s. The original 135 Contract B cases
+  remain included, including A/B isolation and all six prospective fee categories.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3617 passed**, 2301 dependency warnings, 100.45s. No failures.
+- Ruff lint and format passed (**134 files**); diff checks passed.
+
+Maximum positive outcome remains CONSISTENT_UNVERIFIED; no authority, real activity
+collector or settlement ledger is introduced. Coverage labels/hashes/completeness
+are unverified caller assertions and cannot establish real-world admission or
+revocation truth. Contract A, fees/risk implementation, readiness/execution gates,
+transport, journal, reservations and Kill Switch are unchanged. No credentials,
+broker calls, actual trading DB access, push or PR. Independent Astra High re-audit
+of this repair remains required; implementation/test success is not audit approval.
+
+## B3-E5 — Paper-only simulated spending cap, 2026-11-09
+
+Verified clean main/origin/main and GitHub main at
+`b65f74826efdd499c4cf39aa44d14d2eef6b741f`; PR #25 was merged and main CI
+[42610098175](https://github.com/liltonyli/AlphaForge/actions/runs/42610098175)
+succeeded. Local development uses `feature/b3e5-paper-spending-cap-contract`.
+
+Added frozen PaperSpendingPolicy/Inputs/Report for separate Contract B,
+`paper_simulated_spending_cap_v1`, plus a bounded offline consistency vocabulary
+and runtime-schema validator. Reused captured broker/local evidence,
+InventoryExpectation, strict six-category fee validation, isolated Decimal math
+and existing risk projection. The policy binds account, exact request, risk/fee
+versions and content, inventory owner/epoch/revision/pins and local snapshot.
+Complete zero exposure is mandatory; missing fields stay missing, and nonzero
+remote/local obligations block rather than being netted. H floors the minimum of
+explicit budget, Paper cash and buying power to cents. The hypothetical candidate
+rounds notional plus the FULL intent fee budget upward to cents; modeled fees are
+reported separately. No reservation is created, released or imported.
+
+Reports can only establish CONSISTENT_UNVERIFIED, BLOCKED, INDETERMINATE or INVALID.
+Authentication, approval, execution readiness and trading authorization are always
+false. Currentness validates actual nested types and recomputes original/current
+content from separately provided inputs; candidate digests cannot hide mutations.
+Caller-controlled labels/review registries/pins cannot prove authority, settlement
+or revocation completeness. Contract A's settled-funds semantics/validators,
+Readiness, SYNTHETIC gate, SIP rule, coordination, journal, Kill Switch, broker
+transport and historical admission code are unchanged. No codec registration,
+network/credential access, existing trading DB inspection or execution path added.
+
+Actual verification using the existing clean Python 3.12 locked-dependency test
+environment, without a PYTHONPATH override:
+
+- **135 new offline adversarial cases**: arithmetic/fee boundaries, Decimal
+  context and types, missing/paginated exposure, policy/account/order/owner binding,
+  expiry/revocation, forged registries, nested mutations/recomputed digests,
+  sanitized serialization, A/B injection and trapped network/storage/permit paths.
+- New plus relevant financial/Readiness/Bridge/local inventory/coordination
+  regression: **986 passed**, 78 existing dependency warnings, 11.06s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3551 passed**, 2299 dependency warnings, 100.40s. All original tests retained.
+- Ruff lint and format passed (**133 files**); diff checks passed.
+
+No authenticated Paper GET/POST, credentials/.env, push, PR or merge. Independent
+Astra High review remains required. Authentic financial/evidence admission,
+authority/revocation, owner handoff and real execution/recovery remain future work;
+this milestone grants no Paper trading permission.
+
 ## B3-E4B — terminal evidence-publication gate, 2026-11-09
 
 Started from clean audited HEAD `9bec17370b4a451ceaf4739ffd16cc45b8c352fa`

@@ -1,5 +1,17 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E5 Paper simulated spending boundary
+
+Contract B (`paper_simulated_spending_cap_v1`) is implemented only as an offline
+consistency assessment, separate from Contract A's strict settled-cash semantics.
+It cannot be converted to FundsEvidence, Readiness approval or dispatch authority.
+Zero-exposure inputs, versioned policy, exact intent/fee/inventory binding and
+independent currentness recomputation do not authenticate any caller assertions.
+No execution profile, permit, journal codec or network path admits Contract B.
+The future real-evidence authority and owner handoff remain prerequisites, as do
+asset/session eligibility and all existing execution gates. See the
+[financial trust contract](FINANCIAL_TRUST_CONTRACT.md).
+
 ## B3-E4B local inventory inspection boundary
 
 The read-only local inventory reader supports pinned, quiescent schema-v2 offline
