@@ -1,5 +1,33 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-D3 implementation boundary
+
+The offline `paper.coordination.PaperCoordinator` now binds the B3-D2 readiness
+inputs, policy, exact whole-share simple limit/DAY buy and explicit synthetic
+operator consent to the existing durable fake journal. Its immutable binding
+includes account/database/owner/session, stable client ID/key, canonical payload
+and evidence fingerprints, limits, fee bound, deadline and readiness expiry.
+An independent nonce/owner-epoch-scoped approval is required to register an opaque
+in-process FakePermit. Reports, labels, hashes and successful GETs are not permits.
+
+This is a distinct SQLite-v2 profile, not a network backend or an upgrade of the
+old fake database. The existing financial oracle, lifecycle, transactions and
+interrupted replay are reused. Additional checks run before local acceptance and
+after all blocking dispatch preparation. The initial scope is **one accepted
+attempt per database lifetime**; it retains handed-off reservations after terminal
+observations. Only its own exact local preparation/rearm is allowed to differ
+from captured zero-inventory readiness. No general broker/local reservation netting,
+settlement, terminal release or balance import is implemented.
+
+Only synthetic evidence and exact FakeExecutionTransport are accepted. Imported
+unverified inputs are blocked; no synthetic balance is authenticated as broker
+state. Same-database exclusion is technical, while trusted single-instance account
+ownership is an explicit operator restriction. Clones/rollback across independently
+registered stores remain outside the guarantee. Old permits never survive open.
+See [Paper Trading](PAPER_TRADING.md#b3-d3-durable-single-order-offline-coordination)
+for the public operations, transaction/crash matrix and remaining prerequisites.
+The real Paper HTTP transport and first-order stages remain unimplemented.
+
 ## B3-D2 implementation boundary
 
 The original architecture below remains a future execution design. B3-D2 adds

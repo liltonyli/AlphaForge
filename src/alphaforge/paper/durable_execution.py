@@ -147,6 +147,12 @@ class DurableExecutionCore:
     as if it survived a process crash.
     """
 
+    _profile = PROFILE
+    _adapter_class = _JournalAdapter
+    _header_fields = frozenset(
+        {"profile", "binding", "account", "limits", "policy", "session", "clocks", "initial"}
+    )
+
     @classmethod
     def create(
         cls,
@@ -164,7 +170,7 @@ class DurableExecutionCore:
         instance = cls(path, binding, clock, create=True, timeout=timeout)
         try:
             instance._header = {
-                "profile": PROFILE,
+                "profile": instance._profile,
                 "binding": instance._binding_data(),
                 "account": account,
                 "limits": limits,
@@ -195,20 +201,11 @@ class DurableExecutionCore:
         instance = cls(path, binding, clock, create=False, timeout=timeout)
         try:
             header, entries, checkpoint = instance._store.read()
+            check(set(header) == instance._header_fields)
             check(
-                set(header)
-                == {
-                    "profile",
-                    "binding",
-                    "account",
-                    "limits",
-                    "policy",
-                    "session",
-                    "clocks",
-                    "initial",
-                }
+                header["profile"] == instance._profile
+                and header["binding"] == instance._binding_data()
             )
-            check(header["profile"] == PROFILE and header["binding"] == instance._binding_data())
             instance._header = header
             instance._replaying = True
             instance._start_trace()
@@ -270,7 +267,7 @@ class DurableExecutionCore:
             1,
             header["session"].cutoff_at,
         )
-        adapter = _JournalAdapter.__new__(_JournalAdapter)
+        adapter = self._adapter_class.__new__(self._adapter_class)
         adapter.coordinator = self
         adapter.__init__(
             authority=authority,
@@ -751,7 +748,7 @@ class DurableExecutionCore:
         with self._lock:
             report = json.loads(self._adapter.audit_json())
             report["durable"] = True
-            report["profile"] = PROFILE
+            report["profile"] = self._profile
             report["recovery_required"] = self.recovery_required
             return json.dumps(report, sort_keys=True)
 

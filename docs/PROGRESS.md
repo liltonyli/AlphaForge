@@ -1,5 +1,80 @@
 # Progress
 
+## B3-D3 — durable single-order offline coordination, 2026-11-08
+
+Started on clean macOS main `a7304cb94757499bc3ffb2b737e20da85b46866a`, matching
+local origin/main and the GitHub main branch. Main push
+[CI 42541243032](https://github.com/liltonyli/AlphaForge/actions/runs/42541243032)
+was completed/success. Created `feature/b3d3-paper-coordination` locally.
+
+Implemented PaperCoordinator, frozen exact-order/readiness/policy/ownership binding,
+explicit scoped operator approval and redacted non-authorizing operation reports.
+It composes a private DurableExecutionCore subclass and reuses the existing risk
+oracle, stable keys/client IDs, opaque permit registry, reservations, lifecycle,
+SQLite transactions and interrupted replay. Existing defaults retain their profile
+and behavior; narrow adapter acceptance/dispatch hooks support additional checks.
+The closed codec explicitly handles the new evidence contracts. Invalid nested
+inputs are validated before START, preserving replayability of rejected requests.
+
+SQLite schema remains v2 with strict profile offline-single-order-coordination-v1;
+there is no migration or new financial ledger/state machine. One accepted attempt
+per database is the conservative initial scope. Exact duplicate requests read the
+existing binding/result, conflicting/new keys block. Handed-off reservations remain
+fully held after fills/cancel/rejection. Only a proven unsent denial can release an
+unsent shadow reservation. No automatic consent, rearm, retry or balance import.
+
+Readiness is captured for a killed, flat/zero-inventory account. Its exact managed
+local preparation and explicit rearm are the only supported differences afterward.
+Actual risk cash/headroom/quotes must match the evidence; the own reservation is
+booked once by the existing core. Final scope/expiry/context checks run after
+dispatch locks and SQLite latency, with a fresh clock sample after evidence work.
+Restart invalidates all permits, increments ownership epoch and requires compatible
+fresh synthetic baseline and explicit operator actions. Old readiness is never
+extended. Imported-unverified input cannot authorize even this simulated path.
+
+Targeted tests cover A–G, six actual process exits, repeated restart, malformed and
+contradictory responses, partial/cancel duplicates, exact cash/fee boundaries,
+permit replay/scoping, stop/revocation/owner/context races, lock/validation latency,
+profile/clone/lock isolation, SQL rollback, commit failure and unsafe nested data.
+Final verification against unchanged implementation source:
+
+- **101 new coordination cases**, including six actual child-process exits and
+  two repeated opens per crash case; no existing test files/assertions changed.
+- Focused new suite: **101 passed, 3 warnings, 5.00 seconds**.
+- Coordination plus existing readiness/durable/fake/core/read-only/reconciliation
+  regressions: **1213 passed, 55 warnings, 15.37 seconds**.
+- Full offline suite: **2257 passed, 2164 warnings, 81.25 seconds**, preserving
+  all 2156 existing tests. Commands used the committed environment/lockfile with
+  `PYTHONPATH=src uv run --offline --no-sync python -m pytest -q`. Warnings remain
+  the existing exchange_calendars/NumPy generic-timedelta deprecations, with two
+  additional calendar occurrences from coordination tests; no suppression.
+- Ruff lint/format passed (**107 Python files**). Nine-file scope, no existing
+  test edits, unchanged risk/ledger/historical gates/lockfile, whitespace,
+  new-file size, private-key marker and documentation links/fences were checked.
+- Independently authored 3-share example: 3*87.50 = **262.50** cash reserve plus
+  **1.25** fee reserve, unchanged **1000** synthetic account cash, one fake send,
+  restart killed and old permit rejected. Network/credential traps were active.
+
+An initial new fixture incorrectly put budget in cash instead of buying power,
+and used a renewal timestamp preceding the local Mock event. These test-input
+errors were corrected; no existing validation/assertions were relaxed. Additional
+implementation checks prevent delayed preparation from creating an unbound
+reservation and keep failure diagnostics exact under a low Decimal context.
+
+Deployment is restricted to a trusted Mac/operator and canonical account/database.
+No account-wide fencing of independent databases, restored backups or hostile
+same-user changes is claimed. Real broker acquisition, credentials, HTTP writes,
+real Paper execution, terminal accounting release and distributed coordination
+remain unavailable. Independent Astra audit is required before PR approval.
+
+Recommended independent review: exact binding/approval/nonce ownership and expiry;
+the managed own-reservation exception versus double counting; final-lock and clock
+ordering (including preparation/calendar latency); profile/codec/replay isolation;
+A–G with failed commits/malformed evidence; restart permit invalidation and sticky
+quarantine; truthful error/unknown diagnostics; and absence of network capability.
+No credential files, broker API calls, real orders, push, PR, merge or next phase
+were part of this work.
+
 ## B3-D2 audit remediation — session observation and complete findings, 2026-11-08
 
 Started clean on macOS branch `feature/b3d2-paper-readiness` at audited commit

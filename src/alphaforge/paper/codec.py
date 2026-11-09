@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from alphaforge.backtesting.models import OrderRequest, Side
 from alphaforge.paper.broker import FailureMode
+from alphaforge.paper.coordination_models import CoordinationApproval, CoordinationBinding
 from alphaforge.paper.fake_models import (
     DispatchOutcome,
     DispatchResult,
@@ -34,6 +35,35 @@ from alphaforge.paper.models import (
     RecoveryPolicy,
     require,
 )
+from alphaforge.paper.readiness_models import (
+    AssetEvidence,
+    BrokerCapture,
+    EvidenceKind,
+    EvidenceStamp,
+    FeeEvidence,
+    FundsEvidence,
+    LocalReadinessEvidence,
+    QuotationEvidence,
+    ReadinessCode,
+    ReadinessEvidence,
+    ReadinessFinding,
+    ReadinessOutcome,
+    ReadinessPolicy,
+    ReadinessReport,
+    ReadinessRequest,
+    SessionClockBasis,
+    SessionEvidence,
+)
+from alphaforge.paper.readonly_models import (
+    AccountView,
+    Endpoint,
+    Observation,
+    OrderSelection,
+    OrdersQuery,
+    OrderView,
+    PositionView,
+    RemoteOrderStatus,
+)
 
 RECORDS = {
     cls.__name__: cls
@@ -53,6 +83,26 @@ RECORDS = {
         PreparedOrder,
         Reservation,
         SessionWindow,
+        CoordinationBinding,
+        CoordinationApproval,
+        AssetEvidence,
+        BrokerCapture,
+        EvidenceStamp,
+        FeeEvidence,
+        FundsEvidence,
+        LocalReadinessEvidence,
+        QuotationEvidence,
+        ReadinessEvidence,
+        ReadinessFinding,
+        ReadinessPolicy,
+        ReadinessReport,
+        ReadinessRequest,
+        SessionEvidence,
+        AccountView,
+        Observation,
+        OrdersQuery,
+        OrderView,
+        PositionView,
     )
 }
 ENUMS = {
@@ -68,6 +118,13 @@ ENUMS = {
         FakeCode,
         Lifecycle,
         Transmission,
+        EvidenceKind,
+        ReadinessCode,
+        ReadinessOutcome,
+        SessionClockBasis,
+        Endpoint,
+        OrderSelection,
+        RemoteOrderStatus,
     )
 }
 

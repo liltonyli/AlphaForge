@@ -313,6 +313,10 @@ class FakeExecutionAdapter:
         check(entry is not None and entry.prepared is order, FakeCode.AUTHORIZATION)
         return entry
 
+    def _before_acceptance(self, now: datetime) -> datetime:
+        """Optional offline evidence check before creating the shadow reservation."""
+        return now
+
     def prepare(self, intent: OrderIntent, idempotency_key: str) -> PreparedOrder:
         intent_digest(intent)
         identifier(idempotency_key)
@@ -326,6 +330,7 @@ class FakeExecutionAdapter:
             with self._authority._guard(self._owner, now):
                 now = self._now()
                 self._ready(now)
+                now = self._before_acceptance(now)
                 check(now < self._owner.expires_at, FakeCode.OWNERSHIP)
                 try:
                     risk_order = self._risk.submit(intent, idempotency_key)
@@ -414,6 +419,11 @@ class FakeExecutionAdapter:
     def _before_dispatch(self) -> None:
         """Offline persistence seam, before the final clock/authorization checks."""
 
+    def _last_chance(self, now: datetime) -> datetime:
+        """Validated local time after any additional offline evidence work."""
+        self._ready(now)
+        return now
+
     def dispatch(self, order: PreparedOrder, permit: FakePermit) -> DispatchResult:
         with self._gate:
             entry = self._entry(order)
@@ -442,7 +452,7 @@ class FakeExecutionAdapter:
                     self._before_dispatch()
                     # Recheck only after ALL potentially blocking dispatch locks.
                     now = self._now()
-                    self._ready(now)
+                    now = self._last_chance(now)
                     check(now < self._owner.expires_at, FakeCode.OWNERSHIP)
                     check(
                         permit not in self._revoked

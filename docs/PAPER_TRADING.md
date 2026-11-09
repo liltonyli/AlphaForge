@@ -1,5 +1,117 @@
 # Paper observation and offline order core
 
+## B3-D3: durable single-order offline coordination
+
+`paper.coordination.PaperCoordinator` joins readiness evidence and explicit
+synthetic operator consent to the audited durable fake execution core. It has no
+HTTP client, endpoint option, credential loader or real Paper execution capability.
+It accepts SYNTHETIC evidence only. IMPORTED_UNVERIFIED observations are blocked;
+neither public capture labels nor a synthetic AccountState become authenticated
+broker evidence. A future network adapter cannot be substituted into this profile.
+
+### Supported registration and public contracts
+
+Creation requires `deployment_mode="trusted_mac_single_operator_canonical_db"`,
+an explicit `operator_id`, retained `ExecutionBinding`, synthetic account/risk
+inputs, policy version, session, clock and optional exact FakeExecutionTransport.
+This is an operator deployment restriction: one trusted Mac/operator/account,
+canonical database and cooperating process, not account-wide technical fencing.
+Same-path owners are excluded by the existing lifetime lock; copies at other paths
+and mismatched registrations fail. Independent new databases, forged registrations
+and whole-file rollback at the same path cannot be detected account-wide. They
+must not be used. There is no takeover, distributed deployment or clone recovery.
+
+| Contract / operation | Meaning |
+| --- | --- |
+| `CoordinationBinding` | Frozen expected account/database, prepared owner/epoch, exact PreparedOrder/key/client ID, limit/DAY contract, readiness fingerprint/expiry, policy fingerprint/version/limits, cash budget, fee bound and deadline |
+| `binding.payload_fingerprint` / `binding.fingerprint` | Canonical typed payload identity / complete scope identity; integrity claims, not capabilities |
+| `CoordinationApproval` | Explicit registered operator, unique nonce, complete binding fingerprint, current owner epoch, issue/expiry and `offline_single_limit_day_buy` scope |
+| `prepare(request, evidence, policy, key)` | PreparationResult containing binding or fixed-code blocked/error report; exact duplicate returns existing binding, changed payload/evidence/policy/key conflicts |
+| `authorize(binding, approval)` | AuthorizationResult containing an issuer-registered opaque FakePermit only after separate consent validation and durable recording |
+| `dispatch(binding, permit)` | One simulated attempt through inherited risk/ownership/stop/chronology checks and additional readiness checks; repeated calls only return the prior result |
+| `refresh(binding)` | Explicit fake query, never submission; inherited retained-handoff and observation-history rules apply |
+| `inspect()` / report `to_json()` | Safe outcome, preparation/permit-record status, transmission, reached/unknown, reservation, quarantine, recovery and Kill Switch; no account/operator/order IDs or nonce |
+| `set_kill_switch`, `revoke`, `change_context`, `fence_owner`, `refresh_account` | Explicit audited controls; none automatically grants consent or restores permits |
+
+Creation starts killed. Capture the synthetic zero-inventory readiness claim while
+killed, explicitly rearm through `set_kill_switch(False)`, then prepare, authorize
+and dispatch as separate operations. Rearming creates no permit. The historical
+zero-inventory claim is not silently rewritten after preparation: the only supported
+local changes are explicit rearm and this exact coordinator-owned reservation.
+All foreign orders, positions, unresolved work or preexisting reserves block.
+The actual risk baseline must equal the evidenced cash, supported quote and
+minimum of cash/broker buying power/independent spendable cash/policy cash budget.
+The existing risk oracle reserves quantity*limit plus the full fee budget once.
+The coordinator does not deduct its own reservation a second time or infer
+broker-hold overlap. There is no balance import, fill accounting or second ledger.
+
+This first implementation permits **one accepted attempt per database lifetime**,
+which is narrower than one active order at a time. It never admits a second key
+after terminal broker observations, even a rejection. Full handed-off reservations
+remain until a future independently audited accounting/release contract exists.
+Only inherited proven-NOT_SENT denial may release an unsent shadow reservation.
+Expired preparation requires new evidence; this version does not replace the
+bound plan or extend its original expiry. A retained expired binding is inspection
+evidence, not permission to create another attempt or discard the database.
+
+### Persistence, gates and recovery
+
+SQLite user_version remains **2**, with a separate strict profile
+`offline-single-order-coordination-v1` and operator/deployment header fields.
+Old DurableExecutionCore profiles and this profile reject each other's files;
+v1/v2 existing readers retain their original profiles. No migration is performed.
+The closed codec now explicitly supports the readiness/observation records and
+coordination bindings/approvals; unsafe nested inputs are round-trip validated
+before START can persist. Unknown fields/types/versions still reject replay.
+
+No new order state machine or storage transaction implementation is introduced.
+A private subclass extends the existing complete checkpoint with the exact
+request/evidence/policy, dated report, binding and scoped approval. Preparation
+PREPARED atomically commits these references, order/key/client ID and reservations.
+Authorization DONE commits consent consumption, handle registration and full scope
+before returning the in-process permit. Dispatch PREPARED is a separate declaration
+before handoff. The existing BROKER/DONE/interruption replay commits remain the
+only path for observations and recovery; SQLite and the transport are not atomic.
+
+The fake adapter has two narrow default-preserving seams: a preparation check
+before risk acceptance, and a last-chance check after dispatch locks and SQLite
+latency. The profile re-evaluates readiness and context, then samples the simulation
+clock again after calendar/evidence work. Final expiry, scope, operator/owner epoch,
+policy/session, stop and inherited permit checks precede the existing sent-list
+append. Lock order remains writer -> transport -> adapter -> authority. Stop,
+revocation and context changes latch before waiting for the writer. An admission
+already handed off cannot be recalled. Process suspension between a clock read
+and handoff is not a zero-width physical guarantee or a real broker clock contract.
+
+| Crash window | Restart result |
+| --- | --- |
+| A: before accepted PREPARED | No accepted binding/reservation; no transport reached |
+| B: accepted preparation, no dispatch declaration | Binding/key and full reservation survive; definitely no dispatch yet; Kill ON, old permits invalid |
+| C: dispatch declaration, before handoff | POTENTIALLY_SENT; full reservation, no retry; declaration is not proof of actual sending |
+| D: fake acceptance, response not persisted | Same conservative uncertainty; only explicit inherited query recovery with supported handoff evidence |
+| E: BROKER committed, validation/DONE interrupted | Revalidate captured safe response; confirm coherent data or quarantine; no fabricated acknowledgement |
+| F: partial-fill/cancel persistence interrupted | Replay/revalidate captured evidence without booking it twice; retain full original cash/fee reserve |
+| G: unresolved/contradictory restart | Sticky quarantine, Kill ON, no new consent-based dispatch or automatic resubmission |
+
+Every open advances the owner epoch, invalidates all old handles and requires a
+compatible fresh synthetic baseline plus explicit rearm. A never-dispatched prepared
+order can receive a new nonce/epoch-scoped permit only while its **original**
+readiness evidence remains valid. `refresh_account()` is the inherited same-balance
+freshness renewal, not authenticated broker reconciliation; fills/protocol faults
+still block it. Queries and MATCHED/READY reports do not rearm or issue permits.
+If the broker/receipt was lost, unsupported uncertainty remains quarantined.
+
+Reports are frozen observations, not authorization tokens. `permit_issued_in_process`
+describes registry issuance, not an assertion of current expiry/dispatch validity.
+POTENTIALLY_SENT may have `transport_reached=None`. On a failed commit, reports
+mark preparation durability unknown, withhold volatile confirmation and conservatively
+retain the full reservation bound; reopening is required for persisted truth.
+Database failures/corruption fence the process. Ordinary local SQLite/filesystem
+durability is tested; power loss, hostile same-user mutation, NFS, real broker
+idempotency and cross-host ownership remain unverified. Real first-order execution
+still needs separately reviewed acquisition/authentication, external transport,
+query/recovery and operator runbook. This phase enables none of those capabilities.
+
 ## B3-D2: offline evidence and readiness
 
 `paper.readiness.assess_readiness(request, evidence, policy, evaluated_at=...)`
