@@ -21,6 +21,7 @@ from alphaforge.paper.fake_models import (
     SessionWindow,
     Transmission,
 )
+from alphaforge.paper.http_coordination_models import HTTPExchange
 from alphaforge.paper.models import (
     AccountState,
     AuditEntry,
@@ -34,6 +35,15 @@ from alphaforge.paper.models import (
     Quote,
     RecoveryPolicy,
     require,
+)
+from alphaforge.paper.order_http_models import (
+    HTTPCode,
+    HTTPDisposition,
+    HTTPOutcome,
+    Operation,
+    OrderHTTPEvidence,
+    OrderHTTPResult,
+    PaperOrder,
 )
 from alphaforge.paper.readiness_models import (
     AssetEvidence,
@@ -103,6 +113,10 @@ RECORDS = {
         OrdersQuery,
         OrderView,
         PositionView,
+        HTTPExchange,
+        PaperOrder,
+        OrderHTTPEvidence,
+        OrderHTTPResult,
     )
 }
 ENUMS = {
@@ -125,6 +139,10 @@ ENUMS = {
         Endpoint,
         OrderSelection,
         RemoteOrderStatus,
+        HTTPCode,
+        HTTPDisposition,
+        HTTPOutcome,
+        Operation,
     )
 }
 

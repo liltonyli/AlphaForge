@@ -1,5 +1,75 @@
 # Progress
 
+## B3-D5 — durable single-order fake HTTP integration, 2026-11-08
+
+Started on clean Darwin main `8d3156d09b118a92697a12956441491cb1be9fc5`, matching
+the freshly fetched origin/main. Main push
+[CI 42552035483](https://github.com/liltonyli/AlphaForge/actions/runs/42552035483)
+completed successfully. The specialized workflow query filters to PR events;
+the general read-only GitHub API query independently confirmed this push run.
+Created feature/b3d5-paper-execution-integration locally.
+
+Added HTTPPaperCoordinator, exact FakePaperHTTP scripted test seam and immutable
+HTTPExchange evidence. Reused readiness, exact binding/consent, opaque permits,
+the existing monetary risk oracle, lifecycle validation and SQLite-v2 journal.
+Small protected hooks support profile-specific playback/context while default
+fake-only transport restrictions remain. The new offline-single-order-http-v1
+profile cannot silently open or migrate old profiles. The closed codec adds typed
+HTTP evidence/enums only; previous encodings and records remain compatible.
+
+The inherited final authorization/stop gate still runs after blocking transport
+locks and durable declaration. The concrete fake sent-list append linearizes
+handoff. Safe HTTP facts/raw hashes enter BROKER/checkpoint before final lifecycle
+validation; unsafe raw bodies, error text and dummy credentials are not persisted.
+No HTTP average price is promoted to an exact fill amount or fee. Positive fills
+and terminal outcomes keep financial uncertainty and full original reservations.
+Historical broker quantities/identity/averages/timestamps cannot silently regress.
+Matching HTTP fields, fake confirmation, durable DONE and execution permission
+remain separate claims.
+
+Restart invalidates permits, keeps Kill Switch on and never dispatches or invokes
+the supplied fake HTTP server during replay. Explicit client-ID GET is possible
+after a declaration without handoff proof; even a matching query cannot invent
+that proof. Retained genuine fake receipts can support open zero-fill timeout
+recovery. 404, stale/failed queries and uncertain submissions never permit retry.
+Contradictory or unsupported evidence remains quarantined. One accepted intent
+per canonical database lifetime remains the supported financial/ownership scope.
+
+Verification uses Python 3.12.16 and the existing locked environment:
+
+- Final new integration suite: **74 passed**, 3 existing dependency warnings,
+  4.72s. Covers seven crash windows, three actual child-process exits, repeated
+  restart, 404/timeout, lost accepted responses, incomplete financial evidence,
+  contradictory histories, SQLite failure/corruption, profile isolation, copied
+  registrations, concurrent stop/revoke/policy/owner changes and duplicate work.
+- Relevant existing execution/reconciliation plus then-current integration tests:
+  **887 passed**, 3 existing warnings, 13.77s. The final two additional integration
+  cases are included in the final focused and complete verification.
+- Complete final regression: **2509 passed**, **2166 warnings**, 85.10s; all
+  original 2435 tests remain intact. Warnings are existing exchange_calendars /
+  NumPy generic-timedelta deprecations, including two triggered by the new suite;
+  none suppressed. An initial full run caught a missing import in a new test;
+  after correction the final focused and complete suites passed.
+- Ruff lint and format passed for all 113 Python files. AST, local Markdown links/
+  fences, diff whitespace, changed-file size and credential-pattern review passed.
+  `.env` remains ignored and untracked; its contents were not read.
+- Synthetic tests trap sockets, HTTPSConnection, the private real wire primitive,
+  public real backend and credential loader. Persisted SQLite bytes/decoded JSON
+  were independently checked for recoverable mixed-escaped dummy secrets. No real
+  credential, authenticated Alpaca call, network execution or actual order.
+
+No financial ledger, risk core, historical admission, read-only adapter, existing
+HTTP implementation, dependencies or previous tests changed. No network activation
+flag/CLI, automatic settlement, balance import or reservation release. Local
+canonical-file exclusion is not account-wide fencing, backup/rollback protection,
+cross-host coordination or exactly-once broker execution. Real Paper activation,
+authenticated evidence, broker clock/fee/settlement semantics and operating
+procedures remain unverified prerequisites. No independent D5 approval is claimed.
+Recommended Astra High review: protected-hook isolation and schema replay;
+last-chance authorization/stop ordering; seven crash windows and failing commits;
+handoff versus HTTP/durable evidence; 404/no-resend; sticky contradictory history;
+partial/terminal financial uncertainty; copied-state and same-user limitations.
+
 ## B3-D4 — isolated Paper HTTP protocol, 2026-11-08
 
 Started on clean Darwin main `aba153daf0459b4cfce0006ac350f4a195469407`, matching

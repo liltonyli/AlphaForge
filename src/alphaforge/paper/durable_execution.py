@@ -132,9 +132,12 @@ class _JournalAdapter(FakeExecutionAdapter):
         host._barrier("BROKER", response=_response_payload(safe), at=at)
         host._validation_at = at
         try:
-            return super()._observe(entry, safe)
+            return self._apply_response(entry, safe)
         finally:
             host._validation_at = None  # Quarantined observations do not sample a clock.
+
+    def _apply_response(self, entry, response):
+        return super()._observe(entry, response)
 
 
 class DurableExecutionCore:
@@ -220,7 +223,7 @@ class DurableExecutionCore:
                 instance._recover_interrupted(*pending)
             # The supplied broker is used ONLY by future explicit operations.
             real = transport or FakeExecutionTransport()
-            check(type(real) is FakeExecutionTransport)
+            instance._check_transport(real)
             instance._adapter._transport = real
             instance._ready = True
             instance._operate("restart", ())
@@ -256,9 +259,12 @@ class DurableExecutionCore:
             "mode": "offline_canonical_single_instance",
         }
 
+    def _check_transport(self, transport):
+        check(type(transport) is FakeExecutionTransport)
+
     def _construct(self, transport):
         header = self._header
-        check(type(transport) is FakeExecutionTransport)
+        self._check_transport(transport)
         authority = FakeOwnershipAuthority()
         owner = authority.claim(
             self._binding.account_id,
@@ -553,9 +559,7 @@ class DurableExecutionCore:
             response = _response_value(broker[0]["response"]) if broker else FakeFailure.TIMEOUT
             if broker and response is None:
                 response = object()  # None is the concrete fake's default-acceptance sentinel.
-            playback = FakeExecutionTransport(
-                (FakeStep(response),), (FakeStep(response if broker else None),)
-            )
+            playback = self._playback_transport(response, broker)
             self._adapter._transport = playback
             actual = self._run(start["command"], start["args"])
             check(
@@ -568,6 +572,19 @@ class DurableExecutionCore:
             check(dumps(self._snapshot()) == dumps(done["state"]))
             self._persisted = self._snapshot()
         return None
+
+    def _playback_transport(self, response, broker):
+        return FakeExecutionTransport(
+            (FakeStep(response),), (FakeStep(response if broker else None),)
+        )
+
+    def _restore_broker_context(self, evidence):
+        """Profile-specific response evidence, validated before checkpoint comparison."""
+
+    def _restore_handoff(self, entry, saved_entry, evidence):
+        check(saved_entry["handoff_at"] is not None)
+        check(entry.prepared.prepared_at <= saved_entry["handoff_at"] <= evidence["at"])
+        entry.handoff_at = saved_entry["handoff_at"]
 
     def _apply_interrupted(self, start, markers):
         command, args = start["command"], start["args"]
@@ -620,10 +637,9 @@ class DurableExecutionCore:
             )
             utc(evidence["at"])
             check(self._adapter._last_at <= evidence["state"]["last_at"] <= evidence["at"])
-            check(saved_entry["handoff_at"] is not None)
-            check(entry.prepared.prepared_at <= saved_entry["handoff_at"] <= evidence["at"])
-            entry.handoff_at = saved_entry["handoff_at"]
+            self._restore_handoff(entry, saved_entry, evidence)
             self._adapter._last_at = evidence["state"]["last_at"]
+            self._restore_broker_context(evidence)
             check(dumps(self._snapshot()) == dumps(evidence["state"]))
             self._start_trace()
             # Only a typed observation reaches the inherited clock check. A
@@ -632,7 +648,7 @@ class DurableExecutionCore:
                 [evidence["at"]] if response is not None and entry.quarantine is None else []
             )
             # The raw response was committed, but unvalidated: validate it now.
-            FakeExecutionAdapter._observe(self._adapter, entry, response)
+            self._adapter._apply_response(entry, response)
             check(not self._clock_queue)
         else:
             self._adapter._unknown(entry, FakeCode.UNCERTAIN)

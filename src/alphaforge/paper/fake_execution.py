@@ -187,7 +187,7 @@ class FakeExecutionAdapter:
         account.__post_init__()
         limits.__post_init__()
         transport = FakeExecutionTransport() if transport is None else transport
-        check(type(transport) is FakeExecutionTransport)
+        self._check_transport(transport)
         self._gate = RLock()
         self._stops = Event()
         self._control = RLock()
@@ -213,6 +213,9 @@ class FakeExecutionAdapter:
         self._transport = transport
         self._risk = OfflinePaperCore(MockBroker(), limits, session_id=namespace, clock=self._now)
         self._risk.initialize_fresh(account)
+
+    def _check_transport(self, transport) -> None:
+        check(type(transport) is FakeExecutionTransport)
 
     def _now(self) -> datetime:
         try:

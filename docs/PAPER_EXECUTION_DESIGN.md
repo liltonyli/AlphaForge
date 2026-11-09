@@ -1,5 +1,27 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-D5 implementation boundary
+
+The new HTTPPaperCoordinator is a separate offline-single-order-http-v1 profile
+on the existing SQLite-v2 journal. It connects the audited readiness/consent/risk
+and durable dispatch gates to D4's typed codec through exact FakePaperHTTP only.
+No network backend, activation flag, credential flow or runnable order CLI is
+added. Original fake-only coordinators retain their original transport restriction.
+
+The last-chance gate and fake handoff remain in the existing execution adapter;
+small protected transport/playback/context hooks add no parallel ledger, risk
+algorithm, lifecycle machine or journal. Safe HTTP evidence is included in the
+existing transactional checkpoint and BROKER marker before final validation.
+Replay invokes only a private recorded fake, not caller code or a network client.
+Missing handoff proof can support an explicit query but cannot become confirmation.
+Positive fills/terminal states retain full reservations and financial uncertainty
+because HTTP average prices do not establish exact execution amounts or fees.
+
+See [D5 contracts, crash matrix and limitations](PAPER_TRADING.md#b3-d5-durable-single-order-coordination-with-fake-http-only).
+This implementation satisfies only the synthetic integration milestone. The real
+Paper activation, authenticated evidence and operating gates below remain future
+requirements; no readiness/reconciliation report or HTTP response authorizes them.
+
 ## B3-D4 implementation boundary
 
 The isolated `paper.order_http` and `order_http_models` now implement exact Paper

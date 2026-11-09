@@ -1,5 +1,114 @@
 # Paper observation and offline order core
 
+## B3-D5: durable single-order coordination with fake HTTP only
+
+`paper.http_coordination.HTTPPaperCoordinator` connects the existing readiness,
+single-order durable coordinator, opaque permit registry, reservation/risk oracle
+and D4 HTTP codec through the exact `FakePaperHTTP` test seam. It has no CLI,
+network-enable flag, credential input or HTTP connection factory. Create/open
+requires that exact concrete seam; ordinary fake cores still accept only their
+original exact transport. The real `PaperOrderHTTPTransport` remains disabled and
+cannot be installed in this profile. Nothing calls its private wire primitive.
+
+The separate **offline-single-order-http-v1** SQLite-v2 profile reuses StateStore,
+the same journal/checkpoint/order-row transactions, lifecycle validation and
+single-intent lifetime limit. It refuses existing D3/fake profiles without
+migration. The closed codec gains only typed HTTP records/enums, never credentials
+or raw unsafe JSON. Existing records and their hashes keep their original encoding.
+Small protected transport/playback/recovery hooks retain exact-type checks by
+default; they do not make arbitrary backends supported.
+
+### Operations and dispatch boundary
+
+Use the existing prepare, authorize, dispatch, refresh, inspect, explicit kill,
+revoke, context and account-freshness operations. Independent synthetic operator
+consent must bind the readiness fingerprint, account, exact intent, policy,
+session, database/owner epoch and expiry. A READY/MATCHED label or HTTP result is
+never a permit. Restart clears all opaque handles and requires fresh baseline
+evidence plus explicit operator enablement; it never rearms automatically.
+
+The fake dispatch lock order remains core -> transport -> adapter gate -> owner.
+Stop/revoke/context requests latch the existing stop signal before waiting for
+the core lock. After transport lock acquisition and the SQLite declaration commit,
+the inherited last-chance gate reevaluates readiness, authorization, deadline,
+session, policy, ownership, risk and stop state. The bridge's sent-list append is
+the **simulated handoff linearization point**. Work after that append, including
+HTTP parsing, cannot turn the attempt into definitely NOT_SENT or revoke it.
+Neither this local ordering nor SQLite is atomic with a future broker request.
+
+FakePaperHTTP.script accepts exact HTTPReply/HTTPFault tuples only. Responses may
+be authored after preparation reveals the stable client ID. It uses only
+SyntheticOrderHTTP and fixed dummy credentials in memory, never a loader or a
+caller credential. Hostile same-process monkeypatching/private calls remain
+outside the supported trust model. No actual broker acquisition is authenticated.
+
+### Evidence and financial semantics
+
+Every completed exchange retains immutable operation/order scope, request hash,
+safe HTTP result, acquisition instant, raw response hash when available, and
+validated normalized OrderView evidence. Invalid raw bodies and provider error
+text never enter SQLite. Hashes bind captured evidence, not external market truth.
+HTTP disposition applies to that HTTP request; it does not supersede the durable
+attempt's POTENTIALLY_SENT state. The BROKER marker contains these safe facts
+before final validation/DONE, so recovery can inspect interrupted observations.
+
+HTTP field validity, fake handoff, simulated lifecycle confirmation, durable DONE
+and reconciliation remain separate. For this explicitly synthetic clock domain,
+the normalized observation uses local acquisition time, not a claim that the
+real broker shares the fake clock. Initial submitted_at cannot precede handoff;
+broker timestamps/nanoseconds remain in the HTTP evidence. Follow-ups preserve
+broker identity, creation/submission times, nondecreasing update/fill quantities
+and unchanged averages at unchanged positive quantity. Existing fake lifecycle
+rules enforce terminal and partial transitions. Contradictions quarantine the
+order without discarding either HTTP record. Exact duplicate observations and
+zero/null unfilled averages remain compatible.
+
+Zero-fill open observations can confirm only a simulated order acknowledgement.
+Positive fills and terminal statuses remain financially uncertain: average price
+is not an exact fill-amount ledger, and missing fees are never fabricated as zero.
+Exact Decimal averages are retained; no fill amount is computed from them. Full
+cash and fee reservations remain held, including after cancellation/rejection.
+No local balance import, order settlement or automatic terminal release exists.
+
+### Crash and explicit query recovery
+
+| Last durable boundary | Recovery and supported next action | Reservations / repeat POST |
+| --- | --- | --- |
+| Before acceptance transaction | No accepted intent or remote handoff | No booked reservation; old handles invalid |
+| Acceptance PREPARED / before dispatch declaration | Same accepted identity and key; restart killed | Full cash/fee bound; fresh explicit authorization needed for an unsent intent |
+| Dispatch PREPARED declaration / no handoff proof | POTENTIALLY_SENT, never inferred NOT_SENT | Full bound; explicit client-ID GET allowed, no POST retry |
+| Fake acceptance / before BROKER commit | Original declaration survives; missing response is uncertain | Full bound; explicit GET, never blind resend |
+| BROKER commit / before validation or DONE | Replay safe HTTP evidence and inherited observation checks; no external call | Full bound; unsupported/malformed/contradictory records quarantined |
+| Partial/cancel query interrupted before BROKER | Previous evidence survives but prior confirmation becomes uncertain | Full bound; new work blocked |
+| Partial/cancel BROKER committed | Original and subsequent HTTP records survive; missing amount/fees stay uncertain | Full bound; no duplicate fill application or release |
+| SQLite transaction/commit failure | Process fenced; inspect only after successful reopen/replay | Conservative full bound; no volatile confirmation trusted |
+
+Reopen replays a private scripted bridge from recorded results, never the caller's
+fake server and never any HTTP socket. A fresh process may explicitly GET by client
+ID even if its retained sent-list is empty. A matching GET cannot invent missing
+local handoff evidence: it stays uncertain in that case. 404, stale observations,
+timeouts and other HTTP errors cannot prove an order absent or permit resubmission.
+Consistent open zero-fill evidence can resolve an ordinary timeout when a genuine
+retained fake handoff exists, while Kill Switch still requires explicit action.
+Unsupported states and contradictions have no automatic recovery contract.
+
+### Ownership and remaining gates
+
+Supported deployment assumption: one trusted Mac, one Paper account, one canonical
+registered database and one active execution process. Existing lifetime file lock,
+path/database identity and process epochs block cooperating same-database owners,
+ordinary copies at other paths and stale handles. They do not fence independent
+database registrations, hostile same-user replacement/rollback, backups restored
+at the canonical path or cross-host activity. Such ambiguity is unsupported and
+must remain administratively blocked; no account-wide fencing is claimed.
+
+Before real Paper POST: independent D5 integration audit; reviewed authenticated
+account/evidence bridge; a separately reviewed real handoff gate after blocking
+connection setup; durable remote query/recovery without network-on-replay; explicit
+operator authorization for network activation and one exact order; fee/settlement
+and snapshot synchronization evidence; operational ownership and emergency-stop
+procedures. No test count establishes those external guarantees.
+
 ## B3-D4: disabled Paper HTTP protocol and client-ID lookup
 
 `paper.order_http` implements the narrow wire codec, guarded JSON/order validation,
