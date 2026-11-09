@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
+from time import monotonic_ns
 
 from alphaforge.backtesting.models import decimal_math
 from alphaforge.paper.codec import dumps
@@ -231,10 +232,22 @@ def _snapshot(expected: InventoryExpectation) -> Iterator[tuple]:
         yield rows, before, verify_source
 
 
+@dataclass(frozen=True)
+class _PublicationCandidate:
+    """Private return gate inputs, not an evidence or authorization contract."""
+
+    report: InventoryReport
+    started: datetime
+    completed: datetime
+    registration_expires: datetime
+    owner_expires: datetime
+    span: timedelta
+
+
 @decimal_math
-def inspect_local_inventory(
+def _collect_local_inventory(
     expected: InventoryExpectation, *, clock: Callable[[], datetime]
-) -> InventoryReport:
+) -> InventoryReport | _PublicationCandidate:
     """Observe persisted state only; never read a database without explicit pins.
 
     Evidence is complete for this exact local profile/revision only. Opening a
@@ -369,9 +382,83 @@ def inspect_local_inventory(
                 )
                 else InventoryCode.OBSERVED
             )
-            return InventoryReport(code, evidence)
+            candidate = _PublicationCandidate(
+                InventoryReport(code, evidence),
+                started,
+                completed,
+                utc_time(expected.expires_at),
+                utc_time(owner.expires_at),
+                expected.max_collection_span,
+            )
+            # Constructors/typed validation can take time or raise. Revalidate
+            # the source AFTER all candidate construction, while still leased.
+            verify_source()
+            check(adapter._owner is owner and replica._epoch == expected.owner_epoch)
+            check(owner.owner_id == expected.owner_id and owner.epoch == expected.owner_epoch)
+            check(owner.account_id == expected.binding.account_id)
+            check(owner.database_id == expected.binding.database_id)
+            check(owner.account_id not in adapter._authority._fenced)
+            check(utc_time(owner.expires_at) == candidate.owner_expires)
+            return candidate
     except (OSError, sqlite3.OperationalError):
         return InventoryReport(InventoryCode.UNAVAILABLE, None)
     except Exception:
         # Fixed public diagnostics; invalid data/program failures never yield evidence.
         return InventoryReport(InventoryCode.INVALID, None)
+
+
+def inspect_local_inventory(
+    expected: InventoryExpectation, *, clock: Callable[[], datetime]
+) -> InventoryReport:
+    """Publish a preconstructed snapshot only after the terminal validity gate.
+
+    All acquisition, constructors, source verification, fd/lease cleanup and
+    Decimal-context exit precede this gate. Success is the direct return below:
+    only built-in scalar comparisons follow the last clock sample, with no
+    callbacks, constructors, serialization or resource cleanup. This is not a
+    real-time scheduling guarantee or a lease on the snapshot after return.
+    """
+    invalid = InventoryReport(InventoryCode.INVALID, None)
+    try:
+        began = monotonic_ns()
+        candidate = _collect_local_inventory(expected, clock=clock)
+        if type(candidate) is not _PublicationCandidate:
+            return candidate if candidate.evidence is None else invalid
+        report = candidate.report
+        started, completed = candidate.started, candidate.completed
+        registration_expires, owner_expires = (
+            candidate.registration_expires,
+            candidate.owner_expires,
+        )
+        span = candidate.span
+        # Exact integer arithmetic; no rounding of the inclusive duration bound.
+        unit = timedelta(microseconds=1)
+        span_ns = (span // unit) * 1000
+        registration_ns = ((registration_expires - started) // unit) * 1000
+        owner_ns = ((owner_expires - started) // unit) * 1000
+        # UTC normalization may invoke tzinfo; complete it BEFORE the final
+        # monotonic sample, which also accounts for a slow supplied clock.
+        clock_started = monotonic_ns()
+        published = utc_time(clock())
+        ended = monotonic_ns()
+        elapsed = ended - began
+        clock_latency = ended - clock_started
+        if not (
+            started <= completed <= published < registration_expires
+            and published < owner_expires
+            and published - started <= span
+            and 0 <= elapsed <= span_ns
+            and elapsed < registration_ns
+            and elapsed < owner_ns
+            and began <= clock_started <= ended
+            # A clock/tzinfo callback can sample early and then stall. Charge
+            # its entire latency conservatively, rather than trusting a stale
+            # UTC sample returned by a slow callback as the publication time.
+            and clock_latency < ((registration_expires - published) // unit) * 1000
+            and clock_latency < ((owner_expires - published) // unit) * 1000
+            and ((published - started) // unit) * 1000 + clock_latency <= span_ns
+        ):
+            return invalid
+        return report
+    except Exception:
+        return invalid

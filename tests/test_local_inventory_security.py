@@ -221,6 +221,9 @@ def test_replacement_at_each_boundary_is_rejected_without_sqlite_file_access(
 def test_final_verification_exact_expiry_and_span(tmp_path, monkeypatch, delta, boundary):
     from dataclasses import replace
 
+    # Exact UTC boundaries require zero modeled callback latency. Real elapsed
+    # time and slow clocks are independently covered by publication tests.
+    monkeypatch.setattr(subject, "monotonic_ns", lambda: 0)
     s, expected = closed_fixture(tmp_path)
     # Registration and collection each end at t+2s. Owner expiration is
     # independently recovered from its committed journal, never caller-forged.
@@ -252,8 +255,10 @@ def test_final_verification_exact_expiry_and_span(tmp_path, monkeypatch, delta, 
     if delta > 0 or (boundary == "registration" and delta == 0):
         assert report.evidence is None
     elif boundary == "owner" and delta == 0:
-        assert report.code is subject.InventoryCode.BLOCKED
-        assert not report.evidence.recovery_complete
+        # Publication now discards every expired-owner candidate, including
+        # previously diagnostic BLOCKED evidence. This tightens expiry semantics.
+        assert report.code is subject.InventoryCode.INVALID
+        assert report.evidence is None
     else:
         assert report.code is subject.InventoryCode.OBSERVED
         assert report.evidence.stamp.completed_at == now[0]

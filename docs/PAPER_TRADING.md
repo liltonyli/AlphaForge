@@ -71,18 +71,47 @@ comes from the cooperating-owner lease, independent pins, full-image comparison,
 replay/checkpoint/order-row agreement and final descriptor/path verification,
 **not** a SQLite read transaction on the source.
 
-The final source SHA-256 check runs after replay, reservation mapping and evidence
-fingerprint calculation. Subsequent checks verify sidecar absence, parent identity,
-database and lease identity, permissions, size and mtime/ctime. The final UTC
-completion sample follows these checks, with the lease still held. Registration
-must remain strictly unexpired, collection duration must remain within its explicit
-inclusive bound, and the clock must not move backward. Replayed owner identity
-and epoch are checked and owner expiry is evaluated at final completion. Expired
-registration, excessive duration or clock rollback returns INVALID without
-evidence; an expired owner returns BLOCKED with recovery_complete=False.
-The clock is trusted local acquisition infrastructure, not an arbitrary callback
-permitted to modify files or replay objects. Report construction performs only
-in-memory typed projection after the final acquisition sample.
+### Evidence publication and expiry
+
+Acquisition/replay/mapping first produces a private candidate LocalReadinessEvidence
+and InventoryReport. Candidate construction and all typed validation finish before
+a final source digest, sidecar, parent identity, database/lease identity,
+permissions, size and mtime/ctime verification under the existing lease. The
+replayed owner object, identity, epoch, account/database binding, fencing and
+expiry binding are rechecked. The candidate remains private to the publication gate.
+Descriptor/lease cleanup and Decimal-context exit then complete.
+
+The public function next samples UTC and a final monotonic clock value and applies
+the **terminal publication gate**. Registration and owner expiry are exclusive;
+maximum collection duration is inclusive and includes construction, final source
+verification and cleanup. UTC must not precede the completed capture. Monotonic
+elapsed time independently constrains duration and remaining registration/owner
+budgets, so a stalled UTC clock cannot hide a constructor delay. The final UTC
+callback's entire measured latency is conservatively charged against its reported
+remaining validity and duration budget: an early sample returned by a slow clock
+is not assumed current. Near a deadline this can reject an otherwise valid
+snapshot when the available timing evidence is insufficient. No timeout is extended.
+
+**Publication is the direct successful return of the preconstructed report after
+this terminal gate.** Between the last clock sample and that return, the success
+path performs only built-in scalar arithmetic/comparisons; it performs no I/O,
+constructor, transformation, serialization, user callback, context exit or resource
+cleanup. Failure returns a preconstructed INVALID report with no evidence. This
+also discards expired-owner candidates that previously retained BLOCKED evidence.
+Registration/owner expiry, excessive duration and backward or invalid clock values
+never release an evidence-bearing candidate through this gate.
+
+The stamp's completed_at remains the earlier capture timestamp, not a promise of
+publication-time freshness; it is never moved forward to make old data look fresh.
+The terminal publication check uses a separate, later UTC sample. The clock is
+trusted local acquisition infrastructure; it may not modify files or replay objects.
+There is no hard real-time scheduling guarantee: Python/OS suspension can occur
+between instructions, and a caller may consume the report much later. After the
+lease is released another owner may legitimately change the source and invalidate
+its pins. Final source/owner consistency therefore attests to the leased snapshot,
+not continued ownership or file immutability at return. Consumers must recheck
+registration, revision/epoch and freshness at their own use boundary. This API
+provides no execution authorization or self-refreshing currentness guarantee.
 
 Ordinary atime is not a database-content change. No initialization, migration,
 append, checkpoint write, lock creation or repair path is used. The memory parser

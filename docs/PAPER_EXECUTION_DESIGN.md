@@ -22,9 +22,15 @@ owner snapshot handoff and authenticated anti-rollback authority remain external
 prerequisites before real execution. No CLI, auto-discovery or Paper POST is added.
 SQLite receives no source pathname and cannot reopen a substituted WAL database.
 Source bytes are copied only from the validated descriptor, with the stable lease
-held through replay, mapping, final source verification and completion-time checks.
-Registration expiry is exclusive; collection-span limits are inclusive. No stale
-acquisition can return OBSERVED. This design requires Python/SQLite deserialize
+held through replay, candidate construction and final source/owner verification.
+All resource cleanup and Decimal-context exit precede a terminal UTC/monotonic
+publication gate. Registration and owner expiry are exclusive; collection-span
+limits are inclusive and include constructor/verification/cleanup latency. A slow
+UTC callback's latency is conservatively included. Successful publication directly
+returns the existing report without intervening I/O, callbacks or constructors.
+Expired candidates are discarded without evidence. This is a sampled validity
+gate, not a hard real-time scheduling or continued-owner guarantee; the source can
+change after lease release and consumers must revalidate at use. This design requires Python/SQLite deserialize
 support and a source no larger than 64 MiB; missing support fails closed. Source
 SQLite byte-range locks are not acquired: all supported writers must honor the
 StateStore lease, including same-process users. No immutable URI or file fallback.

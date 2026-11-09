@@ -1,5 +1,57 @@
 # Progress
 
+## B3-E4B — terminal evidence-publication gate, 2026-11-09
+
+Started from clean audited HEAD `9bec17370b4a451ceaf4739ffd16cc45b8c352fa`
+on `feature/b3e4b-local-inventory-readonly`. Six newly authored probes reproduced
+the reported Medium defect before source edits: 0.4-second modeled delays in
+LocalReadinessEvidence or InventoryReport construction crossed registration,
+owner or duration bounds, yet returned OBSERVED with evidence. These probes
+reconstruct the reported scenario; the separate auditor's script was not supplied.
+
+The private collection helper now constructs the full candidate before final
+source and owner revalidation. The public publication gate runs after collection,
+resource cleanup and Decimal-context exit. It checks UTC ordering, exclusive
+registration/owner expiry and inclusive collection duration, independently bounded
+by monotonic elapsed time. Final UTC callback latency is conservatively charged
+against its returned sample's remaining validity. Successful publication is the
+direct return of the existing candidate after scalar checks, without further
+constructors, filesystem operations, callbacks, serialization or cleanup.
+
+Expired-owner candidates now return INVALID without evidence, including the
+previous diagnostic BLOCKED case. The old boundary test is strengthened to this
+rule; its exact UTC arithmetic fixes monotonic time to remove incidental callback
+latency. Separate real-clock tests cover actual elapsed time. The earlier stamp
+remains a conservative capture timestamp, not a publication/currentness guarantee.
+The source lease protects capture and final verification, not future consumption;
+new owners can invalidate pins after release. No hard real-time scheduler guarantee
+or indefinite validity after return is claimed.
+
+The independently confirmed SQLite path-reopen repair is unchanged. Only local
+inventory publication logic, focused tests and documentation change. No execution,
+Fee/Funds, broker, permission, reservation, Kill Switch or journal-write contracts
+change. No credentials, broker requests, push, PR or merge.
+
+Actual verification:
+
+- **49 new publication tests**, including the six before/after constructor
+  reproductions, 12 actual 0.4-second monotonic-clock delay cases, deterministic
+  UTC/monotonic exact-boundary cases, delayed source verification and cleanup,
+  clock anomalies, altered source/owner state, and callback-order tracing.
+- Inventory-focused regression: **182 passed**, 3 existing dependency warnings,
+  8.00s. Related execution/coordination/reconciliation/Readiness/Bridge regression:
+  **1211 passed**, 78 existing dependency warnings, 33.45s.
+- Complete Pytest suite: **3416 passed**, 2297 existing dependency warnings,
+  108.63s. No test failures.
+- The prior standalone pathname-replacement probe still rejects without WAL/SHM
+  creation. Its delayed-digest expiry probe still returns no evidence and leaves
+  source bytes unchanged.
+- Ruff lint and format passed (**129 files**); diff checks passed.
+
+The older completion-time/expired-owner descriptions below are historical and
+superseded by this terminal publication contract. Independent Astra review is
+still required; this implementation is not merge approval.
+
 ## B3-E4B — pathname-reopen and completion-time remediation, 2026-11-09
 
 Started on `feature/b3e4b-local-inventory-readonly` at audited commit
