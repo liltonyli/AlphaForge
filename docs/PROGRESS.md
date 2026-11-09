@@ -1,5 +1,51 @@
 # Progress
 
+## PR #26 — explicit activity coverage and local span remediation, 2026-11-09
+
+Started from clean audited commit `9692a6e21d5b54c8640e6c1a6182f0c260756775`
+on `feature/b3e5-paper-spending-cap-contract`. Before source changes, two permanent
+regressions failed: absent activity/liability coverage and a 1ms local registration
+with a one-second local capture both returned CONSISTENT_UNVERIFIED with H=201.
+A separate fixture-driven probe observed the same results; no auditor script was
+supplied. After repair they return INDETERMINATE and BLOCKED respectively, with
+no computed headroom or candidate reservation.
+
+Added frozen PaperActivityCoverage schema v1 with explicit account/Paper/USD,
+exact policy/account-capture fingerprints, source and coverage intervals,
+exclusive expiry, completeness, unresolved activity, six gross pending obligation
+amounts and revocation. Missing/incomplete/unsupported/stale coverage remains
+INDETERMINATE; known nonzero activity/liabilities block even alongside missing
+facts. Malformed or contradictory clocks/types fail INVALID. No field is inferred
+from empty inventory or balances. Coverage participates in actual input hashing
+and independent currentness recomputation. Old calls omitting it fail closed.
+
+The local stamp must now independently fit its registration's inclusive
+max_collection_span as well as the existing global collection limit. Original
+timestamps are preserved. No timeout is extended. The existing positive synthetic
+fixture now explicitly supplies coverage; its cash-boundary variants bind their
+changed account captures. Existing test assertions and risk/fee rules are retained.
+
+Actual verification:
+
+- **66 new targeted regressions** cover both original failures, coverage gaps,
+  stale/expired/revoked/source claims, nonzero obligations, binding conflicts,
+  nested mutations/forged digests, non-authentication, 999/1000/1001us boundaries,
+  independent global limits, registration expiry and clock rollback.
+- Relevant spending/financial/Readiness/Bridge/inventory/coordination regression:
+  **1052 passed**, 78 dependency warnings, 11.02s. The original 135 Contract B cases
+  remain included, including A/B isolation and all six prospective fee categories.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3617 passed**, 2301 dependency warnings, 100.45s. No failures.
+- Ruff lint and format passed (**134 files**); diff checks passed.
+
+Maximum positive outcome remains CONSISTENT_UNVERIFIED; no authority, real activity
+collector or settlement ledger is introduced. Coverage labels/hashes/completeness
+are unverified caller assertions and cannot establish real-world admission or
+revocation truth. Contract A, fees/risk implementation, readiness/execution gates,
+transport, journal, reservations and Kill Switch are unchanged. No credentials,
+broker calls, actual trading DB access, push or PR. Independent Astra High re-audit
+of this repair remains required; implementation/test success is not audit approval.
+
 ## B3-E5 — Paper-only simulated spending cap, 2026-11-09
 
 Verified clean main/origin/main and GitHub main at

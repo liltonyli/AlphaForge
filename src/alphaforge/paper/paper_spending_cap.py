@@ -1,6 +1,7 @@
 """Contract B: Paper simulated arithmetic, isolated from settled-funds Contract A."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -30,6 +31,7 @@ from alphaforge.paper.reconciliation import _hash
 from alphaforge.paper.risk import check_projection
 
 SEMANTICS = "paper_simulated_spending_cap_v1"
+ACTIVITY_COVERAGE = "paper_activity_liability_coverage_v1"
 ORIGIN = "https://paper-api.alpaca.markets"
 
 
@@ -56,6 +58,37 @@ class PaperSpendingPolicy:
 
 
 @dataclass(frozen=True, repr=False)
+class PaperActivityCoverage:
+    """Explicit coverage assertions, never authenticated activity or settlement.
+
+    Amounts are gross pending obligations, not signed/net adjustments. Fees here
+    are existing liabilities; prospective candidate fees remain FeePolicy's job.
+    Empty holdings/orders and balances cannot manufacture any of these fields.
+    """
+
+    schema_version: int
+    semantics: str
+    account_id: str
+    environment: str
+    currency: str
+    policy_sha256: str
+    account_capture_sha256: str
+    source: ReviewedSource | None
+    covered_from: datetime
+    covered_through: datetime
+    expires_at: datetime
+    complete: bool | None
+    unresolved_activity: bool | None
+    pending_transfer_in: Decimal | None
+    pending_transfer_out: Decimal | None
+    pending_adjustments: Decimal | None
+    order_obligations: Decimal | None
+    fee_liabilities: Decimal | None
+    other_liabilities: Decimal | None
+    revoked: bool
+
+
+@dataclass(frozen=True, repr=False)
 class PaperSpendingInputs:
     policy_sha256: str
     inventory: InventoryExpectation | None
@@ -64,6 +97,7 @@ class PaperSpendingInputs:
     positions: BrokerCapture | None
     local: LocalReadinessEvidence | None
     quotation: QuotationEvidence | None
+    coverage: PaperActivityCoverage | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +178,7 @@ class PaperSpendingReport:
                         "fees",
                         "budget",
                         "risk",
+                        "coverage",
                     }
                     for f in self.findings
                 )
@@ -174,6 +209,73 @@ class PaperSpendingReport:
 def spending_policy_fingerprint(policy: PaperSpendingPolicy) -> str:
     validate_contract(policy, PaperSpendingPolicy)
     return _hash((SEMANTICS, policy))
+
+
+def _activity_coverage(
+    inputs: PaperSpendingInputs,
+    policy: PaperSpendingPolicy,
+    now: datetime,
+    add: Callable[[str, O, C], None],
+) -> datetime | None:
+    """Check independent coverage facts without deriving them from inventory."""
+    c = inputs.coverage
+    if c is None:
+        add("coverage", O.INDETERMINATE, C.MISSING)
+        return None
+    identity(c.account_id)
+    if c.schema_version != 1 or c.semantics != ACTIVITY_COVERAGE:
+        add("coverage", O.INDETERMINATE, C.SCOPE)
+    if (
+        c.account_id != policy.account_id
+        or c.environment != "alpaca-paper"
+        or c.currency != "USD"
+        or c.policy_sha256 != spending_policy_fingerprint(policy)
+    ):
+        add("coverage", O.BLOCKED, C.BINDING)
+    if c.revoked:
+        add("coverage", O.BLOCKED, C.REVOKED)
+    if c.complete is not True:
+        add("coverage", O.INDETERMINATE, C.INCOMPLETE)
+    if c.unresolved_activity is None:
+        add("coverage", O.INDETERMINATE, C.MISSING)
+    elif c.unresolved_activity:
+        add("coverage", O.BLOCKED, C.EXPOSURE)
+    for value in (
+        c.pending_transfer_in,
+        c.pending_transfer_out,
+        c.pending_adjustments,
+        c.order_obligations,
+        c.fee_liabilities,
+        c.other_liabilities,
+    ):
+        if value is None:
+            add("coverage", O.INDETERMINATE, C.MISSING)
+        elif value != 0:
+            add("coverage", O.BLOCKED, C.EXPOSURE)
+    check(c.covered_from <= c.covered_through <= now)
+    expiry = min(c.expires_at, c.covered_from + policy.risk_policy.limits.max_state_age)
+    if c.source is None:
+        add("coverage", O.INDETERMINATE, C.PROVENANCE)
+    else:
+        check(c.covered_through <= c.source.completed_at <= now)
+        expiry = min(expiry, c.source.started_at + policy.risk_policy.limits.max_state_age)
+        if c.source.completed_at - c.source.started_at > policy.risk_policy.max_collection_span:
+            add("coverage", O.INDETERMINATE, C.INCOMPLETE)
+    if now >= expiry:
+        add("coverage", O.INDETERMINATE, C.STALE)
+    captures = (inputs.account, inputs.orders, inputs.positions)
+    if any(v is None for v in captures):
+        add("coverage", O.INDETERMINATE, C.MISSING)
+    else:
+        observations = [v.observation for v in captures]
+        if c.account_capture_sha256 != _hash(inputs.account):
+            add("coverage", O.BLOCKED, C.BINDING)
+        if not (
+            c.covered_from <= min(o.started_at for o in observations)
+            and max(o.completed_at for o in observations) <= c.covered_through
+        ):
+            add("coverage", O.INDETERMINATE, C.INCOMPLETE)
+    return expiry
 
 
 @decimal_math
@@ -341,6 +443,11 @@ def assess_paper_spending_cap(
             if local.stamp is not None:
                 check(inventory.verified_at <= local.stamp.started_at)
                 check(local.stamp.completed_at < inventory.expires_at)
+                if (
+                    local.stamp.completed_at - local.stamp.started_at
+                    > inventory.max_collection_span
+                ):
+                    add("local", O.BLOCKED, C.STALE)
             for flag in (
                 local.inventory_complete,
                 local.recovery_complete,
@@ -409,6 +516,9 @@ def assess_paper_spending_cap(
             > risk.max_collection_span
         ):
             add("collection", O.BLOCKED, C.STALE)
+        coverage_expiry = _activity_coverage(inputs, policy, now, add)
+        if coverage_expiry is not None:
+            expires = min(expires, coverage_expiry)
         if fee_policy is not None and (
             fee_policy.version != policy.fee_policy_version
             or _hash(fee_policy) != policy.fee_policy_sha256

@@ -113,6 +113,7 @@ def case():
         evidence.local,
         evidence.quotation,
     )
+    inputs = replace(inputs, coverage=coverage(inputs, policy))
     return SimpleNamespace(
         f=f,
         request=f.request,
@@ -152,6 +153,39 @@ def current(c, report, *, now=NOW, **kwargs):
 def policy_changed(c, **changes):
     c.policy = replace(c.policy, **changes)
     c.inputs = replace(c.inputs, policy_sha256=cap.spending_policy_fingerprint(c.policy))
+    if c.inputs.coverage is not None:
+        c.inputs = replace(
+            c.inputs,
+            coverage=replace(
+                c.inputs.coverage, policy_sha256=cap.spending_policy_fingerprint(c.policy)
+            ),
+        )
+
+
+def coverage(inputs, policy):
+    """Explicit synthetic obligations; not inferred by production from empty inventory."""
+    return cap.PaperActivityCoverage(
+        1,
+        cap.ACTIVITY_COVERAGE,
+        policy.account_id,
+        "alpaca-paper",
+        "USD",
+        cap.spending_policy_fingerprint(policy),
+        _hash(inputs.account),
+        policy.source,
+        financial.START,
+        NOW,
+        NOW + timedelta(seconds=20),
+        True,
+        False,
+        D(0),
+        D(0),
+        D(0),
+        D(0),
+        D(0),
+        D(0),
+        False,
+    )
 
 
 def local_changed(c, **changes):
@@ -192,6 +226,10 @@ def test_floor_cent_and_full_fee_budget(case, cash, buying, budget, expected):
     case.inputs = replace(
         case.inputs,
         account=replace(account, observation=replace(account.observation, records=(view,))),
+    )
+    case.inputs = replace(
+        case.inputs,
+        coverage=replace(case.inputs.coverage, account_capture_sha256=_hash(case.inputs.account)),
     )
     policy_changed(case, explicit_budget=D(budget))
     r = assess(case)

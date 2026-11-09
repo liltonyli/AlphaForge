@@ -37,7 +37,9 @@ documented ReviewedSource, existing ReadinessPolicy/risk limits, exact request
 digest, exact fee-policy digest/version, InventoryExpectation and complete local
 evidence digest. The inputs carry their policy fingerprint, actual inventory
 registration claim, account/OPEN orders/positions captures, local evidence and a
-quotation. All fields are explicit; missing optional evidence stays missing.
+quotation. They also require an explicit PaperActivityCoverage claim; omitted
+coverage defaults to None solely so older callers fail closed with INDETERMINATE.
+No old report or call without coverage inherits a positive result.
 
 Policy/request digests bind quantity, symbol, side, limit, full fee budget, DAY,
 simple order class, extended-hours=false, deadline and risk-policy version.
@@ -59,6 +61,9 @@ The supported case requires all of the following explicit facts:
 - Local inventory and recovery complete, Kill Switch observed enabled, empty
   outstanding/unresolved orders, zero cash/fee/share reservations and no pending
   adjustments. Registration, account, revision and snapshot fingerprint agree.
+- Complete, current, account-bound activity/liability coverage with every pending
+  transfer, adjustment, existing fee liability, order obligation and other
+  liability explicitly zero, and unresolved activity explicitly false.
 - Fresh SIP bid/ask quotation for the exact symbol with the existing provider,
   price-basis and non-delayed semantics. It supports shared risk arithmetic;
   this module does not validate asset eligibility or the trading session.
@@ -69,6 +74,42 @@ Nonzero remote/local exposure blocks. Missing exposure information is
 INDETERMINATE, not zero. Known nonzero local obligations still block when another
 field is missing. No hold is netted or subtracted: zero-order/zero-reservation
 scope is required instead. No fee, cash, share or reservation state is mutated.
+
+### Explicit activity/liability coverage
+
+PaperActivityCoverage schema version 1 has semantics
+`paper_activity_liability_coverage_v1`. It binds expected account, alpaca-paper,
+USD, the exact spending-policy fingerprint and actual account-capture fingerprint.
+The policy binding transitively includes exact intent, fee policy, risk policy and
+local registration. Its covered_from/covered_through interval must contain the
+account, orders and positions acquisition intervals. The separately supplied
+ReviewedSource retains its own acquisition interval and attributed reference/hash;
+coverage cannot extend beyond source completion or into the future. Source
+collection duration must fit the global policy limit. This checks consistency
+of declared coverage, not actual completeness of broker activity.
+
+Every claim explicitly supplies completeness, unresolved-activity status, pending
+transfer-in/out amounts, gross pending adjustments, existing order obligations,
+existing fee liabilities, other liabilities, exclusive expiry and revocation.
+These nonnegative amounts are scope assertions, never a signed netting formula.
+Rebates or signed adjustments cannot be hidden in a zero net value; unsupported
+negative values are INVALID. Existing fee liabilities are distinct from the
+candidate's prospective modeled fees and full fee budget.
+
+Missing, incomplete, unsupported-version or stale coverage is INDETERMINATE.
+Freshness is bounded by covered_from, source acquisition start and explicit
+exclusive expiry. Known nonzero obligations, unresolved activity, revocation or
+account/environment/policy/capture conflicts BLOCK, even if coverage is also
+incomplete. Malformed types, future or reversed clocks are INVALID. Overall
+outcome precedence still applies when unrelated fields independently block.
+
+Empty OPEN orders, empty positions, zero local reservations, cash and buying
+power do not establish this coverage. The implementation has no real activity
+collector or independently authenticated coverage authority. Synthetic zero
+claims can support only CONSISTENT_UNVERIFIED. Caller labels, hashes, replayed
+registries and completeness flags do not become authenticated provenance.
+All actual claim fields participate in report recomputation/currentness; adding
+hashes to a mutated claim or omitting it cannot preserve an old report's result.
 
 ## Exact arithmetic
 
@@ -122,7 +163,13 @@ receipt times belong inside those intervals. Quote event time remains distinct
 from acquisition time. Future evidence is invalid. Freshness is measured from
 capture start; expiry is exclusive. Policy, deadline, registration, fee policy,
 present reviews, source-age limits, quote age and report TTL constrain validity.
-Collections exceeding the existing maximum span block. This is a pure assessment
+Local capture duration must independently satisfy InventoryExpectation's
+max_collection_span (inclusive), as well as the global policy collection-span
+limit. The original acquisition timestamps are checked, never shortened or
+rewritten to make a registration pass. A local overrun BLOCKS; reversed clocks
+are INVALID. Registration expiry remains exclusive. Collections exceeding the
+global maximum span also block. Coverage's own insufficient duration/freshness
+is instead INDETERMINATE as specified above. This is a pure assessment
 at caller-provided evaluation time, not a hard real-time publication lease. A
 consumer must re-evaluate with current inputs at use; later owner or source changes
 can invalidate the snapshot. No local lease is acquired or kept by this module.
