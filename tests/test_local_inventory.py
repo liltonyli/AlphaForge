@@ -691,9 +691,10 @@ def test_process_exit_after_broker_commit_retains_unfinished_state(tmp_path, com
     # Child creates only its own synthetic fixture. Parent pins committed rows
     # as test data; no production auto-registration API is supplied by the reader.
     path = tmp_path / "inventory.sqlite3"
-    script = """
+    script = f"""
 import os, sys
 from pathlib import Path
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
 from test_durable_execution import Setup
 from alphaforge.paper.storage import StateStore
 s=Setup(Path(sys.argv[1]))
