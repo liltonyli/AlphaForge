@@ -1,5 +1,303 @@
 # Progress
 
+## B3-E4A — complete nested evidence validation boundary, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`ff9d4175fbd55da6a2929e359c254d3ee1c98c06`. Six new tests failed before production
+edits: AccountView cash/buying_power/retrieved_at and OrdersQuery status replaced
+by codec-tagged tuples passed currentness despite direct Readiness ERROR; fees
+and funds expiration with an unimplemented timezone raised NotImplementedError.
+Independent execution of the old helper/currentness and UTC functions from Git
+objects confirms the same old/new outcomes without changing checkouts.
+
+The new private report walker follows trusted declared dataclass annotations,
+requiring exact concrete classes, scalar/enum types, optional/union alternatives,
+tuple members/arity and declared instance fields. It descends into every child
+before invoking existing semantic validators. Observation's generic record type
+is resolved by endpoint to AccountView, OrderView or PositionView; OrdersQuery
+is checked even with empty records. This covers all financial/Bridge/Readiness
+reports, captures, records, findings, financial/asset/quote/session/local evidence
+and stamps. No assumption that an outer __post_init__ validates its children is
+needed. Missing fields cannot fall back to class defaults, and undeclared instance
+fields are rejected. Unknown annotation forms fail closed. No schema, shared
+codec or journal encoding was changed.
+
+The shared UTC validator now narrowly translates unsupported timezone methods
+raising NotImplementedError into the existing fixed invalid-clock error. UTC,
+fixed-offset and ZoneInfo representations remain supported within existing
+domain rules. The expanded timezone run also exposed a normalized-representation
+gap: a non-UTC quote represented the same instant/digest but the existing risk
+core rejected it while currentness returned true. Currentness now evaluates the
+actual candidate using existing assess_readiness before independent financial
+recomputation; no duplicate risk/session rules were introduced. Positive timezone
+tests preserve the existing UTC quote requirement; negative tests enforce it.
+The initial expanded full run had 3230 passed and two new timezone assertions
+failed; after this coherence correction the final run below is fully passing.
+
+Actual final verification:
+
+- **26 new regression cases** include the six original failures, a generated
+  full-field mutation matrix, populated OrderView/PositionView and timestamp-pair
+  schemas, coordinated aliases/forged digests, missing/default/extra fields,
+  unsupported clocks throughout the graph, cross-entry checks and valid timezone
+  representations. Existing tests are unchanged.
+- Independently generated outside authored tests: **1778 single-field mutations
+  and 500 seeded two-field combinations**, all rejected on the final code. Both
+  previous Medium amount/content cases remain false; valid unchanged reports
+  remain true. Network/credential/storage/authorization/Kill Switch traps were
+  active and not reached.
+- Financial graph/types/content/trust/evidence/Readiness/Bridge: **657 passed**,
+  76 existing dependency deprecation warnings, 4.23s.
+- Complete regression: **3234 passed**, 2297 existing-family dependency deprecation
+  warnings, 100.00s. All **3208 prior tests** preserved.
+- Ruff lint/format passed (**125 files already formatted**), and diff checks
+  passed. Changes are restricted to financial report validation/currentness, the
+  narrow UTC exception normalization, new tests and documentation.
+
+No new financial model, ledger, risk calculation, state machine, database or
+execution capability. Currentness remains consistency with supplied unverified
+claims, not reviewer authentication, settlement proof or authoritative revocation
+freshness. IMPORTED_UNVERIFIED, informational READY, SIP/SYNTHETIC gates, disabled
+real POST, reservations, Kill Switch and historical admission remain unchanged.
+No credentials/.env access or broker calls. Full regression uses existing
+temporary synthetic database fixtures. Delivery is local only, without
+push/PR/merge; focused independent re-review remains necessary.
+
+## B3-E4A — nested financial report runtime types, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`b76f59615cccc31be26a09b6a5922dc495198fd4`. Before editing production code,
+both new regression cases failed: replacing either fees.expires_at or
+funds.expires_at with a datetime-tagged tuple retained the exact report digest
+and incorrectly passed financial_claims_are_current. An independent script using
+the original function from the Git object confirms true before, false after for
+both cases, while the unchanged valid report still returns true.
+
+Added one centralized `_validate_report_types` check at the currentness entry
+point, before recomputation or digest comparison. It requires concrete financial,
+Bridge and Readiness report types, validates fee/funds subject and evidence
+types, and reuses existing nested evidence/finding/enum and aware datetime
+validators. It checks optional digest shapes separately from their content
+binding. A tuple/list/string/dictionary cannot impersonate an expiration.
+Equivalent timezone-aware representations remain accepted. Full independent
+content rebuilding and all current-time validation from the prior Medium fixes
+remain intact. The shared codec and historical journal representations are
+unchanged; encoded equality alone is not runtime type identity.
+
+Actual verification:
+
+- **48 new synthetic type-boundary cases** cover both original same-digest
+  reproductions, expiration impersonations, nested report/evidence/findings/status
+  substitutions, coordinated replacements rejected before hashing, equivalent
+  aware timezones, exact expiration boundaries and deterministic valid reports.
+  Network, credential, storage, authorization and Kill Switch traps are active.
+- Financial types/content/trust/evidence/Readiness/Bridge: **631 passed**,
+  76 existing dependency deprecation warnings, 3.23s. The previous spendable-cash,
+  expiry/revocation and account/order/policy binding tests are unchanged and pass.
+- Full regression: **3208 passed**, 2297 existing-family dependency deprecation
+  warnings, 98.56s. All **3160 previous tests** preserved.
+- Ruff lint and format passed (**124 files already formatted**); diff checks
+  passed. AST comparison limits existing production-definition changes to the
+  currentness function; the sole added definition is the centralized validator.
+
+Caller-controlled review registries and source labels remain unauthenticated;
+currentness establishes supplied-claim consistency only. IMPORTED_UNVERIFIED,
+informational READY and the existing SIP/SYNTHETIC execution gates are unchanged.
+No ledger/risk/reservation/Kill Switch, SQLite/journal or historical admission
+changes. No credentials/.env access, Alpaca request or real execution transport
+activation. Full regression uses existing temporary synthetic database fixtures.
+Delivery is local only, without push/PR/merge; independent focused re-review is
+still required before unconditional merge approval.
+
+## B3-E4A — financial report content consistency repair, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`68ddec8c313d29ae4ca9b0638e8e3923d3a37795`. Independently reproduced both audit
+cases before editing production code: replacing assessment funds with zero made
+direct Readiness BLOCKED while financial_claims_are_current returned true;
+replacing nested FinancialValidation funds and independently recomputing the
+altered subject digest also incorrectly returned true. Both new regression tests
+failed against that implementation.
+
+The targeted repair adds 17 lines only within financial_claims_are_current. It
+retains full current-time fee/funds/approval/applicability validation and also
+rebuilds the expected original report from the separately supplied inputs at the
+candidate's recorded evaluation time. Type-preserving fingerprints are recomputed
+over every actual field of both complete reports, including embedded evidence,
+nested FinancialValidation results, findings, expiry and metadata. Candidate
+digest strings alone cannot validate substituted contents. Rebuilding the original
+snapshot separately preserves legitimate recorded timestamps/TTL and allows an
+unchanged report to pass a later currentness evaluation while still valid.
+
+Both original independent scripts now return false for the altered report;
+direct assessment of the zero-funds projection remains BLOCKED. No financial
+calculations, evidence/readiness models, generic Bridge or trust status were
+changed. AST comparison confirms every other top-level financial_evidence node
+is unchanged. The original three trust-boundary fixes remain intact: generic
+NOT_ASSESSED, imported/unverified reviewer/source claims, no authentication or
+dispatch capability, explicit expiry/revocation and no stale funds inheritance.
+
+Actual verification:
+
+- **50 new synthetic content-consistency tests** cover the two original audit
+  reproductions, assessment/nested/both replacements, unchanged/recomputed/forged
+  digests, fee ceilings, findings/outcomes/provenance, expiry and policy metadata,
+  account/order/policy reuse, revocation/missing claims, exact fee-budget/cash
+  boundaries, Decimal representation, deterministic replay and later evaluation.
+  Hash mutation oracles use the separate test-side encoder. Existing network,
+  credential, storage, authorization and Kill Switch traps remain active.
+- Financial content/trust/evidence/Readiness/Bridge: **583 passed**, 76 existing
+  dependency deprecation warnings, 3.00s. All prior tests are unchanged.
+- Complete regression: **3160 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.40s. All **3110 previous tests** preserved.
+- Ruff lint and format passed (**123 files already formatted**); diff and
+  documentation checks passed.
+
+Candidate/report hash equality establishes content consistency with supplied
+inputs only. Reviewer identity, authoritative revocation freshness and real
+settlement provenance remain unauthenticated. No signatures or in-process
+unforgeability are claimed. No new ledger, risk engine, database/journal schema,
+reservation, Kill Switch, SIP/SYNTHETIC gate or historical admission change.
+No credentials/.env access, authenticated GET, Paper POST or Alpaca call; full
+regression uses existing temporary synthetic SQLite fixtures only. Delivery is
+local, without push/PR/merge. Independent focused retest is required before merge.
+
+## B3-E4A — explicit financial-claim trust boundary remediation, 2026-11-08
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`7dbb8348d461c1dc4be23b48bba196c74a47540c`; local main and origin/main both
+resolved to `a63e80ac6bdf6ff5e594ad60781d2537ac5b2e47`, also the merge base.
+No remote refresh or broker request was performed. The earlier entry below records
+the original implementation; this entry supersedes its caller-registry trust and
+detached-projection assumptions.
+
+Before changing implementation, independently reproduced all three audit limits:
+fee policy, funds claim and review expiry at T+1 still allowed informational READY
+through the ordinary Bridge; invented reviewer/source claims could yield READY;
+only a fresh full evaluation recognized a supplied revocation. Five initial
+regression cases failed against the original code's absent trust/currentness
+boundary.
+
+Added FinancialEvidenceReport as a frozen composition of the existing Bridge
+assessment and financial validation results. FinancialValidationStatus separates
+NOT_ASSESSED (always the ordinary Bridge) from CLAIMS_CONSISTENT_UNVERIFIED and
+INCOMPLETE_OR_INVALID. Public JSON and typed properties explicitly expose false
+approval/source authentication and trading authorization. IndependentReview is
+documented as a legacy-named reviewer claim, not an independently authenticated
+review. Settlement labels and hashes likewise remain unverified claims.
+
+Added financial_claims_are_current: all current request/evidence/policy/fee/funds
+and reviewer claims must be supplied again. It re-evaluates the full existing
+composition, checks original report expiry and exact subject/source/reviewer
+bindings, and rejects ordinary reports, expiry, missing/revoked claims and changed
+account/order/policy/observation inputs. Missing funds never inherit a prior
+projection. An expired projection repackaged in a fresh generic report cannot
+pass this boundary. Generic READY remains informational with financial status
+NOT_ASSESSED. All status properties describe an assessment snapshot; current
+consistency requires reevaluation, never a stored label alone.
+
+The module still cannot authenticate a caller registry or discover omitted
+revocations. Replaying old caller claims can establish only supplied-claim
+consistency, never authentic approval or settlement. No trusted authority,
+signature fiction or unforgeable Python capability is claimed. Real source and
+review authentication remain external future prerequisites.
+
+Actual verification:
+
+- **44 new synthetic trust-boundary tests**, with the original 149 financial
+  evidence tests and all prior tests unchanged. Coverage includes original expiry
+  bypasses, revocation/replay, forged reviewer/source claims, content/period/policy
+  changes, account/order reuse, missing funds, exact fee budgets, deterministic
+  output, stale data, immutable/redacted reports and zero-capability traps.
+- Focused financial/Readiness/Bridge suite: **533 passed**, 74 dependency warnings.
+- Relevant financial/Readiness/Bridge/coordinator/HTTP/GET/market suite:
+  **1013 passed**, 184 dependency warnings, 23.48s.
+- Complete regression: **3110 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.68s. All **3066 prior tests** preserved.
+- Ruff lint passed; format check: **122 files already formatted**. Diff and
+  Markdown checks passed. AST comparison confirms all seven preexisting fee/funds
+  arithmetic, applicability, source/review and fingerprint functions unchanged.
+- Independent post-fix synthetic reproductions confirmed expiry/currentness
+  rejection, generic NOT_ASSESSED, forged claims remaining unauthenticated,
+  revocation rejection and omitted funds remaining INDETERMINATE.
+
+No Readiness financial model/codec, risk calculation, database schema/journal,
+ledger, reservation, Kill Switch, SIP rule, SYNTHETIC execution gate or historical
+admission code changed. No credential/.env access, authentic account capture,
+Alpaca request, execution permit, push, PR or merge performed. Full regression uses
+existing temporary synthetic database fixtures only. Delivery is a local targeted
+remediation; independent focused review is still required before merge approval.
+
+## B3-E4A — offline reviewed fee/funds validation, 2026-11-08
+
+Verified clean Darwin main, origin/main and GitHub main at
+`a63e80ac6bdf6ff5e594ad60781d2537ac5b2e47`. Main push CI
+[42573631688](https://github.com/liltonyli/AlphaForge/actions/runs/42573631688)
+was completed/success for that exact commit. Read the project rules, execution
+documents, E4 gap analysis and existing financial evidence, Bridge, Readiness,
+risk, storage and coordinator boundaries. Created
+`feature/b3e4a-fee-funds-validation` locally.
+
+Added `paper.financial_evidence`: immutable source/policy/claim/review records,
+exact context/subject fingerprints, prospective fee and net funds-claim validators,
+sanitized non-authorizing diagnostics and an existing-Bridge composition function.
+Fee rules require complete explicit category/rate/rationale coverage, supported
+account/order/route semantics, independently pinned approval, exact per-category
+upward-cent arithmetic and a matching declared total within the intent budget.
+No default fee schedule, buffer or inferred zero fee is supplied.
+
+Funds require a separately reviewed independent settlement record with explicit
+settled/unlevered/spendable semantics, exact account-capture/context binding,
+fresh coverage and expiry. Cash, buying power, initial Paper credit, empty orders
+or operator assertion alone cannot establish that contract. Pending transfers,
+adjustments, liabilities, order obligations and local cash/fee reserves must be
+explicitly zero; unknown values remain missing, and nonzero values block rather
+than being netted/subtracted. This is validation of reviewed claims, not a new
+settlement calculation, ledger or balance import.
+
+The separately supplied review registry is a trusted caller input, not a signed
+authority implemented here. Subject/source hashes and different author/reviewer
+strings do not authenticate material, prove independence or establish market
+truth. No actual approved policy, account-specific settlement source or authentic
+approval registry was obtained. All projections remain IMPORTED_UNVERIFIED.
+
+The composition function replaces legacy fee/funds assertions with newly validated
+projections or None, retains missing and independently known blocking findings,
+and caps readiness expiry by the supporting policy/claim/review/freshness limits.
+Callers must revalidate through this entry point, including after review revocation;
+detached legacy projections lack these context/expiry guarantees. Legacy evidence
+models, codec, journal hashes/schema, financial risk arithmetic and execution gates
+were deliberately left unchanged. No Local inventory reader or runnable CLI added.
+
+Actual verification in the existing locked Python 3.12 environment:
+
+- **149 new synthetic tests**: independent hash/arithmetic oracles; expiry and
+  pinned review forgery; unsupported orders/routes/rounding; incomplete categories
+  and rates; Decimal extremes; funding substitutions, liabilities and coverage;
+  exact 201 versus 200.99 risk boundary; missing funds never READY; capped report
+  expiry; imported conditional READY rejected by the existing execution gate;
+  immutable/redacted output and legacy codec compatibility. Network, credentials,
+  SQLite, durable open, dispatch, authorization and Kill Switch operations trapped.
+- Related financial/Readiness/Bridge/coordinator/HTTP/GET/market tests:
+  **969 passed**, 184 dependency deprecation warnings, 23.63s.
+- Complete regression: **3066 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.09s. All **2917 original tests** preserved unchanged.
+- Ruff lint passed; format check: **121 files already formatted**.
+  Final diff and documentation checks passed.
+
+Consulted official Alpaca fee schedule (October 12, 2026 revision), Paper Trading
+and account documentation; sources and external semantic limits are recorded in
+PAPER_TRADING. No fee or funds entitlement/account behavior was authenticated.
+Real independently defensible funds evidence remains externally blocked, along
+with policy applicability approval, local inventory/ownership, SIP evidence,
+asset/clock gaps and future authenticated-evidence admission. No independent audit
+approval, real Paper readiness or execution permission is claimed.
+
+No credentials/.env access, Alpaca request, network execution, application database
+access, reservation change, Kill Switch change, historical admission change,
+dependency change, push, PR or merge occurred. Full regression uses its existing
+temporary synthetic SQLite fixtures only. Delivery is a local implementation.
+
 ## B3-E3 — Paper asset, Market Data quote and clock acquisition, 2026-11-08
 
 Verified clean Darwin main/origin/main at

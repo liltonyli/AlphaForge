@@ -1,5 +1,230 @@
 # Paper observation and offline order core
 
+## B3-E4A: Offline fee policy and funds-claim validation
+
+`paper.financial_evidence` validates separately supplied, reviewed supporting
+claims and projects them to the existing FeeEvidence/FundsEvidence models. It
+performs no acquisition, filesystem access, SQLite operation, settlement import
+or execution. No approved policy, account-specific funds record, authentic review
+registry or permissive monetary default is shipped. The GET checker still leaves
+fees/funds/local inventory missing; this phase adds no CLI or automatic wiring.
+
+### Sources, review and scope
+
+ReviewedSource retains the material's author, reference, claimed SHA-256 and actual
+collection interval. The module does not read that material or authenticate its
+hash. FeePolicy/FundsClaim carry explicit versions and bind an exact Readiness
+request and policy through `context_fingerprint()`. This includes account, symbol,
+side, whole quantity, exact limit/fee budget, deadline, order contract and risk
+policy. Changing any bound input invalidates the previous review.
+
+IndependentReview is a legacy-named **reviewer claim**, supplied separately from
+policy payloads. Separate arguments do not make the caller or registry trusted.
+Each entry pins the complete subject hash,
+reviewer, review record, approval decision and review/expiry times. Missing,
+rejected, expired, self-authored, duplicate or nonmatching review entries cannot
+produce structurally supported evidence. There is no signature verification or
+authority registry loader. Independently establishing reviewer authority and
+source truth/completeness is future external work, not a property of this result.
+Different reviewer and author strings alone do not prove that two independent
+people reviewed it. The legacy class name IndependentReview and provider label
+`approved-fee-policy` remain for compatibility; neither is an authentication claim.
+An attacker controlling the supplied registry can fabricate approval claims. Public
+hashes, source names and records are not unforgeable capabilities or broker truth.
+All projections remain IMPORTED_UNVERIFIED, including synthetic fixtures used to
+exercise this future-import path. No actual independent approval is claimed here.
+
+### Prospective fees
+
+The supported profile is one Alpaca Paper, direct-retail, standard-route US
+equity/ETF whole-share BUY, simple Limit/DAY order without extended hours. The
+reviewed scope must establish applicability to that account and route; the
+validator cannot discover them from an API response. Unsupported programs, routes,
+currencies and contingent/per-fill fee semantics are rejected or left incomplete.
+
+Every policy must explicitly cover commission, SEC, TAF, CAT, routing and OTHER,
+with no duplicate categories. Every category requires nonnegative Decimal
+per-share, per-dollar and fixed-order coefficients and a documented rationale.
+Zero coefficients also require explicit reviewed applicability evidence. OTHER
+asserts coverage of otherwise unmodeled charges; it is not a guessed buffer.
+Missing coefficients, rationale or completeness never become zero. The supported
+upper-bound calculation is, separately for each category:
+
+`ceil_to_cent(per_share * quantity + per_dollar * quantity * limit_price + fixed)`
+
+The sum must exactly equal the policy's declared total and fit the intent fee
+budget. Arithmetic reuses the project's isolated 80-digit Decimal context and
+bounded financial validators. Meaningful discrepancies are never rounded away;
+no rebates, negative coefficients, tier transitions, per-execution minima or
+unknown contingent charges are modeled. The policy must be independently reviewed
+as a valid bound under its claimed daily-account/category rounding semantics and
+the otherwise quiescent first-order scope. Multiple fills do not multiply a
+fixed-order fee in this model. Policies requiring different semantics stay
+unsupported, rather than being coerced into this formula.
+
+Official sources consulted for this phase:
+
+- [Alpaca Brokerage Fee Schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf),
+  revision October 12, 2026: commission exceptions, BUY/SELL CAT applicability,
+  daily per-account/category aggregation and upward cent rounding. No current
+  rate table or zero-fee inference is installed by this implementation.
+- [Paper Trading](https://docs.alpaca.markets/us/v1.4.2/docs/paper-trading): the
+  simulator omits regulatory fees; this is distinct from a justified prospective
+  conservative budget and does not prove all possible charges are zero.
+- [Account reference](https://docs.alpaca.markets/us/reference/getaccount-1) and
+  [Activities reference](https://docs.alpaca.markets/us/reference/getaccountactivities-2):
+  accrued/pending account charges and historical activities do not quote a future
+  order's total fees. They are not inputs to the prospective fee calculator.
+
+### Funds and obligations
+
+FundsClaim requires a separately reviewed `independent_settlement_record` with
+explicit `settled_unlevered_available_cash` semantics. Cash, buying_power,
+non_marginable_buying_power, an initial Paper balance, empty positions/orders or
+operator assertion alone are unsupported substitutes. No existing Trading API
+response was shown to establish this contract. Without independently defensible
+source material, the expected result is unavailable evidence, not a synthetic
+spendable amount or a reinterpretation of Paper credit as actual settled funds.
+
+The claim binds the exact existing Bridge-projected account capture, an as-of
+instant, covered-through instant, collection interval, complete-coverage claim,
+currency, explicit expiry and the same request/policy context. Coverage must span
+the account observation, finish by source receipt and remain fresh. Account
+identity, restrictions, capture provenance/completeness and acquisition timestamps
+are revalidated; a claim above observed cash is contradictory. UTC comparisons
+presuppose the independently reviewed record's compatible timestamp semantics;
+the module provides no broker-clock synchronization measurement.
+
+Pending inbound/outbound transfers, adjustments, order obligations, fee/other
+liabilities and local cash/fee reservations must each be explicitly known zero.
+Unknown values remain missing; nonzero values block this narrow scope. Negative
+adjustments, rebates and corrections are unsupported. These are scope checks,
+never amounts subtracted from broker cash or buying power. The supplied net claim
+is not recomputed by a settlement ledger. Existing Readiness separately requires
+flat positions, complete unfiltered OPEN inventory, zero local work/reservations,
+and fresh non-atomic captures. The existing minimum-headroom and risk algorithms
+remain authoritative; no broker/local hold is deducted twice.
+
+### Integration, validity and remaining gates
+
+Use `bridge_with_financial_evidence(request, inputs, policy, fee_policy=...,
+funds_claim=..., reviews=..., evaluated_at=...)`. It returns a frozen
+`FinancialEvidenceReport` wrapping the existing informational PaperEvidenceReport,
+plus fee/funds structural validation results and an exact binding fingerprint.
+It overwrites legacy supplied
+fee/funds assertions with newly validated projections or None, reuses the existing
+Bridge/account mapping and risk assessment, preserves missing and known blocking
+findings, and caps readiness expiry by source freshness, policy/claim/review expiry,
+funds as-of/account freshness and order deadline. Re-evaluate at each use, including
+after review revocation. Missing funds cannot produce READY. FinancialValidation
+is immutable, bool conversion is forbidden, and sanitized JSON omits caller
+values, amounts, account identities, references and exception text.
+
+The boundary is enforced in result types and diagnostics, without changing
+Readiness/risk calculations or legacy financial evidence schemas:
+
+| Result | Financial validation status | Meaning |
+| --- | --- | --- |
+| Ordinary PaperEvidenceReport, including detached projections | NOT_ASSESSED | Informational assessment; never certifies E4A financial validation |
+| FinancialEvidenceReport with all structurally supported financial claims | CLAIMS_CONSISTENT_UNVERIFIED | Exact claims were consistent at evaluation time; reviewers and sources remain unauthenticated |
+| FinancialEvidenceReport with missing, invalid, expired or rejected financial claims | INCOMPLETE_OR_INVALID | Cannot assert current financial-claim consistency |
+
+Both result types expose `approval_authenticated=False`,
+`funds_source_authenticated=False` and `trading_authorized=False`. Standalone
+FinancialValidation exposes the same explicit unverified status and
+`source_authenticated=False`; its legacy `supported` Boolean means structural
+consistency only. A settlement source label, source digest or reviewer entry
+cannot promote any of these results to authenticated settlement or approval.
+No authenticated financial status is implemented. Generic READY remains possible
+for consistent caller assertions, including through the ordinary Bridge; its
+financial status is always NOT_ASSESSED in both the typed result and public JSON.
+
+For a current consistency claim, call
+`financial_claims_are_current(report, request, inputs, policy, fee_policy=...,
+funds_claim=..., reviews=..., evaluated_at=...)`. All subject/review arguments are
+mandatory, including explicit None/empty values for absent evidence. This helper
+re-evaluates the complete financial composition and checks original report expiry,
+input bindings and new findings. It rejects ordinary Bridge reports, changed
+accounts/orders/policies, content/version/effective-period changes, renamed
+reviewer claims, missing/revoked/expired claims and expired report snapshots.
+The binding includes reviewer identifiers/references/decisions and validity
+periods, not just a source hash. Removing a claim does not inherit an older
+projection. Repackaging an expired projection in a fresh ordinary report cannot
+restore current E4A claim consistency.
+
+Content validation rebuilds the expected original report from the separately
+supplied inputs at the report's recorded evaluation instant. It recomputes
+type-preserving fingerprints over the entire actual candidate and rebuilt report:
+embedded ReadinessEvidence, account capture, fee/funds projections, nested
+FinancialValidation records, findings, metadata, expiry and stored fingerprints.
+Copied or recomputed candidate digest strings cannot conceal altered report
+content. Independently rebuilding at the recorded instant preserves legitimate
+snapshot timestamps and TTL; a separate full evaluation at the requested current
+instant enforces freshness, expiry, revocation and applicability now. A valid
+untouched report can therefore be checked later without changing its recorded
+assessment. This is content consistency with supplied claims, not authentication.
+
+Before any recomputation or digest comparison, a centralized runtime check
+walks the complete graph using the trusted classes' existing field annotations.
+It requires exact concrete types, optional/union alternatives, typed tuple members
+and fixed tuple arity, and exact declared instance fields (class defaults cannot
+hide missing fields). Candidate classes never supply the schema or validators.
+After validating children, it reuses each existing semantic validator. This is
+structural/semantic validation, not another risk or Readiness algorithm.
+
+| Graph nodes | Runtime boundary |
+| --- | --- |
+| FinancialEvidenceReport, FinancialValidation, PaperEvidenceReport | Concrete report/projection types, fee/funds subject identity, evidence type, digest shape and every declared field |
+| ReadinessReport and findings | Actual outcome/code/provenance enums, finding tuples, policy metadata, aware evaluation/expiry times |
+| ReadinessEvidence and BrokerCapture | Every optional evidence child, capture completeness, Observation and EvidenceStamp |
+| Observation | AccountView/OrderView/PositionView selected by endpoint, including every record; OrdersQuery and every query field even when records are empty; page/identity hashes and capture times |
+| AccountView, OrderView, PositionView, OrdersQuery | Exact declared financial, flag, lifecycle, query, timestamp and nested timestamp-pair types; existing model validators |
+| FeeEvidence, FundsEvidence, AssetEvidence, QuotationEvidence, SessionEvidence, LocalReadinessEvidence | Exact Decimal/bool/enum/scalar fields, optional evidence, local collection members and nested stamps; existing precision, chronology and bounds |
+| EvidenceStamp | Actual provenance enum, attribution/hash fields and aware acquisition times |
+
+Decimal, datetime and enum values cannot be impersonated by codec-tagged tuples,
+strings or booleans, even if encoded bytes match. Unsupported timezone methods
+raising NotImplementedError are normalized by the existing UTC validator to the
+fixed invalid-clock error; currentness returns false and applicable assessments
+report invalid evidence. UTC, fixed-offset and ZoneInfo representations of equal
+instants remain supported wherever the existing domain contract allows them;
+the risk core's quote timestamp must still be UTC. Unknown schema forms fail
+closed. Normal constructors
+and unchanged typed evidence remain compatible; no wire or journal migration is
+performed. The shared codec and historical journal encodings remain unchanged.
+
+Malformed candidates return false before independent financial recomputation.
+The actual candidate evidence must also pass the existing assess_readiness at
+the evaluation instant: normalized hash equality cannot conceal a representation
+that the risk/calendar contracts reject. No duplicate Readiness rules are added.
+Independent recomputation still checks actual content, expiry, approval
+revocation and account / order / policy binding. Validation does not authenticate registries, settlement
+sources or arbitrary Python code; it does not issue execution authority.
+
+Reports and their statuses describe the recorded evaluation instant; they are
+not self-updating approval objects. `readiness_is_current()` and
+`paper_evidence_is_current()` retain their informational contracts and cannot
+certify E4A review validity. An old caller-supplied registry can still conceal a
+revocation: currentness checks do not discover external changes or authenticate
+registry freshness. Even a true `financial_claims_are_current()` result therefore
+means only consistency with the currently supplied, unauthenticated claims.
+Public Python types and hashes are not unforgeable capabilities. Real independent
+review and settlement authentication require a future trusted admission authority.
+
+The plain legacy FeeEvidence/FundsEvidence records retain their existing layouts;
+detaching them carries no E4A result. FinancialEvidenceReport retains the
+`evidence`, `readiness`, `input_fingerprint`, `outcome` and `trading_authorized`
+read interfaces through its `assessment` member. Its sanitized JSON explicitly
+separates the financial result from the ordinary assessment. Legacy codecs,
+fingerprints, database schemas and journal replay are unchanged. READY/MATCHED
+never issue a permit.
+
+No LocalReadinessEvidence acquisition is added. The SYNTHETIC execution gate, SIP
+requirement, disabled real HTTP backend, Kill Switch, reservations and historical
+execution restrictions remain unchanged. Real fee applicability, account-specific
+settled-funds proof, local inventory/ownership capture, authenticated evidence
+admission and separately authorized execution remain external/future gates.
+
 ## B3-E3: Asset, quote and clock GET acquisition
 
 The compatibility checker optionally collects the exact assessment symbol's asset,

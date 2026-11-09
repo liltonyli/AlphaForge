@@ -1,5 +1,47 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E4A supporting financial evidence boundary
+
+`paper.financial_evidence` adds pure, explicitly reviewed FeePolicy/FundsClaim
+validation and an existing-Bridge composition function. It supplies no approved
+policy, funds source, authentic review registry, acquisition path or monetary
+default. Complete claims bind an exact account/order/risk-policy context; the
+separate caller-supplied reviewer claims pin the subject and expire independently.
+Review identity and source hashes are assertions, not authenticated broker truth.
+
+Fees use bounded exact Decimal per-category upper-bound arithmetic and explicit
+rounding/applicability coverage. Funds require a separately defensible settled,
+unlevered, spendable-cash source; account cash or buying power cannot substitute.
+Unknown or nonzero obligations stay missing/blocked, with no reservation netting.
+Projections remain IMPORTED_UNVERIFIED. The full financial Bridge entry point
+returns FinancialEvidenceReport, separating structural claim consistency from
+the underlying generic assessment. Its status can only be
+CLAIMS_CONSISTENT_UNVERIFIED or INCOMPLETE_OR_INVALID; no authenticated approval or
+settlement status exists. Ordinary Bridge reports always expose NOT_ASSESSED for
+financial validation, even when their informational Readiness outcome is READY.
+Both paths explicitly expose unauthenticated approval/funds and no trading permit.
+
+Any current E4A consistency claim requires financial_claims_are_current with all
+current policy, funds and reviewer claims. It re-evaluates expiry/revocation,
+bindings and evidence rather than accepting a generic READY or detached
+projection. Binding covers exact subjects, account/order/policy context, source
+and reviewer claim identities, versions and validity periods. Renaming/repackaging
+claims cannot confer authentication; replayed caller registries cannot establish
+authoritative revocation freshness. A future trusted admission authority remains
+necessary for real approval/settlement authenticity. No legacy schema, journal,
+ledger, risk algorithm, SIP rule or SYNTHETIC execution gate changes.
+
+Currentness also rebuilds the candidate's complete original assessment from the
+separately supplied inputs at its recorded evaluation instant and recomputes a
+type-preserving fingerprint over every actual report field. This rejects altered
+embedded evidence, nested fee/funds results or findings even when candidate digest
+strings are copied/recomputed. A separate current-time evaluation enforces present
+expiry/revocation without rejecting unchanged historical snapshot timestamps/TTL.
+
+See [E4A review assumptions and limits](PAPER_TRADING.md#b3-e4a-offline-fee-policy-and-funds-claim-validation).
+Local inventory capture and authenticated evidence admission remain separate work;
+even fully supported claims do not authorize dispatch, rearm or network access.
+
 ## B3-E3 GET-only acquisition boundary
 
 The compatibility diagnostic can explicitly extend its read scope with the exact
