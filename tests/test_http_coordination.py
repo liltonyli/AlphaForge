@@ -23,9 +23,10 @@ from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.coordination import PaperCoordinator
 from alphaforge.paper.coordination_models import CoordinationOutcome as O
 from alphaforge.paper.durable_execution import ExecutionBinding
-from alphaforge.paper.fake_models import FakeCode, Transmission
+from alphaforge.paper.fake_models import FakeClockDomain, FakeCode, Transmission
 from alphaforge.paper.fake_transport import FakeExecutionTransport, FakePause
 from alphaforge.paper.http_coordination import FakePaperHTTP, HTTPPaperCoordinator
+from alphaforge.paper.http_coordination_models import HTTPAttempt, HTTPExchange, HTTPFailureStage
 from alphaforge.paper.order_http import PaperOrderHTTPTransport, SyntheticOrderHTTP
 from alphaforge.paper.order_http_models import HTTPCode, HTTPFault, HTTPReply
 from alphaforge.paper.storage import StateStore, StorageError
@@ -105,6 +106,441 @@ def held(report):
     assert report.reservation.cash == D(200)
     assert report.reservation.fees == D(1)
     assert report.trading_authorized is False
+
+
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+def test_handling_timeout_after_response_is_replayable(tmp_path, operation):
+    transport = (
+        FakePaperHTTP(during_emission=FakePause(timeout=0.01)) if operation == "dispatch" else None
+    )
+    s = Setup(tmp_path / "handling.sqlite3", transport)
+    binding, permit = s.ready()
+    if operation == "dispatch":
+        s.transport.script(submissions=(s.reply(binding),))
+        report = s.core.dispatch(binding, permit)
+    else:
+        s.transport.script(submissions=(s.reply(binding),))
+        s.core.dispatch(binding, permit)
+        s.reopen(
+            FakePaperHTTP(lookups=(s.reply(binding),), during_emission=FakePause(timeout=0.01))
+        )
+        report = s.core.refresh(binding)
+    assert report.transmission is Transmission.POTENTIALLY_SENT
+    assert report.kill_switch and report.recovery_required
+    held(report)
+    attempt = s.core.http_attempts[-1]
+    assert type(attempt) is HTTPAttempt and attempt.failure is HTTPFailureStage.HANDLING
+    assert attempt.exchange.result.evidence is not None  # Received facts are not erased.
+    assert loads(dumps(attempt)) == attempt
+    for _ in range(3):
+        s.reopen()
+        report = s.core.inspect()
+        assert report.kill_switch and report.recovery_required
+        held(report)
+        assert s.core.dispatch(binding, permit).outcome is O.BLOCKED
+    assert len(s.transport.http_requests) == 1
+    s.core.close()
+
+
+def test_first_recovery_get_before_handoff_never_confirms(tmp_path):
+    s = Setup(tmp_path / "chronology.sqlite3")
+    binding, permit = s.ready()
+    earlier = (s.at - timedelta(seconds=1)).isoformat()
+    s.transport.script(
+        submissions=(HTTPFault(HTTPCode.TIMEOUT, True),),
+        lookups=(s.reply(binding, created_at=earlier, submitted_at=earlier),),
+    )
+    s.core.dispatch(binding, permit)
+    report = s.core.refresh(binding)
+    assert report.transmission is Transmission.POTENTIALLY_SENT
+    assert report.kill_switch and report.recovery_required
+    assert s.core.set_kill_switch(False).outcome is O.BLOCKED
+    held(report)
+    for _ in range(3):
+        s.reopen()
+        assert s.core.inspect().recovery_required
+        held(s.core.inspect())
+    assert [r.method for r in s.transport.http_requests] == ["POST", "GET"]
+    s.core.close()
+
+
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+@pytest.mark.parametrize("boundary,after", [("BROKER", False), ("BROKER", True), ("DONE", False)])
+def test_processing_failure_interruption_retains_safe_reservations(
+    tmp_path, monkeypatch, operation, boundary, after
+):
+    s = Setup(tmp_path / "interrupted.sqlite3")
+    binding, permit = s.ready()
+    if operation == "refresh":
+        s.transport.script(submissions=(s.reply(binding),))
+        s.core.dispatch(binding, permit)
+        s.reopen(
+            FakePaperHTTP(lookups=(s.reply(binding),), during_emission=FakePause(timeout=0.01))
+        )
+    else:
+        s.transport._during = FakePause(timeout=0.01)
+        s.transport.script(submissions=(s.reply(binding),))
+    with monkeypatch.context() as m:
+        fixture.interrupt(m, boundary, after)
+        with pytest.raises(fixture.Crash):
+            s.core.dispatch(binding, permit) if operation == "dispatch" else s.core.refresh(binding)
+    for _ in range(3):
+        s.reopen()
+        report = s.core.inspect()
+        assert report.kill_switch and report.recovery_required
+        assert report.transmission is Transmission.POTENTIALLY_SENT
+        assert not report.permit_issued_in_process
+        held(report)
+    assert len(s.transport.http_requests) == 1
+    s.core.close()
+
+
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+@pytest.mark.parametrize("site", ["client", "processing", "invalid_result"])
+def test_exception_before_result_is_explicit_and_can_recover(
+    tmp_path, monkeypatch, operation, site
+):
+    from alphaforge.paper.order_http import PaperOrderHTTPClient
+
+    s = Setup(tmp_path / "processing.sqlite3")
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    if operation == "refresh":
+        s.core.dispatch(binding, permit)
+
+    def fail(*args, **kwargs):
+        raise ValueError("UNSAFE-DIAGNOSTIC-MUST-NOT-BE-STORED")
+
+    with monkeypatch.context() as m:
+        method = "submit" if operation == "dispatch" else "lookup"
+        if site == "client":
+            m.setattr(PaperOrderHTTPClient, "__init__", fail)
+        else:
+            m.setattr(
+                PaperOrderHTTPClient,
+                method,
+                (lambda *args: object()) if site == "invalid_result" else fail,
+            )
+        report = (
+            s.core.dispatch(binding, permit) if operation == "dispatch" else s.core.refresh(binding)
+        )
+    assert report.kill_switch and report.recovery_required
+    assert s.core.http_attempts[-1].failure is HTTPFailureStage.RESPONSE
+    for _ in range(3):
+        s.reopen()
+        held(s.core.inspect())
+    # New trustworthy evidence resolves ordinary processing uncertainty, no retry.
+    recovered = s.core.refresh(binding)
+    assert recovered.transmission is Transmission.BROKER_CONFIRMED
+    assert recovered.kill_switch and not recovered.permit_issued_in_process
+    held(recovered)
+    s.core.close()
+    assert b"UNSAFE-DIAGNOSTIC" not in s.path.read_bytes()
+
+
+@pytest.mark.parametrize("point", ["acquisition", "broker_clock", "broker_commit"])
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+def test_clock_or_evidence_persistence_failure_never_commits_unreplayable_done(
+    tmp_path, monkeypatch, point, operation
+):
+    from alphaforge.paper.http_coordination import _HTTPCore
+
+    s = Setup(tmp_path / "storage.sqlite3")
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    if operation == "refresh":
+        s.core.dispatch(binding, permit)
+    read_clock, append = _HTTPCore._read_clock, StateStore.append
+
+    def clock(core):
+        if s.transport.http_requests:
+            # Query's new request is distinguishable from the prior accepted POST.
+            started = len(s.transport.http_requests) >= (2 if operation == "refresh" else 1)
+            captured = s.transport._last_exchange is not None and (
+                operation == "dispatch"
+                or s.transport._last_exchange.exchange.operation.value == "lookup_client_order_id"
+            )
+            if started and (point == "acquisition" or (point == "broker_clock" and captured)):
+                raise StorageError()
+        return read_clock(core)
+
+    def store(db, kind, payload, state):
+        if kind == "BROKER":
+            raise StorageError()
+        return append(db, kind, payload, state)
+
+    with monkeypatch.context() as m:
+        if point == "broker_commit":
+            m.setattr(StateStore, "append", store)
+        else:
+            m.setattr(_HTTPCore, "_read_clock", clock)
+        report = (
+            s.core.dispatch(binding, permit) if operation == "dispatch" else s.core.refresh(binding)
+        )
+    assert report.outcome is O.ERROR and report.kill_switch
+    for _ in range(3):
+        s.reopen()
+        report = s.core.inspect()
+        assert report.kill_switch and report.recovery_required
+        assert report.transmission is Transmission.POTENTIALLY_SENT
+        held(report)
+    assert len(s.transport.http_requests) == (2 if operation == "refresh" else 1)
+    s.core.close()
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_first_get_equal_or_later_uses_broker_event_time(tmp_path, offset):
+    s = Setup(tmp_path / "valid-time.sqlite3")
+    binding, permit = s.ready()
+    handoff = s.at
+    s.transport.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
+    s.core.dispatch(binding, permit)
+    event = handoff + timedelta(seconds=offset)
+    s.at += timedelta(seconds=2)
+    s.transport.script(
+        lookups=(
+            s.reply(
+                binding,
+                created_at=handoff.isoformat(),
+                submitted_at=event.isoformat(),
+                updated_at=event.isoformat(),
+            ),
+        )
+    )
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.BROKER_CONFIRMED
+    assert result.kill_switch
+    entry = next(iter(s.core._core._adapter._entries.values()))
+    assert entry.handoff_at == handoff
+    assert entry.observation.occurred_at == event  # Not GET receipt at +2s.
+    s.reopen().close()
+
+
+def test_unverified_clock_is_retained_until_new_coherent_observation(tmp_path):
+    s = Setup(
+        tmp_path / "clock-domain.sqlite3", FakePaperHTTP(clock_domain=FakeClockDomain.UNVERIFIED)
+    )
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),))
+    result = s.core.dispatch(binding, permit)
+    assert result.transmission is Transmission.POTENTIALLY_SENT and result.recovery_required
+    assert s.core.http_attempts[-1].clock_domain is FakeClockDomain.UNVERIFIED
+    assert s.core.set_kill_switch(False).outcome is O.BLOCKED
+    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
+    assert s.core.http_attempts[0].clock_domain is FakeClockDomain.UNVERIFIED
+    assert s.core.http_attempts[-1].clock_domain is FakeClockDomain.SHARED
+    held(result)
+    s.reopen().close()
+
+
+@pytest.mark.parametrize(
+    "ns,confirmed", [("999999999", False), ("000000000", True), ("000000001", True)]
+)
+def test_first_get_chronology_preserves_nanosecond_boundaries(tmp_path, ns, confirmed):
+    s = Setup(tmp_path / "nano.sqlite3")
+    binding, permit = s.ready()
+    s.transport.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
+    s.core.dispatch(binding, permit)
+    stamp = "2026-11-12T15:59:59.999999999Z" if not confirmed else "2026-11-12T16:00:00." + ns + "Z"
+    s.at += timedelta(seconds=1)
+    s.transport.script(lookups=(s.reply(binding, created_at=stamp, submitted_at=stamp),))
+    result = s.core.refresh(binding)
+    assert (result.transmission is Transmission.BROKER_CONFIRMED) == confirmed
+    assert result.kill_switch
+    held(result)
+    s.reopen().close()
+
+
+def test_original_exchange_codec_and_journal_prefix_remain_compatible(tmp_path, monkeypatch):
+    # Emulate the original writer's unwrapped records and receipt-time projection.
+    original = FakePaperHTTP._exchange
+
+    def legacy(transport, operation):
+        result = original(transport, operation)
+        transport._last_exchange = transport._last_exchange.exchange
+        return result
+
+    s = Setup(tmp_path / "legacy.sqlite3")
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),))
+    with monkeypatch.context() as m:
+        m.setattr(FakePaperHTTP, "_exchange", legacy)
+        s.core.dispatch(binding, permit)
+    record = s.core.http_attempts[0]
+    assert type(record) is HTTPExchange and loads(dumps(record)) == record
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        before = db.execute(
+            "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+        ).fetchall()
+    for _ in range(3):
+        s.reopen()
+        assert s.core.http_attempts[0] == record
+        held(s.core.inspect())
+    s.transport.script(lookups=(s.reply(binding),))
+    assert s.core.refresh(binding).transmission is Transmission.BROKER_CONFIRMED
+    assert type(s.core.http_attempts[-1]) is HTTPAttempt
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        after = db.execute(
+            "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+        ).fetchall()
+    assert before == after[: len(before)]
+
+
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+def test_process_exit_after_failed_handling_broker_commit(tmp_path, operation):
+    path = (tmp_path / "process-failure.sqlite3").resolve()
+    script = """
+import json, os, socket, sys
+from dataclasses import asdict
+from pathlib import Path
+from test_http_coordination import Setup
+from alphaforge.paper.fake_transport import FakePause
+from alphaforge.paper.http_coordination import FakePaperHTTP
+from alphaforge.paper.storage import StateStore
+def forbidden(*a,**k): raise RuntimeError("network forbidden")
+socket.create_connection=forbidden
+socket.socket.connect=forbidden
+s=Setup(Path(sys.argv[1]))
+b,p=s.ready()
+if sys.argv[2]=="refresh":
+    s.transport.script(submissions=(s.reply(b),))
+    s.core.dispatch(b,p)
+    s.reopen(FakePaperHTTP(lookups=(s.reply(b),),during_emission=FakePause(timeout=.01)))
+else:
+    s.transport._during=FakePause(timeout=.01)
+    s.transport.script(submissions=(s.reply(b),))
+print(json.dumps(asdict(s.registration)),flush=True)
+original=StateStore.append
+def append(self,kind,payload,state):
+    original(self,kind,payload,state)
+    if kind=="BROKER":
+        assert state["http_history"][-1].failure.value=="post_response_handling_failed"
+        os._exit(39)
+StateStore.append=append
+s.core.dispatch(b,p) if sys.argv[2]=="dispatch" else s.core.refresh(b)
+raise RuntimeError("interruption not reached")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(path), operation],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, PYTHONPATH="src:tests", PYTHONDONTWRITEBYTECODE="1"),
+        timeout=15,
+    )
+    assert child.returncode == 39, child.stderr
+    registration = ExecutionBinding(**json.loads(child.stdout))
+    backend = FakePaperHTTP()
+    for _ in range(3):
+        core = HTTPPaperCoordinator.open(
+            path, binding=registration, clock=lambda: fixture.T, transport=backend
+        )
+        report = core.inspect()
+        assert report.transmission is Transmission.POTENTIALLY_SENT
+        assert report.kill_switch and report.recovery_required
+        assert core.http_attempts[-1].failure is HTTPFailureStage.HANDLING
+        assert not report.permit_issued_in_process
+        held(report)
+        with sqlite3.connect(path) as db:
+            rows = db.execute(
+                "SELECT client_key,reserved_cash,reserved_fees FROM orders"
+            ).fetchall()
+        assert rows == [("key", "200", "1")]
+        assert not backend.requests and not backend.http_requests
+        core.close()
+
+
+@pytest.mark.parametrize("tamper", ["unknown_stage", "extra_field", "wrong_type", "truncated"])
+def test_failure_envelope_codec_rejects_ambiguous_records(tmp_path, tamper):
+    s = Setup(tmp_path / "envelope.sqlite3", FakePaperHTTP(during_emission=FakePause(timeout=0.01)))
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),))
+    s.core.dispatch(binding, permit)
+    packed = dumps(s.core.http_attempts[-1])
+    raw = json.loads(packed)
+    if tamper == "unknown_stage":
+        raw["fields"]["failure"]["value"] = "invented_failure_version"
+    elif tamper == "extra_field":
+        raw["fields"]["version"] = 999
+    elif tamper == "wrong_type":
+        raw["fields"]["failure"] = True
+    else:
+        packed = packed[:-1]
+    if tamper != "truncated":
+        packed = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+    with pytest.raises((ValueError, TypeError, KeyError)):
+        loads(packed)
+    s.core.close()
+
+
+@pytest.mark.parametrize(
+    "status,quantity,price",
+    [("filled", "2", "99"), ("partially_filled", "1", "99"), ("canceled", "0", None)],
+)
+def test_failed_handling_preserves_fill_facts_against_later_regression(
+    tmp_path, status, quantity, price
+):
+    s = Setup(tmp_path / "facts.sqlite3", FakePaperHTTP(during_emission=FakePause(timeout=0.01)))
+    binding, permit = s.ready()
+    s.transport.script(
+        submissions=(s.reply(binding, status=status, filled_qty=quantity, filled_avg_price=price),)
+    )
+    s.core.dispatch(binding, permit)
+    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    report = s.core.refresh(binding)
+    assert report.evidence_quarantined and report.recovery_required and report.kill_switch
+    assert report.transmission is Transmission.POTENTIALLY_SENT
+    assert s.core.http_evidence[0].result.evidence.order.filled_quantity == D(quantity)
+    assert s.core.http_evidence[1].result.evidence.order.filled_quantity == 0
+    held(report)
+    s.reopen().close()
+
+
+def test_valid_followup_after_handling_timeout_does_not_retry_or_rearm(tmp_path):
+    s = Setup(
+        tmp_path / "recover-handling.sqlite3",
+        FakePaperHTTP(during_emission=FakePause(timeout=0.01)),
+    )
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),))
+    s.core.dispatch(binding, permit)
+    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
+    assert not result.permit_issued_in_process
+    assert len(s.core.http_attempts) == 2
+    assert s.core.http_attempts[0].failure is HTTPFailureStage.HANDLING
+    assert [r.method for r in s.transport.http_requests] == ["GET"]
+    held(result)
+    s.reopen().close()
+
+
+@pytest.mark.parametrize("kind", ["malformed", "replacement", "unknown", "conflicting_identity"])
+def test_handling_failure_cannot_hide_invalid_or_unsupported_response(tmp_path, kind):
+    s = Setup(
+        tmp_path / "invalid-handling.sqlite3",
+        FakePaperHTTP(during_emission=FakePause(timeout=0.01)),
+    )
+    binding, permit = s.ready()
+    reply = {
+        "malformed": HTTPReply(200, b"not-json"),
+        "replacement": s.reply(binding, status="pending_replace"),
+        "unknown": s.reply(binding, status="unknown_state"),
+        "conflicting_identity": s.reply(binding, client_order_id="another-order"),
+    }[kind]
+    s.transport.script(submissions=(reply,))
+    report = s.core.dispatch(binding, permit)
+    assert report.evidence_quarantined and report.kill_switch and report.recovery_required
+    assert report.transmission is Transmission.POTENTIALLY_SENT
+    held(report)
+    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    assert s.core.refresh(binding).evidence_quarantined
+    assert s.core.set_kill_switch(False).outcome is O.BLOCKED
+    held(s.core.inspect())
+    s.reopen().close()
 
 
 def test_complete_workflow_is_durable_but_never_authorizes_network(tmp_path):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from alphaforge.paper.coordination import PaperCoordinator, _CoordinationCore, _ReadinessAdapter
 from alphaforge.paper.fake_models import (
+    FakeClockDomain,
     FakeCode,
     FakeObservation,
     FakeRequest,
@@ -19,10 +20,11 @@ from alphaforge.paper.fake_models import (
     check,
 )
 from alphaforge.paper.fake_transport import FakeExecutionTransport, FakePause
-from alphaforge.paper.http_coordination_models import HTTPExchange
+from alphaforge.paper.http_coordination_models import HTTPAttempt, HTTPExchange, HTTPFailureStage
 from alphaforge.paper.order_http import PaperOrderHTTPClient, SyntheticOrderHTTP
 from alphaforge.paper.order_http_models import (
     HTTPCode,
+    HTTPDisposition,
     HTTPFault,
     HTTPOutcome,
     HTTPReply,
@@ -32,9 +34,16 @@ from alphaforge.paper.order_http_models import (
     OrderHTTPResult,
     PaperOrder,
 )
-from alphaforge.paper.readonly_models import timestamp_ns
+from alphaforge.paper.readonly_models import timestamp, timestamp_ns
 from alphaforge.paper.reconciliation import _hash
+from alphaforge.paper.storage import StorageError
 from alphaforge.verification.alpaca import Credentials
+
+
+def _exchange_value(record):
+    check(type(record) in (HTTPExchange, HTTPAttempt))
+    record.__post_init__()
+    return record.exchange if type(record) is HTTPAttempt else record
 
 
 class FakePaperHTTP(FakeExecutionTransport):
@@ -51,8 +60,11 @@ class FakePaperHTTP(FakeExecutionTransport):
         *,
         before_handoff: FakePause | None = None,
         during_emission: FakePause | None = None,
+        clock_domain: FakeClockDomain = FakeClockDomain.SHARED,
     ) -> None:
         super().__init__(before_handoff=before_handoff, during_emission=during_emission)
+        check(type(clock_domain) is FakeClockDomain)
+        self._clock_domain = clock_domain
         # The concrete D4 seam validates types; no injected HTTP callbacks.
         self._http_submissions = SyntheticOrderHTTP(submissions)
         self._http_lookups = SyntheticOrderHTTP(lookups)
@@ -92,43 +104,74 @@ class FakePaperHTTP(FakeExecutionTransport):
         self._http_requests.append(request)
         # Sample AFTER fake handoff. Replay consumes exactly this recorded sample;
         # neither replay nor recovery invokes even the caller's scripted HTTP seam.
-        at = host._read_clock()
+        try:
+            at = host._read_clock()
+        except Exception:
+            # No valid acquisition sample: retain the interrupted declaration,
+            # never commit an operation that cannot be replayed coherently.
+            host._fence()
+            raise StorageError() from None
         if self._playback is not None:
-            exchange = self._playback
+            record = self._playback
+            exchange = _exchange_value(record)
             check(exchange.operation is operation and exchange.order == order)
             check(exchange.acquired_at == at)
         else:
-            policy = scope["plan"][2]
-            scripted = (
-                self._http_submissions if operation is Operation.SUBMIT else self._http_lookups
-            )
-            # Synthetic constants only; no configuration loader or user secrets.
-            config = OrderHTTPConfig(
-                binding.account_id,
-                policy.limits.max_state_age,
-                policy.max_collection_span,
-                Credentials("OFFLINE-D5-DUMMY-KEY", "OFFLINE-D5-DUMMY-SECRET"),
-            )
-            client = PaperOrderHTTPClient(config, clock=lambda: at, transport=scripted)
-            raw_hash = None
-            if scripted._replies:
-                raw = scripted._replies[0]
-                if type(raw) is HTTPReply and type(raw.body) is bytes:
-                    raw_hash = hashlib.sha256(raw.body).hexdigest()
-            # Durable identity/claim and retained evidence, NOT this ephemeral
-            # client's cache, prevent another POST across process restarts.
-            result = client.submit(order) if operation is Operation.SUBMIT else client.lookup(order)
-            exchange = HTTPExchange(
-                operation,
-                order,
-                result,
-                at,
-                raw_hash,
-                hashlib.sha256(request.body or request.target.encode("ascii")).hexdigest(),
-            )
-        self._last_exchange = exchange
-        if self._during is not None:
-            self._during.wait()
+            raw_hash, exchange, failure = None, None, None
+            stage = HTTPFailureStage.RESPONSE
+            try:
+                policy = scope["plan"][2]
+                scripted = (
+                    self._http_submissions if operation is Operation.SUBMIT else self._http_lookups
+                )
+                # Synthetic constants only; no configuration loader or user secrets.
+                config = OrderHTTPConfig(
+                    binding.account_id,
+                    policy.limits.max_state_age,
+                    policy.max_collection_span,
+                    Credentials("OFFLINE-D5-DUMMY-KEY", "OFFLINE-D5-DUMMY-SECRET"),
+                )
+                client = PaperOrderHTTPClient(config, clock=lambda: at, transport=scripted)
+                if scripted._replies:
+                    raw = scripted._replies[0]
+                    if type(raw) is HTTPReply and type(raw.body) is bytes:
+                        raw_hash = hashlib.sha256(raw.body).hexdigest()
+                # Durable identity/claim, NOT this ephemeral client cache, prevents
+                # another POST across restart. All post-clock handling is covered.
+                result = (
+                    client.submit(order) if operation is Operation.SUBMIT else client.lookup(order)
+                )
+                exchange = HTTPExchange(
+                    operation,
+                    order,
+                    result,
+                    at,
+                    raw_hash,
+                    hashlib.sha256(request.body or request.target.encode("ascii")).hexdigest(),
+                )
+                stage = HTTPFailureStage.HANDLING
+                if self._during is not None:
+                    self._during.wait()
+            except Exception:
+                # Fixed diagnostic only: exceptions cannot establish NOT_SENT.
+                # Never persist exception bodies, payloads or sensitive text.
+                failure = stage
+                if exchange is None:
+                    exchange = HTTPExchange(
+                        operation,
+                        order,
+                        OrderHTTPResult(
+                            operation,
+                            HTTPOutcome.UNCERTAIN,
+                            HTTPCode.MALFORMED,
+                            HTTPDisposition.POTENTIALLY_SENT,
+                        ),
+                        at,
+                        raw_hash,
+                        hashlib.sha256(request.body or request.target.encode("ascii")).hexdigest(),
+                    )
+            record = HTTPAttempt(exchange, self._clock_domain, failure)
+        self._last_exchange = record
         return exchange.result
 
     def _send(self, request: FakeRequest):
@@ -148,16 +191,19 @@ class _HTTPAdapter(_ReadinessAdapter):
 
     def _observe(self, entry, response):
         host = self.coordinator
-        exchange = self._transport._last_exchange
-        check(exchange is not None and response is exchange.result)
-        projected = host._retain_exchange(exchange)
+        record = self._transport._last_exchange
+        check(record is not None and response is _exchange_value(record).result)
+        projected = host._retain_exchange(record)
         return super()._observe(entry, projected)
 
     def _apply_response(self, entry, response):
-        exchange = self.coordinator._http_history[-1]
+        record = self.coordinator._http_history[-1]
+        exchange = _exchange_value(record)
         if response is None:
             if self.coordinator._http_projection_failed:
                 return self._unknown(entry, FakeCode.MALFORMED)
+            if type(record) is HTTPAttempt and record.failure is HTTPFailureStage.RESPONSE:
+                return self._unknown(entry, FakeCode.UNCERTAIN)
             if exchange.result.evidence is not None and entry.handoff_at is None:
                 return self._unknown(entry, FakeCode.UNCERTAIN)
             code = (
@@ -205,9 +251,11 @@ class _HTTPCore(_CoordinationCore):
             "http_projection_failed": self._http_projection_failed,
         }
 
-    def _project(self, exchange):
-        check(type(exchange) is HTTPExchange and type(exchange.result) is OrderHTTPResult)
-        exchange.__post_init__()
+    def _project(self, record):
+        exchange = _exchange_value(record)
+        clock_domain = (
+            record.clock_domain if type(record) is HTTPAttempt else FakeClockDomain.SHARED
+        )
         scope = self._coordination
         binding = scope["binding"]
         expected = PaperOrder(
@@ -247,12 +295,13 @@ class _HTTPCore(_CoordinationCore):
         entry = self._adapter._entry(binding.order)
         if exchange.operation is Operation.SUBMIT:
             check(entry.handoff_at is not None)
+        if entry.handoff_at is not None and clock_domain is FakeClockDomain.SHARED:
             check(
                 timestamp_ns(dict(view.timestamps)["submitted_at"])
                 >= timestamp_ns(entry.handoff_at)
             )
         for previous in self._http_history:
-            old = previous.result.evidence
+            old = _exchange_value(previous).result.evidence
             if old is not None:
                 check(old.order.order_id == view.order_id, FakeCode.CONFLICT)
                 check(view.filled_quantity >= old.order.filled_quantity, FakeCode.CONFLICT)
@@ -266,8 +315,22 @@ class _HTTPCore(_CoordinationCore):
             # A GET observes an order, not the lost local handoff. Keep the typed
             # HTTP facts without inventing a dispatch timestamp or confirmation.
             return None
+        event_at = dict(view.timestamps)["updated_at"]
+        if clock_domain is FakeClockDomain.SHARED:
+            check(
+                timestamp_ns(entry.handoff_at)
+                <= timestamp_ns(event_at)
+                <= timestamp_ns(exchange.acquired_at)
+            )
+        if type(record) is HTTPAttempt and record.failure is not None:
+            # Apply the inherited retention/lifecycle rules to received facts,
+            # but never certify their observation after handling failed. This
+            # preserves terminal/partial evidence as well as quantities, without
+            # introducing another lifecycle machine. The source clock label and
+            # failure remain unchanged in the durable envelope.
+            clock_domain = FakeClockDomain.UNVERIFIED
         return FakeObservation(
-            _hash(exchange),
+            _hash(record),
             expected.account_id,
             expected.client_order_id,
             view.order_id,
@@ -279,7 +342,10 @@ class _HTTPCore(_CoordinationCore):
             int(view.filled_quantity),
             Decimal(0) if not view.filled_quantity else None,
             None,
-            exchange.acquired_at,
+            # Existing valid records retain their original replay representation.
+            # New records use broker time, after exact nanosecond comparisons.
+            timestamp(event_at) if type(record) is HTTPAttempt else exchange.acquired_at,
+            clock_domain=clock_domain,
         )
 
     def _retain_exchange(self, exchange):
@@ -313,7 +379,9 @@ class _HTTPCore(_CoordinationCore):
 
     def _restore_handoff(self, entry, saved_entry, evidence):
         if saved_entry["handoff_at"] is None:
-            check(evidence["state"]["http_history"][-1].operation is Operation.LOOKUP)
+            check(
+                _exchange_value(evidence["state"]["http_history"][-1]).operation is Operation.LOOKUP
+            )
             check(entry.handoff_at is None)
             return
         super()._restore_handoff(entry, saved_entry, evidence)
@@ -349,5 +417,11 @@ class HTTPPaperCoordinator(PaperCoordinator):
 
     @property
     def http_evidence(self) -> tuple[HTTPExchange, ...]:
+        with self._core._lock:
+            return tuple(_exchange_value(r) for r in self._core._http_history)
+
+    @property
+    def http_attempts(self) -> tuple[HTTPExchange | HTTPAttempt, ...]:
+        """Retained response/handling/clock evidence, including original records."""
         with self._core._lock:
             return self._core._http_history

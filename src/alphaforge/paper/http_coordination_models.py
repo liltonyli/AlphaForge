@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
-from alphaforge.paper.fake_models import check
+from alphaforge.paper.fake_models import FakeClockDomain, check
 from alphaforge.paper.models import utc
 from alphaforge.paper.order_http_models import (
     HTTPCode,
@@ -53,3 +54,37 @@ class HTTPExchange:
         if r.evidence is not None:
             check(type(r.evidence) is OrderHTTPEvidence)
             r.evidence.order.__post_init__()
+
+
+class HTTPFailureStage(StrEnum):
+    RESPONSE = "response_processing_failed"
+    HANDLING = "post_response_handling_failed"
+
+
+@dataclass(frozen=True, repr=False)
+class HTTPAttempt:
+    """Handling envelope; the original HTTPExchange encoding stays unchanged.
+
+    A received response remains evidence even when subsequent handling fails.
+    Failure is not a broker rejection or proof that no request was sent.
+    Clock labels are authored simulation assumptions, never authentication.
+    """
+
+    exchange: HTTPExchange
+    clock_domain: FakeClockDomain
+    failure: HTTPFailureStage | None = None
+
+    def __post_init__(self) -> None:
+        check(type(self.exchange) is HTTPExchange)
+        self.exchange.__post_init__()
+        check(type(self.clock_domain) is FakeClockDomain)
+        check(self.failure is None or type(self.failure) is HTTPFailureStage)
+        if self.failure is HTTPFailureStage.RESPONSE:
+            r = self.exchange.result
+            check(
+                r.outcome is HTTPOutcome.UNCERTAIN
+                and r.code is HTTPCode.MALFORMED
+                and r.disposition is HTTPDisposition.POTENTIALLY_SENT
+                and r.evidence is None
+                and r.status is None
+            )

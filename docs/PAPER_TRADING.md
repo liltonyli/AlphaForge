@@ -18,6 +18,59 @@ or raw unsafe JSON. Existing records and their hashes keep their original encodi
 Small protected transport/playback/recovery hooks retain exact-type checks by
 default; they do not make arbitrary backends supported.
 
+### D5 recovery remediation
+
+New exchanges use a closed `HTTPAttempt` envelope around the unchanged
+`HTTPExchange`. It records the authored `FakeClockDomain` and an optional typed
+`HTTPFailureStage`: response processing or post-response handling. A processing
+failure stores a fixed uncertain result, never exception text. A handling failure
+preserves the already validated response and its hashes without promoting it to
+a confirmation. `http_evidence` retains its exchange-only interface;
+`http_attempts` exposes the complete handling/clock history. A received successful
+HTTP result inside a failed attempt is not a successful coordination outcome.
+Received valid facts from a handling failure still pass through the inherited
+lifecycle validator with an UNVERIFIED confirmation projection, so terminal and
+partial-fill evidence cannot be erased by a later query. This reduces the claim;
+the original source clock label stays intact in HTTPAttempt. Malformed,
+unsupported or contradictory responses retain their hard quarantine semantics.
+
+Both dispatch and refresh commit this envelope in the existing BROKER transaction
+with the clock trace, checkpoint, order rows and reservations. Replay uses exactly
+the recorded envelope and acquisition sample, with no pause, caller HTTP seam or
+network call. It still compares the full clock/stop trace, outcome and state.
+If acquisition-clock validation or persistence fails, the process is fenced and
+cannot write a successful DONE; recovery uses the last committed boundary. A
+failure before BROKER commit may lose uncommitted response facts, never the durable
+identity or reservations. Process exit after BROKER commit retains the envelope
+even without DONE. No transaction spans SQLite and a transport.
+
+Schema v2 and the profile identity are unchanged. Original supported unwrapped
+HTTPExchange records keep their encoding, hashes and receipt-time replay view;
+new envelopes explicitly preserve broker event time and clock scope. Old valid
+journal prefixes are not rewritten. Unknown envelope fields/stages, corrupt
+hashes, missing records and inconsistent replay remain errors. This is not a
+repair/migration tool for journals already created by the old exception defect,
+or for old records containing the now-rejected causal contradiction; those fail
+closed and require a separately reviewed recovery procedure.
+
+For an explicitly SHARED synthetic clock, **every** POST acknowledgement and GET
+observation with a retained handoff must satisfy submitted_at >= handoff_at and
+handoff_at <= updated_at <= acquisition time. Comparisons use exact nanoseconds;
+new lifecycle projections use the broker updated_at (datetime microsecond view),
+not GET receipt time. Original timestamp text is retained. Identity, cumulative
+quantity, average-price and lifecycle checks apply across all retained responses,
+including responses whose later handling failed. A GET cannot invent a missing
+handoff. Contradictions quarantine; a 404 cannot permit another POST.
+
+SHARED is an authored offline test assumption, not proof of synchronized local
+and real Alpaca clocks. Explicit UNVERIFIED evidence is retained without trusted
+confirmation. A new coherent SHARED observation may resolve clock/ordinary handling
+uncertainty while preserving the original labels; it cannot erase contradictory
+facts or retroactively verify an old observation. Kill Switch remains on and old
+permits stay invalid after restart. Positive fills, unsupported replacements and
+missing execution amounts/fees retain their existing conservative semantics.
+Future real transport clock alignment requires separate design and evidence.
+
 ### Operations and dispatch boundary
 
 Use the existing prepare, authorize, dispatch, refresh, inspect, explicit kill,
@@ -53,9 +106,10 @@ attempt's POTENTIALLY_SENT state. The BROKER marker contains these safe facts
 before final validation/DONE, so recovery can inspect interrupted observations.
 
 HTTP field validity, fake handoff, simulated lifecycle confirmation, durable DONE
-and reconciliation remain separate. For this explicitly synthetic clock domain,
-the normalized observation uses local acquisition time, not a claim that the
-real broker shares the fake clock. Initial submitted_at cannot precede handoff;
+and reconciliation remain separate. New records explicitly bind the synthetic
+clock domain and broker event time; the original legacy replay view is described
+above. Neither claims that a real broker shares the fake clock. Initial
+submitted_at cannot precede handoff, including on the first recovery GET;
 broker timestamps/nanoseconds remain in the HTTP evidence. Follow-ups preserve
 broker identity, creation/submission times, nondecreasing update/fill quantities
 and unchanged averages at unchanged positive quantity. Existing fake lifecycle

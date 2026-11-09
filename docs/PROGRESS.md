@@ -1,5 +1,75 @@
 # Progress
 
+## B3-D5 — HTTP recovery audit remediation, 2026-11-08
+
+Started on clean Darwin feature/b3d5-paper-execution-integration at audited commit
+`950cf66c6fd18114dda101a4d700901f9a1fe939`. Scope is the two independently confirmed
+Medium findings; no subsequent phase, network activation or real broker access.
+
+Reproduced both defects before implementation with three failing test cases:
+dispatch and refresh handling timeouts returned uncertainty but failed repeated
+open with StorageError; the first recovery GET with submitted_at one second
+before the retained handoff incorrectly returned BROKER_CONFIRMED.
+
+Added immutable HTTPAttempt evidence with explicit response-processing versus
+post-response handling failure and an authored FakeClockDomain. A received valid
+response is preserved even when handling fails; inherited lifecycle validation
+retains its facts without trusting the confirmation. Safe processing failures
+use fixed uncertain diagnostics, never exception text. Both paths now reach the
+existing BROKER transaction with the exact clock trace, allowing private replay
+without caller HTTP code. Invalid acquisition clocks and persistence failures
+fence the operation and leave recovery at the last committed boundary; no replay
+integrity, state or checkpoint comparison was suppressed.
+
+Applied handoff/submitted_at causality to first GETs as well as POSTs under the
+explicit SHARED simulation clock. New projections use broker updated_at, with
+exact nanosecond boundary checks before the datetime view, and retain receipt
+time separately. UNVERIFIED observations cannot confirm; a new coherent shared
+observation can resolve supported uncertainty without rewriting old labels,
+repeating POST, restoring permits or disabling Kill Switch. Identity, quantity,
+average, terminal/partial lifecycle and unsupported-state checks remain active.
+
+Schema v2/profile and the original HTTPExchange encoding are unchanged. Existing
+valid unwrapped records remain replayable; new typed envelopes are a closed codec
+extension, not a migration. An independent temporary reproduction used the actual
+audited-commit writer to create an original-format database (including GET event
+time different from receipt time): three opens with the new reader passed, and
+all original journal payloads/digests remained byte-for-byte unchanged. Journals
+already made unreplayable by the old exception bug and old causally contradictory
+confirmations are not silently repaired or declared safe.
+
+Final verification on frozen source, Python 3.12.16 / existing locked environment:
+
+- The three original failing regressions now pass. Integration suite contains
+  **116 cases**, including **42 new cases**; all original test/fixture/Setup ASTs
+  remain unchanged. Covers processing/construction exceptions, rejected malformed
+  result types, failed clock/BROKER commits, exact nanosecond boundaries, both
+  clock domains, legacy compatibility and retained lifecycle/financial facts.
+- Relevant HTTP coordination, single-order coordination, durable execution and
+  fake execution suites: **502 passed**, 3 existing dependency warnings, 18.23s.
+- Complete final regression: **2551 passed**, 2166 existing NumPy/calendar
+  deprecation warnings, 89.16s. All original 2509 cases remain intact.
+- Two new real-process interruptions exit immediately after the failed-handling
+  BROKER commit, one for dispatch and one for query. Three opens each preserve
+  the client key, cash **200**, fees **1**, uncertainty and Kill Switch. No replay
+  calls the supplied backend or restores a permit. Existing A-G crash tests pass.
+- Unknown/extra/wrongly typed/truncated envelope encodings and existing journal,
+  checkpoint and schema corruption tests reject. Genuine corruption is not
+  converted to ordinary broker uncertainty.
+- Ruff lint and format passed (113 Python files); diff whitespace, balanced
+  Markdown fences, changed-file scope/size and source review passed. `.env` is
+  ignored and untracked; its contents were not accessed. Socket, HTTPS, real wire
+  backend and credential-loader traps remain in the synthetic tests.
+
+Changed only HTTP coordination/models, closed codec registration, integration
+tests and the three execution/progress documents. No DurableExecutionCore or
+StateStore implementation, ledger, risk, strategy, reservation, Kill Switch,
+historical execution admission or broker networking code changed. SQLite still
+does not transact atomically with a transport. Account-wide fencing, real broker
+clock alignment, authenticated observations, fee/settlement imports and real
+Paper execution remain unsupported. Independent targeted Astra re-review is
+required; this implementation does not assert independent approval.
+
 ## B3-D5 — durable single-order fake HTTP integration, 2026-11-08
 
 Started on clean Darwin main `8d3156d09b118a92697a12956441491cb1be9fc5`, matching

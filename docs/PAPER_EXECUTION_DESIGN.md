@@ -17,6 +17,22 @@ Missing handoff proof can support an explicit query but cannot become confirmati
 Positive fills/terminal states retain full reservations and financial uncertainty
 because HTTP average prices do not establish exact execution amounts or fees.
 
+The D5 recovery repair adds a closed HTTPAttempt handling/clock envelope to the
+existing schema-v2 codec, leaving original HTTPExchange bytes and hashes intact.
+Response-processing and post-response exceptions enter BROKER as explicit
+uncertain evidence with the exact acquisition-clock trace. Persistence/clock
+failures fence the process; full replay validation is never skipped. Original
+valid records remain readable; previously unreplayable or causally contradictory
+records are not silently migrated to safety.
+
+For the authored SHARED simulation clock, first recovery GETs and POST responses
+both validate submitted_at against retained handoff, and updated_at against
+handoff/acquisition using nanosecond comparisons. New projections use broker event
+time, preserving receipt time separately. UNVERIFIED clock relationships cannot
+confirm dispatch. A later coherent observation can resolve supported uncertainty
+without discarding earlier evidence, resending, restoring permits or rearming.
+This provides no real broker clock-synchronization guarantee.
+
 See [D5 contracts, crash matrix and limitations](PAPER_TRADING.md#b3-d5-durable-single-order-coordination-with-fake-http-only).
 This implementation satisfies only the synthetic integration milestone. The real
 Paper activation, authenticated evidence and operating gates below remain future
