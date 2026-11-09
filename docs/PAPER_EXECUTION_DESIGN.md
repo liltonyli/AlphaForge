@@ -1,5 +1,38 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-D4 implementation boundary
+
+The isolated `paper.order_http` and `order_http_models` now implement exact Paper
+POST Limit/DAY buy payloads and GET-by-client-ID queries, dormant verified-TLS wire
+mechanics, immutable typed results and synthetic HTTP scripts. Official endpoint
+and increment documentation was checked 2026-11-09 UTC. The public network backend
+always returns disabled; no boolean, credentials, READY/MATCHED report, consent or
+environment variable can enable it. Its private wire primitive is tested only
+with mocked HTTPSConnection. Deliberate calls to private functions in trusted
+Python are not a security sandbox or a supported execution path.
+
+No new backend is attached to PaperCoordinator, DurableExecutionCore, the read-only
+adapter or a CLI. Their exact fake transport restrictions remain. There is no
+permission issuer, financial ledger, risk oracle, lifecycle engine or schema change.
+HTTP response receipt, matching scoped order fields and durable execution
+confirmation remain distinct. HTTP results always deny trading authorization and
+durable confirmation, and cannot alter Kill Switch or reservation state.
+
+The local attempt cache is not durable. A 404 lookup, duplicate-ID error, timeout,
+unsupported status or changed broker identity never permits automatic POST retry.
+GET request progress is not evidence of an earlier POST's progress. Validated
+observations retain request/response hashes and exact timestamp/Decimal fields;
+none is treated as a fake SHARED-clock observation or authenticated account proof.
+No fill total or fee is invented from broker average price. See
+[B3-D4 contracts and limitations](PAPER_TRADING.md#b3-d4-disabled-paper-http-protocol-and-client-id-lookup).
+
+Future integration must independently implement the real last-chance handoff
+boundary after blocking connection setup, durable attempted-client-ID ownership,
+query recovery with no automatic resend, fresh authenticated identity/evidence,
+and separately authorized network activation. This phase does not satisfy those
+gates or authorize a real Paper request. The staged execution architecture below
+continues to describe prerequisites, not implemented permission.
+
 ## B3-D3 implementation boundary
 
 The offline `paper.coordination.PaperCoordinator` now binds the B3-D2 readiness

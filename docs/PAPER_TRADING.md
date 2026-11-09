@@ -1,5 +1,138 @@
 # Paper observation and offline order core
 
+## B3-D4: disabled Paper HTTP protocol and client-ID lookup
+
+`paper.order_http` implements the narrow wire codec, guarded JSON/order validation,
+typed exchange results and offline scripts for a future Paper transport. This is
+**not a runnable order-entry path**. `PaperOrderHTTPTransport.exchange()` always
+rejects with `network_mode_disabled`, for both reads and writes; there is no enable
+flag, environment switch, credential loader, CLI command or coordinator wiring.
+The default client returns DISABLED/NOT_SENT without loading credentials or
+opening a connection. Explicitly supplied configuration is validated in memory;
+no credential source is consulted. Existing read-only permissions are unchanged.
+
+The private `_wire_exchange()` is a dormant stdlib HTTPS primitive, called only
+by tests with `HTTPSConnection` replaced by a synthetic connection. It implements
+the eventual TLS exchange, but does **not** implement authorization. It must not
+be called directly with real credentials. Trusted Python can deliberately import
+private functions or monkeypatch modules; this isolation is not a sandbox against
+same-process malicious code. Enabling a public runtime path requires separate
+review of actual transport handoff, durable uncertainty and authorization gates.
+
+### Exact wire contracts and official sources
+
+Only the exact HTTPS origin `https://paper-api.alpaca.markets`, port 443, is accepted.
+No arbitrary URLs, path arguments, redirects, proxies, alternative origins or
+retries are supported. Cancellation, replacement and lookup by broker UUID are
+outside this phase. TLS uses the standard verified context with hostname checks,
+separate bounded connect/read timeouts, a bounded response body and truncation
+checks. Non-200 bodies and redirect locations are discarded.
+
+| Operation | Fixed method and target | Required scope |
+| --- | --- | --- |
+| SUBMIT | `POST /v2/orders` | Explicit stable client_order_id, allowed US symbol, positive integer quantity, buy, limit/DAY, simple, extended_hours=false |
+| LOOKUP | `GET /v2/orders:by_client_order_id?client_order_id=...` | Same exact expected Paper account/asset/client ID/intent; optional independently retained broker UUID |
+
+`PaperOrder` reuses OrderIntent and existing Decimal/quantity validation. Project
+client IDs deliberately retain the existing identifier subset (64 ASCII characters,
+letters/digits/underscore/dot/hyphen) within the vendor's 128-character limit.
+The payload uses exact decimal strings, no float conversion, notional sizing,
+fractional quantity, short/sell, extended hours, brackets or extra fields. Limit
+prices obey the documented 2-decimal increment at >=USD1 and 4-decimal increment
+below USD1; unsupported values are rejected rather than rounded. Fee budgets stay
+local and are never serialized as broker fields. This validates a payload, not
+its affordability, market eligibility, consent or dispatch timing.
+
+Official documentation checked **2026-11-09 UTC** (public documentation only):
+
+- [Create an order](https://docs.alpaca.markets/us/reference/postorder): endpoint,
+  client ID, exact payload fields, 200/403/422 response definitions.
+- [Get order by client order ID](https://docs.alpaca.markets/us/reference/getorderbyclientorderid):
+  exact colon path and client_order_id query, 200 order response.
+- [Orders at Alpaca](https://docs.alpaca.markets/us/docs/orders-at-alpaca): limit
+  increments, DAY behavior, buying-power holds and lifecycle semantics.
+
+Documentation is not runtime compatibility evidence. No authenticated call was
+made, no credential values were inspected, and no real order was submitted.
+
+### Results, uncertainty and identity limitations
+
+`OrderHTTPResult` is immutable, rejects truth-value use and permanently reports
+`trading_authorized=false` and `durably_confirmed=false`. Its safe JSON contains
+only fixed codes, operation, request progress and validation flags, not raw bodies,
+credentials, account/order/asset IDs or payloads. Credentials are explicit optional
+configuration values with hidden repr, never implicitly acquired. The existing
+audited duplicate-key/mixed-escape guard, exact JSON parser, OrderView and timestamp
+validators are reused. There is no file publication or automatic logging.
+
+| Result | Meaning; required future consumer behavior |
+| --- | --- |
+| DISABLED / BLOCKED | No request admitted by this client; no authority to try another route |
+| ACCEPTED / OBSERVED | Supported returned order fields match the exact request; not durable confirmation, execution permission, account authentication or complete reconciliation |
+| REJECTED | Validated order object explicitly has broker status rejected; no reservation release here |
+| TIMEOUT / CONNECTION_LOST | Typed wire failure with conservative possible-send marker; retain durable uncertainty, never blind retry |
+| MALFORMED / UNCERTAIN | Unsafe, truncated, contradictory, unsupported, stale or failed observation; no trusted order evidence returned |
+| NOT_FOUND | This lookup returned 404; never proof the order was not accepted, canceled or absent from all broker state |
+
+Disposition NOT_SENT/POTENTIALLY_SENT/RESPONSE_RECEIVED applies to **this HTTP
+request**, identified by operation, and is not the existing durable Transmission
+state. In particular a failed GET cannot establish that a previous POST was never
+sent. The private primitive marks potentially sent before request() can write;
+connect-time failures are definitely unsent for that exchange only. Any 3xx,
+401/403/422/429/5xx or unexpected HTTP status remains non-confirming; even 422 can
+mean a duplicate existing client ID. No error-body interpretation manufactures
+negative order-existence evidence.
+
+The offline client serializes its operations and pins attempted IDs/payloads and
+observed broker IDs in memory. Both submit and lookup consume that local ID for
+future submissions, including timeouts and 404. Duplicate/conflicting submissions
+never dispatch again in that instance. Explicit GET follow-up remains possible.
+These caches are **not durable idempotency** and do not survive a new client or
+process. Future SQLite integration must supply durable identity and unresolved
+attempts; a client ID alone is not exactly-once remote execution.
+
+Order parsing validates quantity, price, symbol, asset UUID, client ID, expected
+broker ID, lifecycle timestamps and supported status. accepted/new/pending_new,
+partial/filled, pending_cancel/canceled, expired and rejected can be observed.
+Replacement references, pending_replace/replaced and other unsupported states
+remain uncertain. This is an observation allowlist using existing OrderView
+rules, not another lifecycle transition engine. Cross-observation monotonicity,
+late-event reconciliation and sticky quarantine remain coordinator obligations.
+Neither a pending cancellation nor a terminal observation releases reservations.
+Fees and exact aggregate execution amounts are not inferred from an average price.
+
+Expected account UUID binds local scope; ordinary order objects do not establish
+the owning account. If an account_id field is returned it must match, but even a
+match is not independent account authentication. Fresh, separately matched account
+observations and trusted acquisition are still required. Validated evidence binds
+request and normalized OrderView hashes plus raw-response SHA-256 and acquisition
+interval. Hashes establish captured input consistency, not broker truth.
+
+Collection interval and maximum observation age are explicit policies. Local
+rollback, excessive interval, future broker timestamps or an updated_at older than
+the configured bound do not produce validated evidence. This conservative age
+rule can reject a legitimate unchanged old order; updated_at is last mutation,
+not proof of snapshot freshness. Nanosecond timestamps are retained without
+conversion to the fake SHARED clock. Real clock skew remains unverified.
+
+### Integration boundary and next acceptance gates
+
+Only exact SyntheticOrderHTTP is admitted for offline exchanges. An arbitrary
+callback/subclass/backend cannot redirect credentials. The unchanged durable fake
+coordinator rejects both this scripted transport and the disabled HTTP backend.
+READY/MATCHED/approval records cannot be supplied as order payloads, and none of
+these HTTP results mint a FakePermit, rearm Kill Switch or touch SQLite, ledger,
+reservations, strategy or historical admission. Risk and authorization remain in
+the existing cores; they are not reimplemented or bypassed by a public network path.
+
+Before enabling any actual Paper request: independently audit this phase, define
+an authenticated acquisition/expected-account bridge, adapt durable declaration
+and query-after-timeout replay without network-on-replay, establish the last-chance
+authorization/stop boundary after connection setup, retain unresolved evidence and
+reservations, and validate the trusted single-instance ownership/runbook. No
+account-wide fencing, real-broker idempotency, cancellation transport, terminal
+financial release or explicit first-order permission is implemented here.
+
 ## B3-D3: durable single-order offline coordination
 
 `paper.coordination.PaperCoordinator` joins readiness evidence and explicit

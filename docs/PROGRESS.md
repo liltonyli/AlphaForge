@@ -1,5 +1,61 @@
 # Progress
 
+## B3-D4 — isolated Paper HTTP protocol, 2026-11-08
+
+Started on clean Darwin main `aba153daf0459b4cfce0006ac350f4a195469407`, matching
+local origin/main and the separately fetched GitHub main branch. Main push
+[CI 42546765622](https://github.com/liltonyli/AlphaForge/actions/runs/42546765622)
+completed successfully. Created feature/b3d4-paper-http-transport locally.
+
+Implemented frozen exact Paper order/request/config/evidence/result contracts,
+disabled public HTTP transport, private dormant fixed-origin stdlib TLS primitive,
+and a serialized concrete synthetic HTTP client. Scope is whole-share simple
+Limit/DAY buy, POST /v2/orders and GET /v2/orders:by_client_order_id only. Official
+Alpaca documentation was checked 2026-11-09 UTC; see PAPER_TRADING.md for sources.
+Existing guards/OrderView/Decimal/time parsers are reused without edits. No new
+ledger, risk engine, broker lifecycle state machine, dependency or database schema.
+
+The public backend is disabled unconditionally, including queries; no production
+enable flag, implicit credential loading, CLI or durable integration exists.
+The private wire function is used only under mocked HTTPSConnection in tests.
+It is not a same-process Python sandbox or an authorization boundary. No actual
+Alpaca request, credential read, real order, paid service, push or PR occurred.
+
+Duplicate IDs, conflicting payloads and observed broker identities fail closed.
+Local ID claims survive all outcomes in that client, including 404 lookup and
+timeout. There is no automatic retry. HTTP progress applies only to that request,
+not a prior order; observations cannot become durable confirmation or permission.
+Unknown/replacement states and stale evidence remain explicit uncertainty. Account
+ownership is not proved by an order payload; fees and exact fill totals are not
+fabricated. Local caches remain volatile and cannot replace durable coordination.
+
+Actual verification (Python 3.12.16, existing uv.lock, no dependency changes):
+
+- Initial protocol tests: 151 passed; subsequent isolation tests: 174 passed.
+- Related paper/readiness/reconciliation/adapters: 1387 passed, 55 existing warnings,
+  14.84s. After adding four closed fault-classification cases, final new suite:
+  **178 passed**, 1 existing warning, 0.54s.
+- Complete regression before the final four cases: 2431 passed, 2164 warnings,
+  79.72s. Repeated the complete suite for the final code: **2435 passed**,
+  **2164 warnings**, 79.58s; all original 2257 tests remain intact.
+- Ruff lint and format checks passed for all 110 Python files. Warnings remain
+  existing exchange_calendars/NumPy generic-timedelta deprecations; none suppressed.
+- Independent synthetic script: exact 2-share/100.25 payload, mixed literal/Unicode
+  dummy credential detection, duplicate suppression and disabled network checks
+  passed under socket/HTTPS traps. No real credentials or network calls.
+- AST isolation, Markdown local links/fences, diff whitespace and staged-file review
+  passed. Only the two new modules, one new test file and three requested documents
+  changed. No source/tests from previous phases, dependencies or data changed.
+
+Independent Astra High review should prioritize: default-disabled entry points
+versus deliberate private-function calls; fixed TLS origin/method/path and redirect/
+proxy rejection; credential/error safety; duplicate/404/timeout request scope;
+account/broker/payload identity binding; stale/non-atomic clock semantics; and proof
+that HTTP observations cannot become permits, durable confirmation or financial
+release. No collaborator approval is claimed. Real broker compatibility, durable
+HTTP recovery, ownership and actual dispatch authorization require that separate
+review and a later explicitly authorized implementation phase.
+
 ## B3-D3 — durable single-order offline coordination, 2026-11-08
 
 Started on clean macOS main `a7304cb94757499bc3ffb2b737e20da85b46866a`, matching
