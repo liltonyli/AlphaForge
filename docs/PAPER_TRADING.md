@@ -1,5 +1,105 @@
 # Paper observation and offline order core
 
+## B3-E2: manual Paper GET compatibility checker
+
+`python -m alphaforge.paper.get_compatibility` connects the existing read-only
+adapter to the existing evidence bridge, entirely in memory. It does not acquire
+asset, quote, session, fees, settled available cash or local inventory evidence.
+Those six inputs are explicitly `None`. Even successful captures therefore remain
+BLOCKED or INDETERMINATE. Invalid/failed captures produce ERROR; a surprising READY
+is rejected. This entry point does not issue permits, open SQLite, operate a Kill
+Switch or connect an execution transport.
+
+Default invocation loads no identity, assessment file or credentials and makes no
+requests:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.get_compatibility
+```
+
+The prospective assessment must be supplied explicitly: use the existing
+`paper.codec.dumps((intent, deadline, policy))` encoding, with an existing
+`OrderIntent`, timezone-aware UTC deadline and `ReadinessPolicy`. There is no new
+evidence/configuration model. Construct these existing objects using explicitly
+reviewed symbol, whole-share BUY quantity, limit price, fee budget, all monetary
+limits, cash budget, allowed symbols, freshness/collection/expiry limits and policy
+references. No monetary threshold, available funds or fee evidence is supplied by
+the checker. A fee budget and a policy reference are not acquired fee evidence.
+
+For an already constructed and reviewed context, the local preparation pattern is:
+
+```python
+import os
+from alphaforge.paper.codec import dumps
+
+# intent, deadline and policy are explicit existing typed objects, not defaults.
+context_path = "/private/tmp/alphaforge-get-assessment.json"
+# Use a trusted private directory and exclusive mode 0600; never overwrite a link.
+fd = os.open(context_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    stream.write(dumps((intent, deadline, policy)))
+```
+
+The canonical encoding is exact and must not be pretty-printed or edited into
+ordinary JSON. The bounded loader rejects symlinks, nonregular files, duplicate
+keys, alternate encodings, wrong types and expired deadlines before credentials
+are loaded. This operator context has no account UUID or credentials. Keep it
+outside Git; it is not a captured account response or execution authorization.
+
+After separate manual authorization, the proposed GET-only command is:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.get_compatibility \
+  --allow-paper-get --paper-host paper-api.alpaca.markets \
+  --assessment-file /private/tmp/alphaforge-get-assessment.json
+```
+
+This command has not been authenticated during development. It always loads the
+existing private, account-number-confirmed local identity pin; neither a UUID nor
+credentials are accepted as CLI arguments. The existing approved credential loader
+is called only after all opt-in/configuration checks. `uv --offline` restricts
+dependency access; the explicit application flag separately gates broker GETs.
+
+The fixed Paper adapter reads account, then explicitly unfiltered OPEN orders,
+then positions. Orders use `status=open`, `direction=asc`, `nested=false`, limit
+500, and exclusive `after_order_id` for subsequent pages. There are no symbol,
+side or date bounds. The existing ten-page bound, duplicate checks, status checks,
+timeouts and no-retry behavior apply. A returned bounded adapter traversal plus
+the exact returned query establishes the local completion assertion; the checker
+never reads the always-true `pagination_exhausted` convenience property. A failed
+page stops subsequent operations, marks pagination INCOMPLETE and supplies an
+EndpointFailure to the bridge. No ALL observation is relabeled OPEN.
+
+Empty successful captures make seven GETs: five account reads and one each for
+orders/positions. Extra order pages add GETs. Account identity brackets are
+preserved, as are record objects, original page hashes, query and acquisition
+intervals. Normalized source fingerprints are constructed separately. Dynamic
+account-body differences can conservatively block readiness even for legitimate
+changes; this checker never rewrites those hashes to force agreement. Source kind
+remains IMPORTED_UNVERIFIED, including when built-in authenticated GETs eventually
+run. TLS collection, structurally valid data, bounded query traversal, atomic
+account completeness and dispatch permission are separate claims. There is no
+all-time activity/settlement proof, trusted capture signature or report persistence.
+
+The one-line public JSON includes mode OFFLINE/PAPER_GET_ONLY, status, account
+identity, account/positions request checks, order scope/pagination, bridge mapping,
+missing categories, readiness and fixed diagnostic codes. NOT_RUN denotes an
+unattempted check; PASS/FAIL denote attempted checks, and INCOMPLETE denotes an
+unestablished traversal. `bridge_mapping=PASS` means mapping/assessment succeeded,
+not that the account is ready. A later failure preserves earlier successful
+checks while the overall status is FAILED. No inputs, paths, UUIDs, order IDs,
+balances, raw JSON, hashes, caller policy strings or exception bodies are printed.
+`trading_authorized`, `reconciled` and `atomic` are always false. Detailed captures
+are discarded with process lifetime and never written by this checker.
+
+Exit 0 means dry-run or successful compatibility assessment (including expected
+BLOCKED/INDETERMINATE); 1 means read/mapping/client failure; 2 means invalid opt-in,
+identity pin or assessment context. Tests inject only synthetic transports and
+credentials and trap network, SQLite and execution operations. In-process injected
+transports/clocks remain trusted test code, not a sandbox. No first real GET,
+execution permission, Paper POST, new acquisition endpoint or subsequent execution
+phase is authorized by this implementation.
+
 ## B3-E1: captured Paper observation evidence bridge
 
 `paper.evidence_bridge.bridge_paper_observations(request, inputs, policy,

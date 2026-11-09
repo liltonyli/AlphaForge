@@ -1,5 +1,60 @@
 # Progress
 
+## B3-E2 — manual Paper GET compatibility checker, 2026-11-08
+
+Verified clean Darwin main, local origin/main and the GitHub main ref at
+`7f35258dc983d50f42bd77d44e5c4bc7638a623e`. Main push CI run
+[42565696533](https://github.com/liltonyli/AlphaForge/actions/runs/42565696533)
+completed successfully. Created `feature/b3e2-paper-get-compatibility` locally.
+Inspected the existing smoke/bootstrap/identity lifecycle, GET adapter, observation
+and pagination contracts, evidence bridge, readiness, codec and associated tests.
+
+Added `paper.get_compatibility`, a standalone default-offline module. Explicit
+`--allow-paper-get`, exact Paper host, the existing private local identity pin and
+a bounded canonical existing `(OrderIntent, UTC deadline, ReadinessPolicy)` context
+are required before credential loading. There is no UUID/credential CLI argument,
+new evidence model, monetary default, HTTP parser, risk engine or execution path.
+Default dry-run reads no identity/context/credentials and constructs no client.
+
+Opted-in operation reuses account, explicitly unfiltered OPEN orders and positions
+GETs. Returned query scope is checked; bounded traversal must return normally.
+Failures stop subsequent reads, preserve prior successes, supply EndpointFailure
+and never claim complete pagination. Existing acquisition times, typed records,
+raw-page hashes and identity brackets pass unchanged to the bridge; only separate
+normalized source fingerprints are derived. Source remains IMPORTED_UNVERIFIED.
+Asset, quote, session, fees, reviewed funds and local inventory are all absent;
+successful mapping is BLOCKED/INDETERMINATE, invalid evidence ERROR. Unexpected
+READY is rejected. Reports contain only fixed diagnostics, missing categories and
+false authorization/reconciliation/atomic flags, with no raw captures or secrets.
+
+Added 60 offline tests covering exact wire query parameters, multi-page exhaustion,
+truncation/page failures/duplicates/conflicts, missing and unsupported records,
+identity and account-bracket failures, stale/changed captures, invalid JSON/numbers,
+redaction and post-parse failures, opt-in/default-offline traps, context schema and
+unsafe-file rejection, actual CLI integration through fake GET, and refusal of an
+unexpected READY. Socket, credential loader, SQLite, DurablePaperCore.open and
+execution entry points are trapped; CLI tests substitute synthetic credentials.
+
+Actual verification using the existing locked Python 3.12 environment:
+
+- Related checker/bridge/readiness/adapter/smoke/identity tests: **764 passed**,
+  74 dependency deprecation warnings, 2.39s.
+- Complete regression: **2747 passed**, 2189 dependency deprecation warnings,
+  94.34s; all 2687 baseline tests preserved unchanged.
+- Ruff lint passed and format check: **117 files already formatted**.
+- AST checks, Markdown fences and `git diff --check` passed. Actual module dry-run
+  emitted OFFLINE/DRY_RUN, NOT_RUN checks, INDETERMINATE and false authority flags.
+
+Only the checker, new tests, PAPER_TRADING and this progress entry changed. No
+existing implementation/test, dependency, SQLite schema, reservation, Kill Switch,
+historical admission or network-write behavior changed. `.env` remains ignored;
+its contents and authentic credentials were not accessed. No authenticated Alpaca
+request, capture persistence, order, push, PR or merge occurred. A later real GET
+still requires independent review, an independently confirmed Paper credential/pin,
+explicit context and separate manual authorization. Real response compatibility,
+non-atomic completeness and additional asset/quote/session/funds/fee provenance
+remain unverified; no independent audit approval is claimed.
+
 ## B3-E1 — captured Paper observation evidence bridge, 2026-11-08
 
 Started on clean Darwin main/origin/main at expected baseline
