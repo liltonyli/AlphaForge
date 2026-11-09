@@ -1,0 +1,206 @@
+"""Manual GET-only compatibility checks; no capture storage or execution authorization."""
+
+import os
+import stat
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from alphaforge.paper.alpaca_readonly import PAPER_HOST, AlpacaPaperReadOnly
+from alphaforge.paper.codec import loads
+from alphaforge.paper.evidence_bridge import (
+    PaperEvidenceInputs,
+    bridge_paper_observations,
+    observation_fingerprint,
+)
+from alphaforge.paper.models import OrderIntent
+from alphaforge.paper.paper_identity import load_identity
+from alphaforge.paper.readiness_models import (
+    EvidenceKind,
+    EvidenceStamp,
+    ReadinessOutcome,
+    ReadinessPolicy,
+    ReadinessRequest,
+)
+from alphaforge.paper.readonly_models import (
+    Endpoint,
+    OrderSelection,
+    OrdersQuery,
+    PaperReadConfig,
+    ReadErrorCode,
+    ReadOnlyError,
+    check,
+    utc_time,
+)
+from alphaforge.paper.readonly_smoke import _emit, _SafeParser
+from alphaforge.paper.reconciliation_models import EndpointFailure, RemoteSnapshot
+from alphaforge.verification.alpaca import load_credentials
+
+MISSING = ("asset", "quotation", "session", "fees", "funds", "local")
+
+
+def _summary(mode: str) -> dict:
+    return {
+        "mode": mode,
+        "status": "DRY_RUN" if mode == "OFFLINE" else "FAILED",
+        "account_identity": "NOT_RUN",
+        "account_request": "NOT_RUN",
+        "orders_scope": "NOT_RUN",
+        "orders_pagination": "NOT_RUN",
+        "positions_request": "NOT_RUN",
+        "bridge_mapping": "NOT_RUN",
+        "missing_evidence": list(MISSING),
+        "readiness": "INDETERMINATE",
+        "trading_authorized": False,
+        "reconciled": False,
+        "atomic": False,
+    }
+
+
+def check_compatibility(
+    client: AlpacaPaperReadOnly,
+    request: ReadinessRequest,
+    policy: ReadinessPolicy,
+    *,
+    clock: Callable[[], datetime],
+) -> dict:
+    """Assess in-memory captures. Injected transports/clocks are trusted test code.
+
+    A returned adapter read establishes bounded traversal, not all-time history
+    or atomicity. No public report contains input values, IDs or exception text.
+    """
+    result = _summary("PAPER_GET_ONLY")
+    captures = {"account": None, "orders": None, "positions": None}
+    failures = []
+    try:
+        check(type(client) is AlpacaPaperReadOnly)
+        check(type(request) is ReadinessRequest and type(policy) is ReadinessPolicy)
+        request.__post_init__()
+        policy.__post_init__()
+        query = OrdersQuery(status=OrderSelection.OPEN)
+        for name, endpoint, read in (
+            ("account", Endpoint.ACCOUNT, client.read_account),
+            ("orders", Endpoint.ORDERS, lambda: client.read_orders(query)),
+            ("positions", Endpoint.POSITIONS, client.read_positions),
+        ):
+            try:
+                observation = read()
+                check(observation.endpoint is endpoint)
+                check(
+                    observation.account_id == request.expected_account_id,
+                    ReadErrorCode.IDENTITY,
+                )
+                if name == "orders":
+                    check(observation.query == query, ReadErrorCode.PAGINATION)
+                    # Do not consult Observation.pagination_exhausted (a convenience label).
+                    result.update(orders_scope="PASS", orders_pagination="PASS")
+                else:
+                    result[name + "_request"] = "PASS"
+                captures[name] = observation
+                result["account_identity"] = "PASS"
+            except Exception as exc:
+                code = exc.code if type(exc) is ReadOnlyError else ReadErrorCode.DATA
+                failures.append(EndpointFailure(endpoint, code))
+                result["failure_category"] = code.value
+                if code is ReadErrorCode.IDENTITY:
+                    result["account_identity"] = "FAIL"
+                if name == "orders":
+                    result.update(orders_scope="FAIL", orders_pagination="INCOMPLETE")
+                else:
+                    result[name + "_request"] = "FAIL"
+                break  # No further broker reads after a failed/partial operation.
+
+        remote = RemoteSnapshot(
+            **captures,
+            orders_complete=result["orders_pagination"] == "PASS",
+            failures=tuple(failures),
+        )
+        result["missing_evidence"] = sorted(
+            (*MISSING, *(name for name, value in captures.items() if value is None))
+        )
+        observations = [o for o in captures.values() if o is not None]
+        source = (
+            EvidenceStamp(
+                EvidenceKind.IMPORTED_UNVERIFIED,
+                "alpaca-paper",
+                "https://" + PAPER_HOST,
+                min(o.started_at for o in observations),
+                max(o.completed_at for o in observations),
+                observation_fingerprint(remote),
+            )
+            if observations
+            else None
+        )
+        inputs = PaperEvidenceInputs(remote, source, None, None, None, None, None, None)
+        report = bridge_paper_observations(request, inputs, policy, evaluated_at=utc_time(clock()))
+        result["readiness"] = report.outcome.value
+        result["bridge_mapping"] = (
+            "PASS"
+            if report.evidence is not None and report.outcome is not ReadinessOutcome.ERROR
+            else "FAIL"
+        )
+        # Fixed category names only; even caller-authored policy strings are not displayed.
+        result["findings"] = sorted({f.code.value for f in report.readiness.findings})
+        check(
+            report.outcome
+            in (ReadinessOutcome.BLOCKED, ReadinessOutcome.INDETERMINATE, ReadinessOutcome.ERROR)
+        )
+        if not failures and result["bridge_mapping"] == "PASS":
+            result["status"] = "COMPATIBILITY_CHECKED"
+    except Exception:
+        result.update(status="FAILED", bridge_mapping="FAIL", readiness="ERROR")
+        result["failure_category"] = "compatibility_failed"
+    return result
+
+
+def _assessment(path: str, account_id: str) -> tuple[ReadinessRequest, ReadinessPolicy]:
+    """Existing canonical codec: (OrderIntent, deadline UTC, ReadinessPolicy), no UUID."""
+    check(type(path) is str and path.endswith(".json"), ReadErrorCode.CONFIGURATION)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        check(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), ReadErrorCode.CONFIGURATION)
+        payload = stream.read(65_537)
+    check(len(payload) <= 65_536, ReadErrorCode.CONFIGURATION)
+    value = loads(payload.decode("utf-8"))
+    check(type(value) is tuple and len(value) == 3, ReadErrorCode.CONFIGURATION)
+    intent, deadline, policy = value
+    check(type(intent) is OrderIntent and type(policy) is ReadinessPolicy)
+    intent.__post_init__()
+    policy.__post_init__()
+    return ReadinessRequest(
+        account_id, intent, "limit", "day", "simple", False, utc_time(deadline)
+    ), policy
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _SafeParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--allow-paper-get", action="store_true")
+    parser.add_argument("--paper-host")
+    parser.add_argument("--assessment-file", help="Canonical existing intent/deadline/policy JSON")
+    args = parser.parse_args(argv)
+    if not args.allow_paper_get:
+        _emit(_summary("OFFLINE"))
+        return 0
+    result = _summary("PAPER_GET_ONLY")
+    try:
+        check(args.paper_host == PAPER_HOST, ReadErrorCode.CONFIGURATION)
+        check(args.assessment_file is not None, ReadErrorCode.CONFIGURATION)
+        account_id = load_identity()
+        request, policy = _assessment(args.assessment_file, account_id)
+        check(request.deadline > datetime.now(UTC), ReadErrorCode.CONFIGURATION)
+    except Exception:
+        result["failure_category"] = "invalid_compatibility_configuration"
+        _emit(result)
+        return 2
+    try:
+        client = AlpacaPaperReadOnly(
+            PaperReadConfig(enabled=True, credentials=load_credentials(), account_id=account_id)
+        )
+        result = check_compatibility(client, request, policy, clock=lambda: datetime.now(UTC))
+    except Exception:
+        result["failure_category"] = "credentials_or_client_failed"
+    _emit(result)
+    return 0 if result["status"] == "COMPATIBILITY_CHECKED" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
