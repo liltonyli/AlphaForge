@@ -19,7 +19,6 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
-from urllib.parse import quote
 
 from alphaforge.backtesting.models import decimal_math
 from alphaforge.paper.codec import dumps
@@ -176,11 +175,11 @@ def _read_authorizer(action, first, second, database, trigger):
 
 @contextmanager
 def _snapshot(expected: InventoryExpectation) -> Iterator[tuple]:
-    """Existing read-only fds + stable lease + one SQLite read transaction.
+    """Parse only a bounded fd-derived memory image, never a source SQLite path.
 
-    Preflight rejects WAL-format headers BEFORE SQLite can create WAL sidecars.
-    All rollback/sidecar files (even cold/empty ones) are unsupported. No immutable
-    URI, no nolock option and no writable SQLite connection are used.
+    The existing lease excludes cooperating writers through final verification
+    and report construction. The caller must finish source verification before
+    sampling completion time. SQLite never receives a filesystem destination.
     """
     path = Path(expected.binding.path)
     check(path.suffix == ".sqlite3")
@@ -200,29 +199,36 @@ def _snapshot(expected: InventoryExpectation) -> Iterator[tuple]:
         prefix = os.pread(fd, 100, 0)
         check(prefix[:16] == b"SQLite format 3\x00" and prefix[18:20] == b"\x01\x01")
         before = _file_digest(fd, info[2])
-        connection = sqlite3.connect(
-            "file:" + quote(str(path), safe="/") + "?mode=ro&cache=private",
-            uri=True,
-            timeout=0,
-            isolation_level=None,
-        )
+        image = os.pread(fd, info[2], 0)
+        check(len(image) == info[2] and hashlib.sha256(image).hexdigest() == before)
+        check(image[:100] == prefix)
+        check(_file_info(path, fd) == info)
+        # No URI, source pathname, /dev/fd alias, temporary file or immutable flag.
+        # deserialize disconnects main and loads these bytes as an in-memory DB.
+        connection = sqlite3.connect(":memory:", timeout=0, isolation_level=None)
         stack.callback(connection.close)
         connection.execute("PRAGMA query_only=ON")
         connection.execute("PRAGMA trusted_schema=OFF")
         connection.execute("PRAGMA temp_store=MEMORY")
+        connection.deserialize(image)
+        del image
         connection.set_authorizer(_read_authorizer)
         connection.execute("BEGIN")
         check(connection.execute("PRAGMA query_only").fetchone() == (1,))
-        check(connection.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+        check(connection.execute("PRAGMA journal_mode").fetchone() == ("memory",))
         check(connection.execute("PRAGMA quick_check").fetchall() == [("ok",)])
         rows = read_rows(connection, 2)
-        yield rows, before
-        # Keep transaction and lease held until all validation and mapping finish.
-        _no_sidecars(path)
-        check(_directory(path) == directory)
-        check(_file_info(path, fd) == info and _file_info(lock, lease) == lock_info)
-        check(_file_digest(fd, info[2]) == before)
         connection.execute("ROLLBACK")
+        connection.close()
+
+        def verify_source() -> None:
+            # Hash first so changes during a slow digest are also checked below.
+            check(_file_digest(fd, info[2]) == before)
+            _no_sidecars(path)
+            check(_directory(path) == directory)
+            check(_file_info(path, fd) == info and _file_info(lock, lease) == lock_info)
+
+        yield rows, before, verify_source
 
 
 @decimal_math
@@ -239,7 +245,7 @@ def inspect_local_inventory(
         expected.__post_init__()
         started = utc_time(clock())
         check(utc_time(expected.verified_at) <= started < utc_time(expected.expires_at))
-        with _snapshot(expected) as (rows, digest):
+        with _snapshot(expected) as (rows, digest, verify_source):
             header, entries, checkpoint, head = validate_rows(rows)
             check(len(entries) == expected.journal_sequence and head == expected.journal_sha256)
             check(hashlib.sha256(rows[1].encode("ascii")).hexdigest() == expected.checkpoint_sha256)
@@ -253,6 +259,7 @@ def inspect_local_inventory(
                 expected.binding, header, entries, checkpoint
             )
             if interrupted:
+                verify_source()
                 return InventoryReport(InventoryCode.INCOMPLETE, None)
             adapter = replica._adapter
             owner = adapter._owner
@@ -260,10 +267,6 @@ def inspect_local_inventory(
             check(owner.epoch == expected.owner_epoch)
             check(owner.account_id == expected.binding.account_id)
             check(owner.database_id == expected.binding.database_id)
-            completed = utc_time(clock())
-            check(started <= completed < utc_time(expected.expires_at))
-            check(completed - started <= expected.max_collection_span)
-            check(utc_time(adapter._last_at) <= completed)
             blocked = (
                 replica._fresh_required
                 or adapter._blocked()
@@ -272,7 +275,6 @@ def inspect_local_inventory(
                 # local account; separate position/balance reconciliation is absent.
                 or bool(adapter._risk._account.holdings)
                 or owner.account_id in adapter._authority._fenced
-                or completed >= utc_time(owner.expires_at)
             )
             represented = {e.risk_order.order_id: e.risk_order for e in adapter._entries.values()}
             check(len(represented) == len(adapter._entries))
@@ -314,17 +316,36 @@ def inspect_local_inventory(
                     )
                 ):
                     unresolved.append(entry.prepared.order_id)
+            # Finish all inventory traversal and fingerprint work before the
+            # final filesystem verification. A trusted clock is sampled on both
+            # sides of verification to detect rollback and include its duration.
+            outstanding = tuple(sorted(outstanding))
+            unresolved = tuple(sorted(unresolved))
+            share_inventory = tuple(sorted(shares.items()))
+            fingerprint = hashlib.sha256(
+                dumps((expected.binding.database_id, head, digest)).encode()
+            ).hexdigest()
+            mapped_at = utc_time(clock())
+            check(started <= mapped_at < utc_time(expected.expires_at))
+            check(mapped_at - started <= expected.max_collection_span)
+            verify_source()
+            completed = utc_time(clock())
+            check(mapped_at <= completed < utc_time(expected.expires_at))
+            check(completed - started <= expected.max_collection_span)
+            check(utc_time(adapter._last_at) <= completed)
+            check(owner.owner_id == expected.owner_id and owner.epoch == expected.owner_epoch)
+            blocked = blocked or completed >= utc_time(owner.expires_at)
             evidence = LocalReadinessEvidence(
                 expected.binding.account_id,
                 len(entries) + 1,
                 True,
                 not blocked and not unresolved,
                 adapter.kill_switch or adapter._stops.is_set(),
-                tuple(sorted(outstanding)),
-                tuple(sorted(unresolved)),
+                outstanding,
+                unresolved,
                 cash,
                 fees,
-                tuple(sorted(shares.items())),
+                share_inventory,
                 None if adapter._needs_baseline else (),
                 EvidenceStamp(
                     EvidenceKind.IMPORTED_UNVERIFIED,
@@ -332,9 +353,7 @@ def inspect_local_inventory(
                     "offline-local-inventory",
                     started,
                     completed,
-                    hashlib.sha256(
-                        dumps((expected.binding.database_id, head, digest)).encode()
-                    ).hexdigest(),
+                    fingerprint,
                 ),
             )
             code = (

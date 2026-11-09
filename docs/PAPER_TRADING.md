@@ -39,30 +39,60 @@ network filesystems, hostile path races, noncooperating SQLite connections
 The deployment assertion is an operator prerequisite, not automatic filesystem
 or ownership authentication. Stores larger than 64 MiB are explicitly unsupported.
 
-### Read-only connection and consistency boundary
+### Descriptor snapshot and consistency boundary
 
 The reader opens **existing** database/lease descriptors read-only, without
 O_CREAT, and takes a nonblocking exclusive flock on the existing lease. A running
 cooperating execution owner, including in the same process, blocks inspection.
 The lease is held through validation and output construction and is never deleted.
 
-Before SQLite opens, the raw header must specify rollback format, and every
-`-journal`, `-wal` and `-shm` pathname must be absent, including empty files and
-symlinks. WAL headers are rejected even without sidecars. A read-only WAL open can
-otherwise require/create shared-memory sidecars; hot rollback journals may require
-recovery. Neither mode is supported here. See SQLite's official
-[URI](https://www.sqlite.org/uri.html), [WAL](https://www.sqlite.org/wal.html) and
-[rollback locking](https://www.sqlite.org/lockingv3.html) contracts.
+The source is **never opened by SQLite**, including read-only URI opens and
+`/dev/fd` aliases. The validated O_RDONLY descriptor supplies a bounded byte image
+(at most 64 MiB). Its digest must agree with a separate descriptor read, its header
+must be rollback format, and all `-journal`, `-wal` and `-shm` paths must be absent.
+No WAL header rewriting, recovery or inclusion of sidecar bytes is attempted.
 
-SQLite uses `mode=ro&cache=private`, `query_only=ON`, `trusted_schema=OFF` and
-memory-only temporary storage. It never uses `immutable=1` or `nolock`. A closed
-authorizer allows only required SELECT/READ, read-only introspection PRAGMAs,
-BEGIN and ROLLBACK; writes, ATTACH, schema changes, extension/function invocation
-and disabling query_only are denied. One read transaction spans SQL capture,
-replay, mapping and final path/sidecar/content checks. Full file SHA-256, size,
-mtime/ctime, identity and permissions must remain unchanged. Ordinary atime is
-not treated as a database-content change. No initialization, migration, append,
-checkpoint write, lock creation or repair path is used.
+SQLite connects only to the literal `:memory:` and uses Python 3.12's
+[`Connection.deserialize`](https://docs.python.org/3.12/library/sqlite3.html#sqlite3.Connection.deserialize)
+to parse that image. This is a private memory database, not a writable connection
+to a filesystem database. There is no temporary database file and no pathname
+reopen of the source. A substituted WAL file therefore cannot make SQLite create
+source-side WAL/SHM files. Missing deserialize support fails closed; there is no
+filesystem fallback. The 64 MiB limit bounds the source image, not total process
+memory (Python/SQLite copies, decoded records and replay also consume memory).
+
+The parser uses `query_only=ON`, `trusted_schema=OFF`, memory-only temporary
+storage, and a closed authorizer allowing only required SELECT/READ, introspection
+PRAGMAs, BEGIN and ROLLBACK. Writes, ATTACH, schema changes, extension/function
+invocation and disabling query_only are denied. It never uses `immutable=1` or
+`nolock`. SQL capture/quick_check/schema validation occur in the private memory
+transaction; SQLite is closed before replay/mapping finishes. Source consistency
+comes from the cooperating-owner lease, independent pins, full-image comparison,
+replay/checkpoint/order-row agreement and final descriptor/path verification,
+**not** a SQLite read transaction on the source.
+
+The final source SHA-256 check runs after replay, reservation mapping and evidence
+fingerprint calculation. Subsequent checks verify sidecar absence, parent identity,
+database and lease identity, permissions, size and mtime/ctime. The final UTC
+completion sample follows these checks, with the lease still held. Registration
+must remain strictly unexpired, collection duration must remain within its explicit
+inclusive bound, and the clock must not move backward. Replayed owner identity
+and epoch are checked and owner expiry is evaluated at final completion. Expired
+registration, excessive duration or clock rollback returns INVALID without
+evidence; an expired owner returns BLOCKED with recovery_complete=False.
+The clock is trusted local acquisition infrastructure, not an arbitrary callback
+permitted to modify files or replay objects. Report construction performs only
+in-memory typed projection after the final acquisition sample.
+
+Ordinary atime is not a database-content change. No initialization, migration,
+append, checkpoint write, lock creation or repair path is used. The memory parser
+does not acquire the source's native SQLite byte-range locks. A bare BEGIN
+EXCLUSIVE on a separate SQLite connection, without a lease or byte changes, is
+not detected as an execution owner. Such connections are unsupported; all supported
+writers must hold the stable StateStore lease. A cooperative owner and concurrent
+inspection remain excluded throughout final verification and report construction.
+Hostile replacements are checked for rejection, but detection cannot authenticate
+arbitrary same-user activity or make the filesystem immutable after return.
 
 The shared StateStore SQL/schema, codec, sequence/digest-chain and materialized
 order-row checks are reused. A private storeless DurableExecutionCore replica

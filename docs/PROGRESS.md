@@ -1,5 +1,58 @@
 # Progress
 
+## B3-E4B — pathname-reopen and completion-time remediation, 2026-11-09
+
+Started on `feature/b3e4b-local-inventory-readonly` at audited commit
+`537047d67cf1f77c0e08d1902556b96c6439951a`, with a clean worktree.
+The independent audit reported a High pathname-reopen race and Medium premature
+completion timestamp. Both were reproduced locally before source changes using
+synthetic databases: replacement just before sqlite3.connect created source WAL
+and SHM files despite eventual INVALID; delayed final digest verification returned
+OBSERVED even at registration expiry. Five new permanent cases failed before the
+repair, covering the swap and mapping/final-digest delays beyond duration/expiry.
+
+The reader now copies a bounded descriptor-derived image under the existing
+owner lease and parses only a literal :memory: SQLite database via deserialize.
+No source pathname/URI is supplied to SQLite and no temporary DB is created.
+query_only, trusted_schema, authorizer, shared schema/hash/materialized-row checks
+and storeless replay remain. Final source verification precedes the completion
+sample; expiry, elapsed time, clock monotonicity and owner state are checked then.
+No execution, financial, broker, schema or authorization implementation changed.
+
+The original temporary reproduction now reports INVALID without WAL/SHM creation;
+the expiry reproduction returns INVALID without evidence and unchanged bytes.
+Tests cover replacement at open/digest/image/connect/deserialize/SQL/replay/mapping/
+final-verification boundaries, memory-only SQL restrictions, unavailable deserialize,
+exact expiry/duration/owner boundaries, rollback of the clock and simultaneous
+readers/owners during final verification. Existing repeated-read, child-process
+owner/crash, journal-corruption and byte/sidecar checks remain in the suite.
+
+The old test's source SQLite BEGIN EXCLUSIVE expectation is explicitly revised:
+the memory parser no longer participates in native SQLite source locking. A bare
+SQL lock without byte changes is not a supported owner; the test checks the exact
+pinned persisted snapshot and its blocking Kill Switch fact instead. Actual owner
+exclusion still uses the unchanged StateStore lease and is tested in-process and
+cross-process. All supported writers must cooperate with that lease. This is not
+cross-host fencing or detection of every malicious same-user filesystem change.
+The original implementation description below is historical and its pathname-open
+and completion-time claims are superseded by this remediation.
+
+Actual verification:
+
+- **40 new security regression cases**; the original five failure cases pass.
+- Relevant local/durable/fake execution/coordination/HTTP/reconciliation/Readiness/
+  Bridge regression: **1162 passed**, 78 existing dependency warnings, 28.43s.
+- Complete Pytest regression: **3367 passed**, 2297 existing dependency warnings,
+  103.67s. No test failures. Source-side bytes and artifact inventory remain
+  unchanged in repeated synthetic acquisition; intentional attacker substitutions
+  are rejected without SQLite creating source sidecars.
+- Ruff lint and format passed (**128 files**); diff checks passed.
+- Verified locally on macOS with Python 3.12 and SQLite 3.53.1 (deserialize
+  available); other Python/SQLite builds must pass the same suite or fail closed.
+
+No broker calls, credentials, push, PR or merge. Separate independent review
+remains required.
+
 ## B3-E4B — pinned SQLite local inventory inspection, 2026-11-09
 
 Started from clean main/origin/main at

@@ -100,9 +100,9 @@ def traps():
         connect, open_fd = sqlite3.connect, os.open
 
         def readonly_connect(database, **kwargs):
-            assert type(database) is str and database.endswith("?mode=ro&cache=private")
-            assert kwargs["uri"] is True
-            assert "immutable=1" not in database and "nolock=1" not in database
+            # SQLite must never resolve a source pathname, even in mode=ro.
+            assert type(database) is str and database == ":memory:"
+            assert not kwargs.get("uri", False)
             return connect(database, **kwargs)
 
         def readonly_fd(path, flags, *args, **kwargs):
@@ -756,14 +756,21 @@ def test_replaced_lease_before_inspection_is_not_a_new_ownership_proof(tmp_path)
         s.core.close()
 
 
-def test_sqlite_exclusive_writer_is_not_read_as_empty_inventory(tmp_path):
+def test_raw_sqlite_lock_alone_is_not_the_supported_owner_lease(tmp_path):
     s = execution.Setup(tmp_path / "inventory.sqlite3")
     expected = pin(s)
     s.core.close()
     writer = sqlite3.connect(s.path)
     try:
         writer.execute("BEGIN EXCLUSIVE")
-        assert observe(s, expected).code is C.UNAVAILABLE
+        # The snapshot parser does not open the source with SQLite. A bare SQL
+        # lock with no byte changes is not an execution owner or a source of
+        # freshness evidence. Supported writers MUST hold the StateStore lease;
+        # active-owner rejection remains tested in this and separate processes.
+        report = observe(s, expected)
+        assert report.code is C.BLOCKED  # The persisted Kill Switch is disabled.
+        assert report.evidence.revision == expected.journal_sequence + 1
+        assert not report.evidence.kill_switch_enabled
     finally:
         writer.rollback()
         writer.close()
