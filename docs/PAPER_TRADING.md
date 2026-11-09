@@ -20,8 +20,9 @@ default; they do not make arbitrary backends supported.
 
 ### D5 recovery remediation
 
-New exchanges use a closed `HTTPAttempt` envelope around the unchanged
-`HTTPExchange`. It records the authored `FakeClockDomain` and an optional typed
+New exchanges use a closed `HTTPAttemptV2` envelope extending the original
+`HTTPAttempt` around the unchanged `HTTPExchange`. It records the authored
+`FakeClockDomain` and an optional typed
 `HTTPFailureStage`: response processing or post-response handling. A processing
 failure stores a fixed uncertain result, never exception text. A handling failure
 preserves the already validated response and its hashes without promoting it to
@@ -70,6 +71,53 @@ facts or retroactively verify an old observation. Kill Switch remains on and old
 permits stay invalid after restart. Positive fills, unsupported replacements and
 missing execution amounts/fees retain their existing conservative semantics.
 Future real transport clock alignment requires separate design and evidence.
+
+### Timestamp domains and mixed-journal compatibility
+
+The SQLite schema remains v2. The **codec record class** explicitly versions the
+observation-order contract: original `HTTPExchange`, original `HTTPAttempt` (V1),
+and new `HTTPAttemptV2`. V2 changes no monetary field or lifecycle rule. An older
+reader without the registered V2 tag fails closed, rather than guessing a schema.
+
+| Meaning | Actual retained field | Clock/domain and permitted comparison |
+| --- | --- | --- |
+| `handoff_at` | Durable order entry `handoff_at` / `FakeRequest.at` | Authored local dispatch boundary; compared to broker times only under SHARED simulation assumptions |
+| `received_at` | `HTTPExchange.acquired_at`, also HTTP evidence `started_at` / `completed_at` | Local synthetic acquisition sample, not independent broker event time or physical network timing |
+| `broker_submitted_at` | `OrderView.timestamps["submitted_at"]` | Broker-reported order creation/submission chronology; original text and nanoseconds retained |
+| `broker_updated_at` | `OrderView.timestamps["updated_at"]` | Broker lifecycle event time; compared with prior broker event times for the same validated identity |
+| `recorded_at` | BROKER journal payload `at` | Local validation/recording sample before the SQLite commit; not a measured commit time or broker event timestamp |
+
+Original unwrapped projections store receipt time in `FakeObservation.occurred_at`.
+V1/V2 envelopes store the datetime view of broker updated_at there. These values
+must not be compared as one event-time sequence. Original records retain their
+original validator during replay, including any already recorded protocol fault;
+new V2 observations resolve each prior projection by its event ID to the retained
+HTTP evidence and verify the projection's documented time basis. Exact broker
+updated_at nanoseconds are then compared, preserving both original time domains.
+The generic fake validator still compares its own same-domain event times.
+Only this protected chronology comparison is specialized; identity, quantity,
+amount/fee, terminal-state and partial-fill rules stay in the existing validator.
+
+Example: broker update at 16:00:00, legacy GET received at 16:00:02, unchanged
+V2 GET received at 16:00:03. The event comparison is 16:00:00 == 16:00:00; the
+new event is not compared to the old receipt at 16:00:02. Identical repeats and
+later broker updates do not create a protocol fault. A later receipt with an
+actually earlier broker update, regressed fills, changed identity or invalid
+lifecycle still fails closed. The supported broker clock is one stable authored
+UTC event domain for the bound order; clock-reset/correction semantics are not
+implemented.
+
+No old payload, digest, event ID, checkpoint or journal prefix is rewritten.
+Valid old observations can receive V2 evidence after restart. A pre-existing
+V1-recorded hard fault remains a hard fault: this repair neither changes recorded
+outcomes on replay nor provides a migration to remove prior false quarantines.
+Unknown tags/versions, missing required raw broker timestamps, missing source
+bindings or inconsistent projections are unsupported/corrupt evidence, never
+reconstructed from a receipt time. Unreadable old state stays fail-closed and
+needs a separately reviewed recovery procedure. Explicit UNVERIFIED provenance
+retains ordinary uncertainty without claiming broker/local clock alignment; a
+new coherent SHARED observation can resolve supported uncertainty without
+rewriting original evidence or granting operator authorization.
 
 ### Operations and dispatch boundary
 

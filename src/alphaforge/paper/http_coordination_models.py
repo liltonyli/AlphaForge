@@ -88,3 +88,13 @@ class HTTPAttempt:
                 and r.evidence is None
                 and r.status is None
             )
+
+
+@dataclass(frozen=True, repr=False)
+class HTTPAttemptV2(HTTPAttempt):
+    """Closed codec tag for broker-event ordering across legacy receipt records.
+
+    The record class is the version discriminator. Fields, original clock label
+    and handling-failure semantics are unchanged. V1 validation outcomes must be
+    replayed as recorded, including old hard faults; no silent state migration.
+    """

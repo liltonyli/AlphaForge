@@ -21,7 +21,12 @@ from alphaforge.paper.fake_models import (
     SessionWindow,
     Transmission,
 )
-from alphaforge.paper.http_coordination_models import HTTPAttempt, HTTPExchange, HTTPFailureStage
+from alphaforge.paper.http_coordination_models import (
+    HTTPAttempt,
+    HTTPAttemptV2,
+    HTTPExchange,
+    HTTPFailureStage,
+)
 from alphaforge.paper.models import (
     AccountState,
     AuditEntry,
@@ -115,6 +120,7 @@ RECORDS = {
         PositionView,
         HTTPExchange,
         HTTPAttempt,
+        HTTPAttemptV2,
         PaperOrder,
         OrderHTTPEvidence,
         OrderHTTPResult,

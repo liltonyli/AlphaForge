@@ -20,7 +20,12 @@ from alphaforge.paper.fake_models import (
     check,
 )
 from alphaforge.paper.fake_transport import FakeExecutionTransport, FakePause
-from alphaforge.paper.http_coordination_models import HTTPAttempt, HTTPExchange, HTTPFailureStage
+from alphaforge.paper.http_coordination_models import (
+    HTTPAttempt,
+    HTTPAttemptV2,
+    HTTPExchange,
+    HTTPFailureStage,
+)
 from alphaforge.paper.order_http import PaperOrderHTTPClient, SyntheticOrderHTTP
 from alphaforge.paper.order_http_models import (
     HTTPCode,
@@ -39,11 +44,13 @@ from alphaforge.paper.reconciliation import _hash
 from alphaforge.paper.storage import StorageError
 from alphaforge.verification.alpaca import Credentials
 
+_ATTEMPT_TYPES = (HTTPAttempt, HTTPAttemptV2)
+
 
 def _exchange_value(record):
-    check(type(record) in (HTTPExchange, HTTPAttempt))
+    check(type(record) in (HTTPExchange, *_ATTEMPT_TYPES))
     record.__post_init__()
-    return record.exchange if type(record) is HTTPAttempt else record
+    return record.exchange if type(record) in _ATTEMPT_TYPES else record
 
 
 class FakePaperHTTP(FakeExecutionTransport):
@@ -170,7 +177,7 @@ class FakePaperHTTP(FakeExecutionTransport):
                         raw_hash,
                         hashlib.sha256(request.body or request.target.encode("ascii")).hexdigest(),
                     )
-            record = HTTPAttempt(exchange, self._clock_domain, failure)
+            record = HTTPAttemptV2(exchange, self._clock_domain, failure)
         self._last_exchange = record
         return exchange.result
 
@@ -189,6 +196,36 @@ class _HTTPAdapter(_ReadinessAdapter):
     def _check_transport(self, transport):
         self.coordinator._check_transport(transport)
 
+    def _broker_updated_at(self, observation: FakeObservation) -> int:
+        """Bind a projection to its retained source; never invent an event time.
+
+        Original HTTPExchange projections carry local receipt time. HTTPAttempt
+        projections carry broker updated_at's datetime view. Both retain the
+        exact broker timestamp in OrderView, which is the comparison domain.
+        """
+        records = [r for r in self.coordinator._http_history if _hash(r) == observation.event_id]
+        check(records and all(r == records[0] for r in records))  # Exact duplicates are valid.
+        record = records[0]
+        exchange = _exchange_value(record)
+        check(exchange.result.evidence is not None)
+        view = exchange.result.evidence.order
+        event_at = dict(view.timestamps)["updated_at"]
+        check(event_at is not None)
+        check(observation.broker_order_id == view.order_id)
+        check(observation.client_order_id == view.client_order_id)
+        expected = exchange.acquired_at if type(record) is HTTPExchange else timestamp(event_at)
+        check(observation.occurred_at == expected)
+        return timestamp_ns(event_at)
+
+    def _check_observation_order(self, response: FakeObservation, prior: FakeObservation) -> None:
+        if type(self.coordinator._http_history[-1]) is not HTTPAttemptV2:
+            # Original unwrapped/V1 records retain their original validator,
+            # including historical hard-fault results. Never migrate on replay.
+            return super()._check_observation_order(response, prior)
+        # New evidence is compared with prior broker event times, including those
+        # retained in legacy records. Never compare an event with a prior receipt.
+        check(self._broker_updated_at(response) >= self._broker_updated_at(prior))
+
     def _observe(self, entry, response):
         host = self.coordinator
         record = self._transport._last_exchange
@@ -202,7 +239,7 @@ class _HTTPAdapter(_ReadinessAdapter):
         if response is None:
             if self.coordinator._http_projection_failed:
                 return self._unknown(entry, FakeCode.MALFORMED)
-            if type(record) is HTTPAttempt and record.failure is HTTPFailureStage.RESPONSE:
+            if type(record) in _ATTEMPT_TYPES and record.failure is HTTPFailureStage.RESPONSE:
                 return self._unknown(entry, FakeCode.UNCERTAIN)
             if exchange.result.evidence is not None and entry.handoff_at is None:
                 return self._unknown(entry, FakeCode.UNCERTAIN)
@@ -254,7 +291,7 @@ class _HTTPCore(_CoordinationCore):
     def _project(self, record):
         exchange = _exchange_value(record)
         clock_domain = (
-            record.clock_domain if type(record) is HTTPAttempt else FakeClockDomain.SHARED
+            record.clock_domain if type(record) in _ATTEMPT_TYPES else FakeClockDomain.SHARED
         )
         scope = self._coordination
         binding = scope["binding"]
@@ -322,7 +359,7 @@ class _HTTPCore(_CoordinationCore):
                 <= timestamp_ns(event_at)
                 <= timestamp_ns(exchange.acquired_at)
             )
-        if type(record) is HTTPAttempt and record.failure is not None:
+        if type(record) in _ATTEMPT_TYPES and record.failure is not None:
             # Apply the inherited retention/lifecycle rules to received facts,
             # but never certify their observation after handling failed. This
             # preserves terminal/partial evidence as well as quantities, without
@@ -344,7 +381,7 @@ class _HTTPCore(_CoordinationCore):
             None,
             # Existing valid records retain their original replay representation.
             # New records use broker time, after exact nanosecond comparisons.
-            timestamp(event_at) if type(record) is HTTPAttempt else exchange.acquired_at,
+            timestamp(event_at) if type(record) in _ATTEMPT_TYPES else exchange.acquired_at,
             clock_domain=clock_domain,
         )
 

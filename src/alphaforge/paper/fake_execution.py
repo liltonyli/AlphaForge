@@ -485,6 +485,10 @@ class FakeExecutionAdapter:
                 return result
             return self._observe(entry, response)
 
+    def _check_observation_order(self, response: FakeObservation, prior: FakeObservation) -> None:
+        """Default fake observations share the same authored event-time domain."""
+        check(response.occurred_at >= prior.occurred_at)
+
     @decimal_math
     def _observe(self, entry: _Entry, response: object) -> DispatchResult:
         try:
@@ -552,7 +556,7 @@ class FakeExecutionAdapter:
                 check(prior.broker_order_id == r.broker_order_id)
                 check(r.filled_quantity >= prior.filled_quantity)
                 if shared_clock and prior.clock_domain is FakeClockDomain.SHARED:
-                    check(r.occurred_at >= prior.occurred_at)
+                    self._check_observation_order(r, prior)
                 for attr in ("filled_notional", "fees"):
                     a, b = getattr(prior, attr), getattr(r, attr)
                     if a is not None:

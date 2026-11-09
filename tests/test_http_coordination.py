@@ -26,7 +26,12 @@ from alphaforge.paper.durable_execution import ExecutionBinding
 from alphaforge.paper.fake_models import FakeClockDomain, FakeCode, Transmission
 from alphaforge.paper.fake_transport import FakeExecutionTransport, FakePause
 from alphaforge.paper.http_coordination import FakePaperHTTP, HTTPPaperCoordinator
-from alphaforge.paper.http_coordination_models import HTTPAttempt, HTTPExchange, HTTPFailureStage
+from alphaforge.paper.http_coordination_models import (
+    HTTPAttempt,
+    HTTPAttemptV2,
+    HTTPExchange,
+    HTTPFailureStage,
+)
 from alphaforge.paper.order_http import PaperOrderHTTPTransport, SyntheticOrderHTTP
 from alphaforge.paper.order_http_models import HTTPCode, HTTPFault, HTTPReply
 from alphaforge.paper.storage import StateStore, StorageError
@@ -129,7 +134,7 @@ def test_handling_timeout_after_response_is_replayable(tmp_path, operation):
     assert report.kill_switch and report.recovery_required
     held(report)
     attempt = s.core.http_attempts[-1]
-    assert type(attempt) is HTTPAttempt and attempt.failure is HTTPFailureStage.HANDLING
+    assert type(attempt) is HTTPAttemptV2 and attempt.failure is HTTPFailureStage.HANDLING
     assert attempt.exchange.result.evidence is not None  # Received facts are not erased.
     assert loads(dumps(attempt)) == attempt
     for _ in range(3):
@@ -381,13 +386,474 @@ def test_original_exchange_codec_and_journal_prefix_remain_compatible(tmp_path, 
         held(s.core.inspect())
     s.transport.script(lookups=(s.reply(binding),))
     assert s.core.refresh(binding).transmission is Transmission.BROKER_CONFIRMED
-    assert type(s.core.http_attempts[-1]) is HTTPAttempt
+    assert type(s.core.http_attempts[-1]) is HTTPAttemptV2
     s.core.close()
     with sqlite3.connect(s.path) as db:
         after = db.execute(
             "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
         ).fetchall()
     assert before == after[: len(before)]
+
+
+def test_legacy_receipt_time_does_not_regress_unchanged_broker_event(tmp_path, monkeypatch):
+    s = Setup(tmp_path / "legacy-event.sqlite3")
+    binding, permit = s.ready()
+    event_at = s.at
+    reply = s.reply(binding)
+    original = FakePaperHTTP._exchange
+
+    def legacy(transport, operation):
+        result = original(transport, operation)
+        transport._last_exchange = transport._last_exchange.exchange
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(FakePaperHTTP, "_exchange", legacy)
+        s.transport.script(submissions=(reply,), lookups=(reply,))
+        s.core.dispatch(binding, permit)
+        s.at = event_at + timedelta(seconds=2)
+        assert s.core.refresh(binding).transmission is Transmission.BROKER_CONFIRMED
+    legacy_records = s.core.http_attempts
+    assert all(type(r) is HTTPExchange for r in legacy_records)
+    entry = next(iter(s.core._core._adapter._entries.values()))
+    assert entry.evidence[-1].occurred_at == event_at + timedelta(seconds=2)
+    s.reopen()
+    s.at = event_at + timedelta(seconds=3)
+    s.transport.script(lookups=(reply,))
+    report = s.core.refresh(binding)
+    assert report.transmission is Transmission.BROKER_CONFIRMED
+    assert not s.core._core._adapter._protocol_fault
+    assert s.core.http_attempts[:2] == legacy_records
+    assert report.kill_switch and not report.permit_issued_in_process
+    held(report)
+    for _ in range(3):
+        s.reopen()
+        assert not s.core._core._adapter._protocol_fault
+        held(s.core.inspect())
+    assert [r.method for r in s.transport.http_requests] == ["POST", "GET", "GET"]
+    s.core.close()
+
+
+def _legacy_receipt_journal(s, monkeypatch, *, updated_at=None, **changes):
+    """Original unwrapped encoding with a broker event before GET receipt."""
+    binding, permit = s.ready()
+    event_at = s.at
+    initial = s.reply(binding, **changes)
+    reply = s.reply(binding, updated_at=updated_at or event_at.isoformat(), **changes)
+    original = FakePaperHTTP._exchange
+
+    def legacy(transport, operation):
+        result = original(transport, operation)
+        transport._last_exchange = transport._last_exchange.exchange
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(FakePaperHTTP, "_exchange", legacy)
+        s.transport.script(submissions=(initial,), lookups=(reply,))
+        s.core.dispatch(binding, permit)
+        s.at = event_at + timedelta(seconds=2)
+        s.core.refresh(binding)
+    assert not s.core._core._adapter._protocol_fault
+    return binding, permit, event_at
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2, 3])
+def test_mixed_journal_unchanged_and_later_events_preserve_original_prefix(
+    tmp_path, monkeypatch, offset
+):
+    s = Setup(tmp_path / "mixed.sqlite3")
+    binding, permit, event_at = _legacy_receipt_journal(s, monkeypatch)
+    original_records = s.core.http_attempts
+    original_binding = s.core.binding
+    s.core.close()
+    query = "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+    with sqlite3.connect(s.path) as db:
+        prefix = db.execute(query).fetchall()
+    s.reopen()
+    s.at = event_at + timedelta(seconds=3)
+    reply = s.reply(
+        binding,
+        created_at=event_at.isoformat(),
+        submitted_at=event_at.isoformat(),
+        updated_at=(event_at + timedelta(seconds=offset)).isoformat(),
+    )
+    # Exact duplicates at the same receipt time create duplicate retained HTTP
+    # records; a subsequent receipt must still resolve their shared event ID.
+    s.transport.script(lookups=(reply,) * 3)
+    for receipt in (3, 3, 4):
+        s.at = event_at + timedelta(seconds=receipt)
+        result = s.core.refresh(binding)
+        assert result.transmission is Transmission.BROKER_CONFIRMED
+        assert not s.core._core._adapter._protocol_fault
+        assert result.kill_switch and not result.permit_issued_in_process
+        held(result)
+    assert s.core.http_attempts[:2] == original_records
+    assert s.core.binding == original_binding
+    for _ in range(3):
+        s.reopen()
+        assert not s.core._core._adapter._protocol_fault
+        assert s.core.binding == original_binding
+        assert s.core.dispatch(binding, permit).outcome is O.BLOCKED
+        held(s.core.inspect())
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        assert db.execute(query).fetchall()[: len(prefix)] == prefix
+        assert db.execute(
+            "SELECT client_key,reserved_cash,reserved_fees FROM orders"
+        ).fetchall() == [("key", "200", "1")]
+    assert [r.method for r in s.transport.http_requests] == ["POST", "GET", "GET", "GET", "GET"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "event_regression",
+        "quantity_regression",
+        "terminal_regression",
+        "average_conflict",
+        "broker_identity",
+        "client_identity",
+        "payload",
+        "submission_changed",
+        "missing_updated",
+        "missing_submitted",
+    ],
+)
+def test_mixed_timestamp_domains_do_not_hide_real_contradictions(tmp_path, monkeypatch, case):
+    s = Setup(tmp_path / "contradiction.sqlite3")
+    t = fixture.T
+    old = {}
+    if case in ("quantity_regression", "average_conflict"):
+        old = dict(status="partially_filled", filled_qty="1", filled_avg_price="99.125678901")
+    elif case == "terminal_regression":
+        old = dict(status="canceled")
+    binding, permit, _ = _legacy_receipt_journal(
+        s, monkeypatch, updated_at=(t + timedelta(seconds=1)).isoformat(), **old
+    )
+    s.reopen()
+    s.at = t + timedelta(seconds=3)
+    changes = {
+        "event_regression": {"updated_at": t.isoformat()},
+        "quantity_regression": {},
+        "terminal_regression": {},
+        "average_conflict": dict(
+            status="partially_filled", filled_qty="1", filled_avg_price="99.125678900"
+        ),
+        "broker_identity": {"id": "44444444-4444-4444-8444-444444444444"},
+        "client_identity": {"client_order_id": "different-client"},
+        "payload": {"limit_price": "101"},
+        "submission_changed": {"submitted_at": (t + timedelta(seconds=1)).isoformat()},
+        "missing_updated": {"updated_at": None},
+        "missing_submitted": {"submitted_at": None},
+    }[case]
+    fields = dict(created_at=t.isoformat(), submitted_at=t.isoformat()) | changes
+    s.transport.script(lookups=(s.reply(binding, **fields),))
+    report = s.core.refresh(binding)
+    assert report.transmission is Transmission.POTENTIALLY_SENT
+    assert s.core._core._adapter._protocol_fault
+    assert report.kill_switch and report.recovery_required
+    assert s.core.set_kill_switch(False).outcome is O.BLOCKED
+    held(report)
+    for _ in range(3):
+        s.reopen()
+        assert s.core._core._adapter._protocol_fault
+        held(s.core.inspect())
+    assert [r.method for r in s.transport.http_requests] == ["POST", "GET", "GET"]
+    s.core.close()
+
+
+@pytest.mark.parametrize("next_ns,confirmed", [(0, False), (1, True), (2, True)])
+def test_legacy_event_order_uses_retained_nanoseconds(tmp_path, monkeypatch, next_ns, confirmed):
+    s = Setup(tmp_path / "mixed-nanos.sqlite3")
+    stamp = "2026-11-12T16:00:00.000000001Z"
+    binding, _, t = _legacy_receipt_journal(s, monkeypatch, updated_at=stamp)
+    s.reopen()
+    s.at = t + timedelta(seconds=3)
+    s.transport.script(
+        lookups=(
+            s.reply(
+                binding,
+                created_at=t.isoformat(),
+                submitted_at=t.isoformat(),
+                updated_at=f"2026-11-12T16:00:00.{next_ns:09d}Z",
+            ),
+        )
+    )
+    result = s.core.refresh(binding)
+    assert (result.transmission is Transmission.BROKER_CONFIRMED) == confirmed
+    assert s.core._core._adapter._protocol_fault is not confirmed
+    held(result)
+    s.reopen().close()
+
+
+def test_unknown_clock_after_legacy_remains_uncertain_without_false_protocol_fault(
+    tmp_path, monkeypatch
+):
+    s = Setup(tmp_path / "legacy-unverified.sqlite3")
+    binding, _, t = _legacy_receipt_journal(s, monkeypatch)
+    reply = s.reply(
+        binding, created_at=t.isoformat(), submitted_at=t.isoformat(), updated_at=t.isoformat()
+    )
+    s.reopen(FakePaperHTTP(lookups=(reply,), clock_domain=FakeClockDomain.UNVERIFIED))
+    s.at = t + timedelta(seconds=3)
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert not s.core._core._adapter._protocol_fault
+    assert result.kill_switch and result.recovery_required
+    assert s.core.http_attempts[-1].clock_domain is FakeClockDomain.UNVERIFIED
+    held(result)
+    s.reopen(FakePaperHTTP(lookups=(reply,)))
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
+    assert not s.core._core._adapter._protocol_fault
+    assert s.core.http_attempts[2].clock_domain is FakeClockDomain.UNVERIFIED
+    held(result)
+    s.reopen().close()
+
+
+@pytest.mark.parametrize("status", ["partially_filled", "canceled", "filled"])
+def test_valid_mixed_partial_and_terminal_progressions_keep_full_reservations(
+    tmp_path, monkeypatch, status
+):
+    s = Setup(tmp_path / "progression.sqlite3")
+    binding, _, t = _legacy_receipt_journal(
+        s, monkeypatch, status="partially_filled", filled_qty="1", filled_avg_price="99.123456789"
+    )
+    s.reopen()
+    s.at = t + timedelta(seconds=3)
+    s.transport.script(
+        lookups=(
+            s.reply(
+                binding,
+                created_at=t.isoformat(),
+                submitted_at=t.isoformat(),
+                updated_at=(t + timedelta(seconds=1)).isoformat(),
+                status=status,
+                filled_qty="2" if status == "filled" else "1",
+                filled_avg_price="99.223456789" if status == "filled" else "99.123456789",
+            ),
+        )
+    )
+    result = s.core.refresh(binding)
+    assert result.transmission is Transmission.POTENTIALLY_SENT
+    assert not s.core._core._adapter._protocol_fault
+    assert result.kill_switch and result.recovery_required
+    held(result)
+    s.reopen().close()
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_interrupted_mixed_observation_replays_without_time_domain_conversion(
+    tmp_path, monkeypatch, after
+):
+    s = Setup(tmp_path / "mixed-interruption.sqlite3")
+    binding, _, t = _legacy_receipt_journal(s, monkeypatch)
+    original = s.core.http_attempts
+    s.reopen()
+    s.at = t + timedelta(seconds=3)
+    s.transport.script(
+        lookups=(
+            s.reply(
+                binding,
+                created_at=t.isoformat(),
+                submitted_at=t.isoformat(),
+                updated_at=t.isoformat(),
+            ),
+        )
+    )
+    with monkeypatch.context() as m:
+        fixture.interrupt(m, "BROKER", after)
+        with pytest.raises(fixture.Crash):
+            s.core.refresh(binding)
+    for _ in range(3):
+        s.reopen()
+        assert not s.core._core._adapter._protocol_fault
+        assert s.core.http_attempts[:2] == original
+        assert s.core.inspect().kill_switch
+        held(s.core.inspect())
+    assert len(s.transport.http_requests) == 3
+    s.core.close()
+
+
+@pytest.mark.parametrize("old_fault", [False, True])
+def test_v1_validation_results_are_preserved_instead_of_silently_migrated(
+    tmp_path, monkeypatch, old_fault
+):
+    s = Setup(tmp_path / "v1.sqlite3")
+    if old_fault:
+        binding, _, t = _legacy_receipt_journal(s, monkeypatch)
+    else:
+        binding, permit = s.ready()
+        t = s.at
+    original = FakePaperHTTP._exchange
+
+    def v1(transport, operation):
+        result = original(transport, operation)
+        attempt = transport._last_exchange
+        transport._last_exchange = HTTPAttempt(
+            attempt.exchange, attempt.clock_domain, attempt.failure
+        )
+        return result
+
+    reply = s.reply(
+        binding, created_at=t.isoformat(), submitted_at=t.isoformat(), updated_at=t.isoformat()
+    )
+    with monkeypatch.context() as m:
+        m.setattr(FakePaperHTTP, "_exchange", v1)
+        if not old_fault:
+            s.transport.script(submissions=(reply,))
+            s.core.dispatch(binding, permit)
+        s.at = t + timedelta(seconds=3)
+        s.transport.script(lookups=(reply,))
+        s.core.refresh(binding)
+    assert s.core._core._adapter._protocol_fault is old_fault
+    records = s.core.http_attempts
+    assert type(records[-1]) is HTTPAttempt
+    query = "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        prefix = db.execute(query).fetchall()
+    for _ in range(3):
+        s.reopen()
+        assert s.core.http_attempts == records
+        assert s.core._core._adapter._protocol_fault is old_fault
+        assert s.core.inspect().kill_switch
+        held(s.core.inspect())
+    # Appending V2 cannot erase a pre-existing recorded protocol fault. Valid
+    # V1 evidence, however, can receive an unchanged V2 observation safely.
+    s.transport.script(lookups=(reply,))
+    report = s.core.refresh(binding)
+    assert (report.transmission is Transmission.BROKER_CONFIRMED) is not old_fault
+    assert s.core._core._adapter._protocol_fault is old_fault
+    assert type(s.core.http_attempts[-1]) is HTTPAttemptV2
+    s.core.close()
+    with sqlite3.connect(s.path) as db:
+        assert db.execute(query).fetchall()[: len(prefix)] == prefix
+
+
+@pytest.mark.parametrize("operation", ["dispatch", "refresh"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_v1_failed_handling_records_keep_their_recovery_contract(
+    tmp_path, monkeypatch, operation, interrupted
+):
+    s = Setup(tmp_path / "v1-failure.sqlite3")
+    binding, permit = s.ready()
+    if operation == "refresh":
+        s.transport.script(submissions=(s.reply(binding),))
+        s.core.dispatch(binding, permit)
+    s.transport._during = FakePause(timeout=0.01)
+    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    original = FakePaperHTTP._exchange
+
+    def v1(transport, op):
+        result = original(transport, op)
+        a = transport._last_exchange
+        transport._last_exchange = HTTPAttempt(a.exchange, a.clock_domain, a.failure)
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(FakePaperHTTP, "_exchange", v1)
+        if interrupted:
+            fixture.interrupt(m, "BROKER", True)
+            with pytest.raises(fixture.Crash):
+                s.core.dispatch(binding, permit) if operation == "dispatch" else s.core.refresh(
+                    binding
+                )
+        else:
+            report = (
+                s.core.dispatch(binding, permit)
+                if operation == "dispatch"
+                else s.core.refresh(binding)
+            )
+            assert report.transmission is Transmission.POTENTIALLY_SENT
+    for _ in range(3):
+        s.reopen()
+        assert type(s.core.http_attempts[-1]) is HTTPAttempt
+        assert s.core.http_attempts[-1].failure is HTTPFailureStage.HANDLING
+        assert s.core.inspect().kill_switch and s.core.inspect().recovery_required
+        held(s.core.inspect())
+    assert len(s.transport.requests) == 1
+    s.core.close()
+
+
+def test_unknown_timestamp_contract_version_is_not_accepted(tmp_path):
+    s = Setup(tmp_path / "unknown-version.sqlite3")
+    binding, permit = s.ready()
+    s.transport.script(submissions=(s.reply(binding),))
+    s.core.dispatch(binding, permit)
+    attempt = s.core.http_attempts[-1]
+    assert type(attempt) is HTTPAttemptV2
+    value = json.loads(dumps(attempt))
+    value["record"] = "HTTPAttemptV3"
+    with pytest.raises(KeyError):
+        loads(json.dumps(value, sort_keys=True, separators=(",", ":")))
+    s.core.close()
+
+
+@pytest.mark.parametrize("boundary", ["BROKER", "DONE"])
+def test_process_exit_with_mixed_receipt_and_event_records(tmp_path, boundary):
+    path = (tmp_path / "mixed-process.sqlite3").resolve()
+    script = """
+import json, os, socket, sys, sqlite3
+from pathlib import Path
+from dataclasses import asdict
+from datetime import timedelta
+from pytest import MonkeyPatch
+from test_http_coordination import Setup, _legacy_receipt_journal
+from alphaforge.paper.storage import StateStore
+def forbidden(*a,**k): raise AssertionError("network forbidden")
+socket.create_connection=forbidden
+socket.socket.connect=forbidden
+s=Setup(Path(sys.argv[1]))
+with MonkeyPatch.context() as m:
+    b,p,t=_legacy_receipt_journal(s,m)
+with sqlite3.connect(s.path) as db:
+    query="SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+    prefix=db.execute(query).fetchall()
+print(json.dumps({'registration':asdict(s.registration),'prefix':prefix}),flush=True)
+s.reopen()
+s.at=t+timedelta(seconds=3)
+s.transport.script(lookups=(s.reply(b,created_at=t.isoformat(),submitted_at=t.isoformat(),updated_at=t.isoformat()),))
+append=StateStore.append
+def interrupted(self,kind,payload,state):
+    if kind==sys.argv[2]:
+        if kind=="BROKER": append(self,kind,payload,state)
+        os._exit(47)
+    return append(self,kind,payload,state)
+StateStore.append=interrupted
+s.core.refresh(b)
+raise RuntimeError("interruption not reached")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(path), boundary],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env=dict(os.environ, PYTHONPATH="src:tests", PYTHONDONTWRITEBYTECODE="1"),
+    )
+    assert child.returncode == 47, child.stderr
+    meta = json.loads(child.stdout)
+    registration = ExecutionBinding(**meta["registration"])
+    backend = FakePaperHTTP()
+    for _ in range(3):
+        core = HTTPPaperCoordinator.open(
+            path,
+            binding=registration,
+            clock=lambda: fixture.T + timedelta(seconds=3),
+            transport=backend,
+        )
+        report = core.inspect()
+        assert report.transmission is Transmission.BROKER_CONFIRMED
+        assert not core._core._adapter._protocol_fault
+        assert report.kill_switch and not report.permit_issued_in_process
+        held(report)
+        core.close()
+    with sqlite3.connect(path) as db:
+        rows = db.execute(
+            "SELECT sequence,kind,payload,digest FROM journal ORDER BY sequence"
+        ).fetchall()
+    assert [list(r) for r in rows[: len(meta["prefix"])]] == meta["prefix"]
+    assert not backend.http_requests and not backend.requests
 
 
 @pytest.mark.parametrize("operation", ["dispatch", "refresh"])

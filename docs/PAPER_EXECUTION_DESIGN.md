@@ -33,6 +33,17 @@ confirm dispatch. A later coherent observation can resolve supported uncertainty
 without discarding earlier evidence, resending, restoring permits or rearming.
 This provides no real broker clock-synchronization guarantee.
 
+The timestamp compatibility repair versions new evidence as `HTTPAttemptV2`
+within the unchanged SQLite-v2 schema. Unwrapped legacy observations carry local
+receipt time, V1/V2 projections carry broker event time; V2 orders history by the
+exact broker timestamps retained in the bound HTTP records. A narrow chronology
+hook preserves the generic fake validator's default and all existing lifecycle
+and financial checks. Original V1/unwrapped validation outcomes and bytes replay
+unchanged, including existing hard faults; there is no silent fault-clearing
+migration. Handoff, receipt, broker submission/update and local recording samples
+remain separate domains. Unknown schemas or missing source evidence fail closed;
+UNVERIFIED clock relationships never establish trusted ordering with local time.
+
 See [D5 contracts, crash matrix and limitations](PAPER_TRADING.md#b3-d5-durable-single-order-coordination-with-fake-http-only).
 This implementation satisfies only the synthetic integration milestone. The real
 Paper activation, authenticated evidence and operating gates below remain future

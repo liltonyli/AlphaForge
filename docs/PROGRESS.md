@@ -1,5 +1,72 @@
 # Progress
 
+## B3-D5 — journal timestamp-domain compatibility repair, 2026-11-08
+
+Started on clean feature/b3d5-paper-execution-integration at audited remediation
+`7862690577d0306a9f3b256b47ab7d81dbd2db76`. Added the original independent legacy
+scenario as a regression before changing source: broker updated_at 16:00:00,
+legacy GET received 16:00:02, consistent new GET received 16:00:03. It failed with
+POTENTIALLY_SENT / protocol quarantine despite unchanged broker evidence.
+
+Added a closed `HTTPAttemptV2` codec tag within the unchanged SQLite-v2 profile.
+Original HTTPExchange and V1 HTTPAttempt encodings, hashes, snapshot fields and
+validation outcomes replay unchanged, including already recorded hard faults.
+New V2 observations bind each prior projection by event ID to its retained HTTP
+source and compare exact broker updated_at nanoseconds. Legacy occurred_at is
+validated as receipt time, never relabeled as a broker event. New projections
+retain broker event time. A six-line protected hook preserves the default fake
+chronology predicate; HTTP specializes only event ordering, reusing the existing
+identity, lifecycle, quantity and monetary-evidence validator. No parallel ledger
+or lifecycle model was added.
+
+PAPER_TRADING now explicitly distinguishes local handoff_at, acquired_at/receipt,
+broker submitted_at, broker updated_at and BROKER payload at/recording sample.
+Broker/local comparisons require authored SHARED simulation scope; UNVERIFIED
+observations remain uncertain. Neither recording/acquisition samples nor a recent
+GET manufacture a missing broker event time. Required missing broker timestamps,
+unknown codec tags and inconsistent source bindings still fail closed.
+
+An independent temporary reproduction executed the original `950cf66` writer and
+compared readers from audited `7862690` and this repair. Before: ERROR /
+POTENTIALLY_SENT with protocol fault. After: BROKER_CONFIRMED with no protocol
+fault; overall INDETERMINATE correctly retained restart freshness requirements.
+Both were reopened three times. Original journal rows/payloads/digests were not
+rewritten; order/client identity, key, cash 200 and fees 1 survived, with no new
+POST and Kill Switch on. The supported valid older data is usable, not merely
+decodable. Already recorded V1 protocol faults remain inspectable/fenced and are
+not silently cleared by replay or a later V2 query; fault-removal migration is
+outside this repair.
+
+Final verification with Python 3.12.16 / existing locked environment:
+
+- Added **33 cases**; HTTP coordination now has **149 cases**. Covers original
+  receipt/event mismatch, unchanged/later updates, exact duplicates, nanoseconds,
+  actual event/fill/lifecycle regressions, changed payload/identity/submission,
+  missing required timestamps, UNVERIFIED provenance, valid partial/cancellation
+  progressions, mixed formats, V1 failure replay and unknown version rejection.
+- Relevant HTTP/single-order coordination, durable execution and fake execution
+  suites: **535 passed**, 3 existing dependency warnings, 23.59s.
+- Complete regression on final source: **2584 passed**, 2166 existing NumPy/
+  calendar deprecation warnings, 94.68s. All previous 2551 cases remain. Only two
+  old exact-type assertions were updated for the new V2 writer tag; their safety
+  assertions and all other original test/fixture ASTs remain unchanged.
+- Two actual child-process exits (47), after mixed-format BROKER commit and before
+  DONE commit, each recover three times. Confirmation remains coherent, old
+  journal prefixes unchanged, reservations intact, no protocol fault, no restored
+  permit and zero backend calls during recovery. Existing interrupted/corrupted
+  journal tests and the two prior Medium reproductions remain passing.
+- Ruff lint/format, diff whitespace, local documentation links/fences and scope/
+  size checks passed. `.env` remains ignored/untracked; contents were not read.
+  Synthetic tests retain network, real wire backend and credential-loader traps.
+
+No DurableExecutionCore/StateStore implementation, risk/ledger/strategy code,
+historical execution gate, broker endpoint or credential flow changed. No
+terminal reservation release, settlement/balance import, automatic retry or
+automatic Kill Switch disablement. Real broker clock alignment, clock resets/
+corrections, external authentication and account-wide fencing remain unsupported.
+Independent Astra review of the V2 boundary and mixed replay is still required;
+test results do not constitute that approval.
+
 ## B3-D5 — HTTP recovery audit remediation, 2026-11-08
 
 Started on clean Darwin feature/b3d5-paper-execution-integration at audited commit
