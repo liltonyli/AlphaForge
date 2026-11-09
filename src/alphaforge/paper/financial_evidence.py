@@ -2,10 +2,12 @@
 
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime
 from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
+from types import UnionType
+from typing import get_args, get_origin, get_type_hints
 
 from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.paper.evidence_bridge import (
@@ -15,6 +17,7 @@ from alphaforge.paper.evidence_bridge import (
     bridge_paper_observations,
 )
 from alphaforge.paper.models import amount
+from alphaforge.paper.readiness import assess_readiness
 from alphaforge.paper.readiness_models import (
     BrokerCapture,
     EvidenceKind,
@@ -37,6 +40,9 @@ from alphaforge.paper.readonly_models import (
     SYMBOLS,
     AccountView,
     Endpoint,
+    Observation,
+    OrderView,
+    PositionView,
     check,
     identity,
     text,
@@ -665,36 +671,66 @@ def bridge_with_financial_evidence(
     return FinancialEvidenceReport(report, fees, funds, binding)
 
 
-def _validate_report_types(report: FinancialEvidenceReport) -> None:
-    """Validate runtime contracts before comparing shared-codec representations.
+def _validate_report_value(value: object, expected: object) -> None:
+    """Walk trusted declared schemas, then reuse their existing semantic validators.
 
-    The codec also encodes tuples, so its tagged datetime representation alone
-    does not prove a candidate field is a timezone-aware datetime.
+    Only concrete classes, optional/union fields and typed tuples occur in this
+    report schema. Unexpected annotation forms fail closed. Candidate classes
+    never supply the schema or validators. Observation's generic record type is
+    resolved from its endpoint, including empty records and optional query data.
     """
-    check(type(report) is FinancialEvidenceReport)
-    assessment = report.assessment
-    check(type(assessment) is PaperEvidenceReport)
-    check(type(assessment.readiness) is ReadinessReport)
-    assessment.readiness.__post_init__()
-    if assessment.evidence is not None:
-        check(type(assessment.evidence) is ReadinessEvidence)
-        assessment.evidence.__post_init__()
-    digests = [report.binding_sha256, assessment.input_fingerprint]
+    origin = get_origin(expected)
+    args = get_args(expected)
+    if origin is UnionType:
+        matches = [option for option in args if type(value) is (get_origin(option) or option)]
+        check(len(matches) == 1)
+        _validate_report_value(value, matches[0])
+        return
+    check(type(value) is (origin or expected))
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            for item in value:
+                _validate_report_value(item, args[0])
+        else:
+            check(len(value) == len(args))
+            for item, item_type in zip(value, args, strict=True):
+                _validate_report_value(item, item_type)
+    elif expected is datetime:
+        utc_time(value)
+    elif is_dataclass(expected):
+        annotations = get_type_hints(expected)
+        schema_fields = fields(expected)
+        # Do not let class-level defaults conceal missing reconstructed fields,
+        # or ignore undeclared instance data when hashing declared fields only.
+        check(set(vars(value)) == {field.name for field in schema_fields})
+        if expected is Observation:
+            check(type(value.endpoint) is Endpoint)
+            record_type = {
+                Endpoint.ACCOUNT: AccountView,
+                Endpoint.ORDERS: OrderView,
+                Endpoint.POSITIONS: PositionView,
+            }[value.endpoint]
+            annotations["records"] = tuple[record_type, ...]
+        for field in schema_fields:
+            _validate_report_value(getattr(value, field.name), annotations[field.name])
+        validator = getattr(expected, "__post_init__", None)
+        if validator is not None:
+            validator(value)
+    else:
+        check(expected in (str, int, bool, Decimal, type(None)) or issubclass(expected, StrEnum))
+
+
+def _validate_report_types(report: FinancialEvidenceReport) -> None:
+    """Validate the complete runtime graph before any financial/hash recomputation."""
+    _validate_report_value(report, FinancialEvidenceReport)
+    digests = [report.binding_sha256, report.assessment.input_fingerprint]
     for subject, result, cls in (
         ("fees", report.fees, FeeEvidence),
         ("funds", report.funds, FundsEvidence),
     ):
-        check(type(result) is FinancialValidation)
-        check(type(result.subject) is str and result.subject == subject)
-        if result.expires_at is not None:
-            utc_time(result.expires_at)
+        check(result.subject == subject)
         if result.evidence is not None:
             check(type(result.evidence) is cls)
-            result.evidence.__post_init__()
-        check(type(result.findings) is tuple)
-        for finding in result.findings:
-            check(type(finding) is ReadinessFinding)
-            finding.__post_init__()
         digests.extend((result.subject_sha256, result.context_sha256))
     for digest in digests:
         if digest is not None:
@@ -728,6 +764,13 @@ def financial_claims_are_current(
             is FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
         )
         check(report.readiness.evaluated_at <= now < report.readiness.expires_at)
+        # Encoded equality can normalize representations that existing domain
+        # rules distinguish (for example the risk core's UTC quote contract).
+        # Reuse Readiness on the actual candidate; do not recreate its rules here.
+        check(
+            assess_readiness(request, report.evidence, policy, evaluated_at=now).outcome
+            is O.READY_FOR_FUTURE_AUTHORIZATION
+        )
         current = bridge_with_financial_evidence(
             request,
             inputs,

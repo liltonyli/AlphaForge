@@ -113,7 +113,7 @@ def utc_time(value: object) -> datetime:
     try:
         check(value.utcoffset() is not None, ReadErrorCode.CLOCK)
         return value.astimezone(UTC)
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, NotImplementedError):
         raise ReadOnlyError(ReadErrorCode.CLOCK) from None
 
 

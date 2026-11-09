@@ -1,5 +1,68 @@
 # Progress
 
+## B3-E4A — complete nested evidence validation boundary, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`ff9d4175fbd55da6a2929e359c254d3ee1c98c06`. Six new tests failed before production
+edits: AccountView cash/buying_power/retrieved_at and OrdersQuery status replaced
+by codec-tagged tuples passed currentness despite direct Readiness ERROR; fees
+and funds expiration with an unimplemented timezone raised NotImplementedError.
+Independent execution of the old helper/currentness and UTC functions from Git
+objects confirms the same old/new outcomes without changing checkouts.
+
+The new private report walker follows trusted declared dataclass annotations,
+requiring exact concrete classes, scalar/enum types, optional/union alternatives,
+tuple members/arity and declared instance fields. It descends into every child
+before invoking existing semantic validators. Observation's generic record type
+is resolved by endpoint to AccountView, OrderView or PositionView; OrdersQuery
+is checked even with empty records. This covers all financial/Bridge/Readiness
+reports, captures, records, findings, financial/asset/quote/session/local evidence
+and stamps. No assumption that an outer __post_init__ validates its children is
+needed. Missing fields cannot fall back to class defaults, and undeclared instance
+fields are rejected. Unknown annotation forms fail closed. No schema, shared
+codec or journal encoding was changed.
+
+The shared UTC validator now narrowly translates unsupported timezone methods
+raising NotImplementedError into the existing fixed invalid-clock error. UTC,
+fixed-offset and ZoneInfo representations remain supported within existing
+domain rules. The expanded timezone run also exposed a normalized-representation
+gap: a non-UTC quote represented the same instant/digest but the existing risk
+core rejected it while currentness returned true. Currentness now evaluates the
+actual candidate using existing assess_readiness before independent financial
+recomputation; no duplicate risk/session rules were introduced. Positive timezone
+tests preserve the existing UTC quote requirement; negative tests enforce it.
+The initial expanded full run had 3230 passed and two new timezone assertions
+failed; after this coherence correction the final run below is fully passing.
+
+Actual final verification:
+
+- **26 new regression cases** include the six original failures, a generated
+  full-field mutation matrix, populated OrderView/PositionView and timestamp-pair
+  schemas, coordinated aliases/forged digests, missing/default/extra fields,
+  unsupported clocks throughout the graph, cross-entry checks and valid timezone
+  representations. Existing tests are unchanged.
+- Independently generated outside authored tests: **1778 single-field mutations
+  and 500 seeded two-field combinations**, all rejected on the final code. Both
+  previous Medium amount/content cases remain false; valid unchanged reports
+  remain true. Network/credential/storage/authorization/Kill Switch traps were
+  active and not reached.
+- Financial graph/types/content/trust/evidence/Readiness/Bridge: **657 passed**,
+  76 existing dependency deprecation warnings, 4.23s.
+- Complete regression: **3234 passed**, 2297 existing-family dependency deprecation
+  warnings, 100.00s. All **3208 prior tests** preserved.
+- Ruff lint/format passed (**125 files already formatted**), and diff checks
+  passed. Changes are restricted to financial report validation/currentness, the
+  narrow UTC exception normalization, new tests and documentation.
+
+No new financial model, ledger, risk calculation, state machine, database or
+execution capability. Currentness remains consistency with supplied unverified
+claims, not reviewer authentication, settlement proof or authoritative revocation
+freshness. IMPORTED_UNVERIFIED, informational READY, SIP/SYNTHETIC gates, disabled
+real POST, reservations, Kill Switch and historical admission remain unchanged.
+No credentials/.env access or broker calls. Full regression uses existing
+temporary synthetic database fixtures. Delivery is local only, without
+push/PR/merge; focused independent re-review remains necessary.
+
 ## B3-E4A — nested financial report runtime types, 2026-11-09
 
 Started from clean `feature/b3e4a-fee-funds-validation` at

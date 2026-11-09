@@ -165,13 +165,41 @@ untouched report can therefore be checked later without changing its recorded
 assessment. This is content consistency with supplied claims, not authentication.
 
 Before any recomputation or digest comparison, a centralized runtime check
-requires concrete financial/Bridge/Readiness report types and reuses the existing
-nested evidence, finding, enum and timezone-aware datetime validators. Fee and
-funds expiration values cannot be tuple/list/string/dictionary imitations of a
-datetime, even when the shared codec would encode a tuple identically. Equivalent
-aware timezone representations remain supported. Malformed candidates return
-false; missing or inconsistent contents still fail full independent recomputation.
-The shared codec and all historical journal encodings remain unchanged.
+walks the complete graph using the trusted classes' existing field annotations.
+It requires exact concrete types, optional/union alternatives, typed tuple members
+and fixed tuple arity, and exact declared instance fields (class defaults cannot
+hide missing fields). Candidate classes never supply the schema or validators.
+After validating children, it reuses each existing semantic validator. This is
+structural/semantic validation, not another risk or Readiness algorithm.
+
+| Graph nodes | Runtime boundary |
+| --- | --- |
+| FinancialEvidenceReport, FinancialValidation, PaperEvidenceReport | Concrete report/projection types, fee/funds subject identity, evidence type, digest shape and every declared field |
+| ReadinessReport and findings | Actual outcome/code/provenance enums, finding tuples, policy metadata, aware evaluation/expiry times |
+| ReadinessEvidence and BrokerCapture | Every optional evidence child, capture completeness, Observation and EvidenceStamp |
+| Observation | AccountView/OrderView/PositionView selected by endpoint, including every record; OrdersQuery and every query field even when records are empty; page/identity hashes and capture times |
+| AccountView, OrderView, PositionView, OrdersQuery | Exact declared financial, flag, lifecycle, query, timestamp and nested timestamp-pair types; existing model validators |
+| FeeEvidence, FundsEvidence, AssetEvidence, QuotationEvidence, SessionEvidence, LocalReadinessEvidence | Exact Decimal/bool/enum/scalar fields, optional evidence, local collection members and nested stamps; existing precision, chronology and bounds |
+| EvidenceStamp | Actual provenance enum, attribution/hash fields and aware acquisition times |
+
+Decimal, datetime and enum values cannot be impersonated by codec-tagged tuples,
+strings or booleans, even if encoded bytes match. Unsupported timezone methods
+raising NotImplementedError are normalized by the existing UTC validator to the
+fixed invalid-clock error; currentness returns false and applicable assessments
+report invalid evidence. UTC, fixed-offset and ZoneInfo representations of equal
+instants remain supported wherever the existing domain contract allows them;
+the risk core's quote timestamp must still be UTC. Unknown schema forms fail
+closed. Normal constructors
+and unchanged typed evidence remain compatible; no wire or journal migration is
+performed. The shared codec and historical journal encodings remain unchanged.
+
+Malformed candidates return false before independent financial recomputation.
+The actual candidate evidence must also pass the existing assess_readiness at
+the evaluation instant: normalized hash equality cannot conceal a representation
+that the risk/calendar contracts reject. No duplicate Readiness rules are added.
+Independent recomputation still checks actual content, expiry, approval
+revocation and account / order / policy binding. Validation does not authenticate registries, settlement
+sources or arbitrary Python code; it does not issue execution authority.
 
 Reports and their statuses describe the recorded evaluation instant; they are
 not self-updating approval objects. `readiness_is_current()` and
