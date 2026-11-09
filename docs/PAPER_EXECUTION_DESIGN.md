@@ -1,5 +1,54 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-D5 implementation boundary
+
+The new HTTPPaperCoordinator is a separate offline-single-order-http-v1 profile
+on the existing SQLite-v2 journal. It connects the audited readiness/consent/risk
+and durable dispatch gates to D4's typed codec through exact FakePaperHTTP only.
+No network backend, activation flag, credential flow or runnable order CLI is
+added. Original fake-only coordinators retain their original transport restriction.
+
+The last-chance gate and fake handoff remain in the existing execution adapter;
+small protected transport/playback/context hooks add no parallel ledger, risk
+algorithm, lifecycle machine or journal. Safe HTTP evidence is included in the
+existing transactional checkpoint and BROKER marker before final validation.
+Replay invokes only a private recorded fake, not caller code or a network client.
+Missing handoff proof can support an explicit query but cannot become confirmation.
+Positive fills/terminal states retain full reservations and financial uncertainty
+because HTTP average prices do not establish exact execution amounts or fees.
+
+The D5 recovery repair adds a closed HTTPAttempt handling/clock envelope to the
+existing schema-v2 codec, leaving original HTTPExchange bytes and hashes intact.
+Response-processing and post-response exceptions enter BROKER as explicit
+uncertain evidence with the exact acquisition-clock trace. Persistence/clock
+failures fence the process; full replay validation is never skipped. Original
+valid records remain readable; previously unreplayable or causally contradictory
+records are not silently migrated to safety.
+
+For the authored SHARED simulation clock, first recovery GETs and POST responses
+both validate submitted_at against retained handoff, and updated_at against
+handoff/acquisition using nanosecond comparisons. New projections use broker event
+time, preserving receipt time separately. UNVERIFIED clock relationships cannot
+confirm dispatch. A later coherent observation can resolve supported uncertainty
+without discarding earlier evidence, resending, restoring permits or rearming.
+This provides no real broker clock-synchronization guarantee.
+
+The timestamp compatibility repair versions new evidence as `HTTPAttemptV2`
+within the unchanged SQLite-v2 schema. Unwrapped legacy observations carry local
+receipt time, V1/V2 projections carry broker event time; V2 orders history by the
+exact broker timestamps retained in the bound HTTP records. A narrow chronology
+hook preserves the generic fake validator's default and all existing lifecycle
+and financial checks. Original V1/unwrapped validation outcomes and bytes replay
+unchanged, including existing hard faults; there is no silent fault-clearing
+migration. Handoff, receipt, broker submission/update and local recording samples
+remain separate domains. Unknown schemas or missing source evidence fail closed;
+UNVERIFIED clock relationships never establish trusted ordering with local time.
+
+See [D5 contracts, crash matrix and limitations](PAPER_TRADING.md#b3-d5-durable-single-order-coordination-with-fake-http-only).
+This implementation satisfies only the synthetic integration milestone. The real
+Paper activation, authenticated evidence and operating gates below remain future
+requirements; no readiness/reconciliation report or HTTP response authorizes them.
+
 ## B3-D4 implementation boundary
 
 The isolated `paper.order_http` and `order_http_models` now implement exact Paper

@@ -1,5 +1,216 @@
 # Paper observation and offline order core
 
+## B3-D5: durable single-order coordination with fake HTTP only
+
+`paper.http_coordination.HTTPPaperCoordinator` connects the existing readiness,
+single-order durable coordinator, opaque permit registry, reservation/risk oracle
+and D4 HTTP codec through the exact `FakePaperHTTP` test seam. It has no CLI,
+network-enable flag, credential input or HTTP connection factory. Create/open
+requires that exact concrete seam; ordinary fake cores still accept only their
+original exact transport. The real `PaperOrderHTTPTransport` remains disabled and
+cannot be installed in this profile. Nothing calls its private wire primitive.
+
+The separate **offline-single-order-http-v1** SQLite-v2 profile reuses StateStore,
+the same journal/checkpoint/order-row transactions, lifecycle validation and
+single-intent lifetime limit. It refuses existing D3/fake profiles without
+migration. The closed codec gains only typed HTTP records/enums, never credentials
+or raw unsafe JSON. Existing records and their hashes keep their original encoding.
+Small protected transport/playback/recovery hooks retain exact-type checks by
+default; they do not make arbitrary backends supported.
+
+### D5 recovery remediation
+
+New exchanges use a closed `HTTPAttemptV2` envelope extending the original
+`HTTPAttempt` around the unchanged `HTTPExchange`. It records the authored
+`FakeClockDomain` and an optional typed
+`HTTPFailureStage`: response processing or post-response handling. A processing
+failure stores a fixed uncertain result, never exception text. A handling failure
+preserves the already validated response and its hashes without promoting it to
+a confirmation. `http_evidence` retains its exchange-only interface;
+`http_attempts` exposes the complete handling/clock history. A received successful
+HTTP result inside a failed attempt is not a successful coordination outcome.
+Received valid facts from a handling failure still pass through the inherited
+lifecycle validator with an UNVERIFIED confirmation projection, so terminal and
+partial-fill evidence cannot be erased by a later query. This reduces the claim;
+the original source clock label stays intact in HTTPAttempt. Malformed,
+unsupported or contradictory responses retain their hard quarantine semantics.
+
+Both dispatch and refresh commit this envelope in the existing BROKER transaction
+with the clock trace, checkpoint, order rows and reservations. Replay uses exactly
+the recorded envelope and acquisition sample, with no pause, caller HTTP seam or
+network call. It still compares the full clock/stop trace, outcome and state.
+If acquisition-clock validation or persistence fails, the process is fenced and
+cannot write a successful DONE; recovery uses the last committed boundary. A
+failure before BROKER commit may lose uncommitted response facts, never the durable
+identity or reservations. Process exit after BROKER commit retains the envelope
+even without DONE. No transaction spans SQLite and a transport.
+
+Schema v2 and the profile identity are unchanged. Original supported unwrapped
+HTTPExchange records keep their encoding, hashes and receipt-time replay view;
+new envelopes explicitly preserve broker event time and clock scope. Old valid
+journal prefixes are not rewritten. Unknown envelope fields/stages, corrupt
+hashes, missing records and inconsistent replay remain errors. This is not a
+repair/migration tool for journals already created by the old exception defect,
+or for old records containing the now-rejected causal contradiction; those fail
+closed and require a separately reviewed recovery procedure.
+
+For an explicitly SHARED synthetic clock, **every** POST acknowledgement and GET
+observation with a retained handoff must satisfy submitted_at >= handoff_at and
+handoff_at <= updated_at <= acquisition time. Comparisons use exact nanoseconds;
+new lifecycle projections use the broker updated_at (datetime microsecond view),
+not GET receipt time. Original timestamp text is retained. Identity, cumulative
+quantity, average-price and lifecycle checks apply across all retained responses,
+including responses whose later handling failed. A GET cannot invent a missing
+handoff. Contradictions quarantine; a 404 cannot permit another POST.
+
+SHARED is an authored offline test assumption, not proof of synchronized local
+and real Alpaca clocks. Explicit UNVERIFIED evidence is retained without trusted
+confirmation. A new coherent SHARED observation may resolve clock/ordinary handling
+uncertainty while preserving the original labels; it cannot erase contradictory
+facts or retroactively verify an old observation. Kill Switch remains on and old
+permits stay invalid after restart. Positive fills, unsupported replacements and
+missing execution amounts/fees retain their existing conservative semantics.
+Future real transport clock alignment requires separate design and evidence.
+
+### Timestamp domains and mixed-journal compatibility
+
+The SQLite schema remains v2. The **codec record class** explicitly versions the
+observation-order contract: original `HTTPExchange`, original `HTTPAttempt` (V1),
+and new `HTTPAttemptV2`. V2 changes no monetary field or lifecycle rule. An older
+reader without the registered V2 tag fails closed, rather than guessing a schema.
+
+| Meaning | Actual retained field | Clock/domain and permitted comparison |
+| --- | --- | --- |
+| `handoff_at` | Durable order entry `handoff_at` / `FakeRequest.at` | Authored local dispatch boundary; compared to broker times only under SHARED simulation assumptions |
+| `received_at` | `HTTPExchange.acquired_at`, also HTTP evidence `started_at` / `completed_at` | Local synthetic acquisition sample, not independent broker event time or physical network timing |
+| `broker_submitted_at` | `OrderView.timestamps["submitted_at"]` | Broker-reported order creation/submission chronology; original text and nanoseconds retained |
+| `broker_updated_at` | `OrderView.timestamps["updated_at"]` | Broker lifecycle event time; compared with prior broker event times for the same validated identity |
+| `recorded_at` | BROKER journal payload `at` | Local validation/recording sample before the SQLite commit; not a measured commit time or broker event timestamp |
+
+Original unwrapped projections store receipt time in `FakeObservation.occurred_at`.
+V1/V2 envelopes store the datetime view of broker updated_at there. These values
+must not be compared as one event-time sequence. Original records retain their
+original validator during replay, including any already recorded protocol fault;
+new V2 observations resolve each prior projection by its event ID to the retained
+HTTP evidence and verify the projection's documented time basis. Exact broker
+updated_at nanoseconds are then compared, preserving both original time domains.
+The generic fake validator still compares its own same-domain event times.
+Only this protected chronology comparison is specialized; identity, quantity,
+amount/fee, terminal-state and partial-fill rules stay in the existing validator.
+
+Example: broker update at 16:00:00, legacy GET received at 16:00:02, unchanged
+V2 GET received at 16:00:03. The event comparison is 16:00:00 == 16:00:00; the
+new event is not compared to the old receipt at 16:00:02. Identical repeats and
+later broker updates do not create a protocol fault. A later receipt with an
+actually earlier broker update, regressed fills, changed identity or invalid
+lifecycle still fails closed. The supported broker clock is one stable authored
+UTC event domain for the bound order; clock-reset/correction semantics are not
+implemented.
+
+No old payload, digest, event ID, checkpoint or journal prefix is rewritten.
+Valid old observations can receive V2 evidence after restart. A pre-existing
+V1-recorded hard fault remains a hard fault: this repair neither changes recorded
+outcomes on replay nor provides a migration to remove prior false quarantines.
+Unknown tags/versions, missing required raw broker timestamps, missing source
+bindings or inconsistent projections are unsupported/corrupt evidence, never
+reconstructed from a receipt time. Unreadable old state stays fail-closed and
+needs a separately reviewed recovery procedure. Explicit UNVERIFIED provenance
+retains ordinary uncertainty without claiming broker/local clock alignment; a
+new coherent SHARED observation can resolve supported uncertainty without
+rewriting original evidence or granting operator authorization.
+
+### Operations and dispatch boundary
+
+Use the existing prepare, authorize, dispatch, refresh, inspect, explicit kill,
+revoke, context and account-freshness operations. Independent synthetic operator
+consent must bind the readiness fingerprint, account, exact intent, policy,
+session, database/owner epoch and expiry. A READY/MATCHED label or HTTP result is
+never a permit. Restart clears all opaque handles and requires fresh baseline
+evidence plus explicit operator enablement; it never rearms automatically.
+
+The fake dispatch lock order remains core -> transport -> adapter gate -> owner.
+Stop/revoke/context requests latch the existing stop signal before waiting for
+the core lock. After transport lock acquisition and the SQLite declaration commit,
+the inherited last-chance gate reevaluates readiness, authorization, deadline,
+session, policy, ownership, risk and stop state. The bridge's sent-list append is
+the **simulated handoff linearization point**. Work after that append, including
+HTTP parsing, cannot turn the attempt into definitely NOT_SENT or revoke it.
+Neither this local ordering nor SQLite is atomic with a future broker request.
+
+FakePaperHTTP.script accepts exact HTTPReply/HTTPFault tuples only. Responses may
+be authored after preparation reveals the stable client ID. It uses only
+SyntheticOrderHTTP and fixed dummy credentials in memory, never a loader or a
+caller credential. Hostile same-process monkeypatching/private calls remain
+outside the supported trust model. No actual broker acquisition is authenticated.
+
+### Evidence and financial semantics
+
+Every completed exchange retains immutable operation/order scope, request hash,
+safe HTTP result, acquisition instant, raw response hash when available, and
+validated normalized OrderView evidence. Invalid raw bodies and provider error
+text never enter SQLite. Hashes bind captured evidence, not external market truth.
+HTTP disposition applies to that HTTP request; it does not supersede the durable
+attempt's POTENTIALLY_SENT state. The BROKER marker contains these safe facts
+before final validation/DONE, so recovery can inspect interrupted observations.
+
+HTTP field validity, fake handoff, simulated lifecycle confirmation, durable DONE
+and reconciliation remain separate. New records explicitly bind the synthetic
+clock domain and broker event time; the original legacy replay view is described
+above. Neither claims that a real broker shares the fake clock. Initial
+submitted_at cannot precede handoff, including on the first recovery GET;
+broker timestamps/nanoseconds remain in the HTTP evidence. Follow-ups preserve
+broker identity, creation/submission times, nondecreasing update/fill quantities
+and unchanged averages at unchanged positive quantity. Existing fake lifecycle
+rules enforce terminal and partial transitions. Contradictions quarantine the
+order without discarding either HTTP record. Exact duplicate observations and
+zero/null unfilled averages remain compatible.
+
+Zero-fill open observations can confirm only a simulated order acknowledgement.
+Positive fills and terminal statuses remain financially uncertain: average price
+is not an exact fill-amount ledger, and missing fees are never fabricated as zero.
+Exact Decimal averages are retained; no fill amount is computed from them. Full
+cash and fee reservations remain held, including after cancellation/rejection.
+No local balance import, order settlement or automatic terminal release exists.
+
+### Crash and explicit query recovery
+
+| Last durable boundary | Recovery and supported next action | Reservations / repeat POST |
+| --- | --- | --- |
+| Before acceptance transaction | No accepted intent or remote handoff | No booked reservation; old handles invalid |
+| Acceptance PREPARED / before dispatch declaration | Same accepted identity and key; restart killed | Full cash/fee bound; fresh explicit authorization needed for an unsent intent |
+| Dispatch PREPARED declaration / no handoff proof | POTENTIALLY_SENT, never inferred NOT_SENT | Full bound; explicit client-ID GET allowed, no POST retry |
+| Fake acceptance / before BROKER commit | Original declaration survives; missing response is uncertain | Full bound; explicit GET, never blind resend |
+| BROKER commit / before validation or DONE | Replay safe HTTP evidence and inherited observation checks; no external call | Full bound; unsupported/malformed/contradictory records quarantined |
+| Partial/cancel query interrupted before BROKER | Previous evidence survives but prior confirmation becomes uncertain | Full bound; new work blocked |
+| Partial/cancel BROKER committed | Original and subsequent HTTP records survive; missing amount/fees stay uncertain | Full bound; no duplicate fill application or release |
+| SQLite transaction/commit failure | Process fenced; inspect only after successful reopen/replay | Conservative full bound; no volatile confirmation trusted |
+
+Reopen replays a private scripted bridge from recorded results, never the caller's
+fake server and never any HTTP socket. A fresh process may explicitly GET by client
+ID even if its retained sent-list is empty. A matching GET cannot invent missing
+local handoff evidence: it stays uncertain in that case. 404, stale observations,
+timeouts and other HTTP errors cannot prove an order absent or permit resubmission.
+Consistent open zero-fill evidence can resolve an ordinary timeout when a genuine
+retained fake handoff exists, while Kill Switch still requires explicit action.
+Unsupported states and contradictions have no automatic recovery contract.
+
+### Ownership and remaining gates
+
+Supported deployment assumption: one trusted Mac, one Paper account, one canonical
+registered database and one active execution process. Existing lifetime file lock,
+path/database identity and process epochs block cooperating same-database owners,
+ordinary copies at other paths and stale handles. They do not fence independent
+database registrations, hostile same-user replacement/rollback, backups restored
+at the canonical path or cross-host activity. Such ambiguity is unsupported and
+must remain administratively blocked; no account-wide fencing is claimed.
+
+Before real Paper POST: independent D5 integration audit; reviewed authenticated
+account/evidence bridge; a separately reviewed real handoff gate after blocking
+connection setup; durable remote query/recovery without network-on-replay; explicit
+operator authorization for network activation and one exact order; fee/settlement
+and snapshot synchronization evidence; operational ownership and emergency-stop
+procedures. No test count establishes those external guarantees.
+
 ## B3-D4: disabled Paper HTTP protocol and client-ID lookup
 
 `paper.order_http` implements the narrow wire codec, guarded JSON/order validation,

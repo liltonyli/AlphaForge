@@ -187,7 +187,7 @@ class FakeExecutionAdapter:
         account.__post_init__()
         limits.__post_init__()
         transport = FakeExecutionTransport() if transport is None else transport
-        check(type(transport) is FakeExecutionTransport)
+        self._check_transport(transport)
         self._gate = RLock()
         self._stops = Event()
         self._control = RLock()
@@ -213,6 +213,9 @@ class FakeExecutionAdapter:
         self._transport = transport
         self._risk = OfflinePaperCore(MockBroker(), limits, session_id=namespace, clock=self._now)
         self._risk.initialize_fresh(account)
+
+    def _check_transport(self, transport) -> None:
+        check(type(transport) is FakeExecutionTransport)
 
     def _now(self) -> datetime:
         try:
@@ -482,6 +485,10 @@ class FakeExecutionAdapter:
                 return result
             return self._observe(entry, response)
 
+    def _check_observation_order(self, response: FakeObservation, prior: FakeObservation) -> None:
+        """Default fake observations share the same authored event-time domain."""
+        check(response.occurred_at >= prior.occurred_at)
+
     @decimal_math
     def _observe(self, entry: _Entry, response: object) -> DispatchResult:
         try:
@@ -549,7 +556,7 @@ class FakeExecutionAdapter:
                 check(prior.broker_order_id == r.broker_order_id)
                 check(r.filled_quantity >= prior.filled_quantity)
                 if shared_clock and prior.clock_domain is FakeClockDomain.SHARED:
-                    check(r.occurred_at >= prior.occurred_at)
+                    self._check_observation_order(r, prior)
                 for attr in ("filled_notional", "fees"):
                     a, b = getattr(prior, attr), getattr(r, attr)
                     if a is not None:
