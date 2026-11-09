@@ -1,5 +1,116 @@
 # Paper observation and offline order core
 
+## B3-E3: Asset, quote and clock GET acquisition
+
+The compatibility checker optionally collects the exact assessment symbol's asset,
+latest quote and Paper market clock through `paper.market_evidence`. Default
+invocation is still offline; the original B3-E2 account/orders/positions-only mode
+is preserved. No authenticated request was executed during development. No local
+orders, SQLite, reservations, Kill Switch or execution permits are read or changed.
+
+The current official contracts were inspected on 2026-11-09 UTC:
+
+| Capture | Fixed GET endpoint | Mapping and limits |
+| --- | --- | --- |
+| Asset | [Paper `/v2/assets/{symbol}`](https://docs.alpaca.markets/us/reference/get-v2-assets-symbol_or_asset_id) | Exact requested symbol and canonical nonzero UUID; `class`, `status`, `tradable`, and only explicitly supplied `currency`/`price_increment` map to AssetEvidence |
+| Quote | [Market Data `/v2/stocks/{symbol}/quotes/latest`](https://docs.alpaca.markets/us/reference/stocklatestquotesingle-1) | Explicit `feed` and `currency=USD`; exact symbol, positive Decimal `quote.bp`/`quote.ap`, original RFC3339 `quote.t` |
+| Session | [Paper `/v2/clock`](https://docs.alpaca.markets/us/v1.1/reference/getclock-1) | Original `timestamp`, `is_open`, `next_open`, `next_close`; XNYS-derived current session bounds, separate from provider next-session fields |
+
+`MarketRequest` has no user URL, host or extra-parameter slot. It permits only GET,
+the existing five-symbol universe, and explicit typed SIP/IEX/delayed-SIP feeds.
+PaperEvidenceHTTP accepts only asset/clock requests; MarketDataHTTP accepts only
+quotes. Both use the existing verified-TLS, bounded two-megabyte read primitive,
+now shared with the old account/order/position transport. The primitive also
+checks fixed host/path pairs and exact parameter allowlists before connecting.
+No live host, redirect following, environment-proxy forwarding or automatic retry
+exists. The old public request enum/allowlist is unchanged. Custom transports and
+clocks are trusted Python test seams, not a sandbox.
+
+The approved loader is still called once, only after identity/context/opt-in
+validation. Its existing credential pair is used in separate fixed Paper and
+Market Data requests. Paper/account or historical-bar access does not establish
+latest SIP entitlement. HTTP 403 is reported as authorization_failed and stops
+subsequent market reads; there is no fallback credential, IEX or delayed feed.
+A successful explicit-feed response supports only that request's claimed feed,
+not independent verification of its content or future entitlements. IEX remains
+IEX, delayed SIP remains delayed, and both block existing SIP-only readiness.
+
+Missing asset identity/eligibility fields stay absent; missing currency or price
+increment is never inferred from symbol, asset class, price or another endpoint.
+The supported API shape may therefore remain INDETERMINATE even after a valid
+asset GET. Unsupported asset classes and malformed identities fail closed;
+inactive/nontradable/non-USD assets remain explicit restrictions. Missing quote
+sides/timestamps stay missing; zero, negative, nonfinite, crossed or financially
+nonrepresentable prices are rejected rather than rounded. Existing six-decimal
+readiness price precision remains unchanged.
+
+Each immutable, repr-redacted MarketCapture retains the existing evidence object,
+exact request/feed/currency, declared clock basis and original broker timestamp
+strings. Its `timestamp_ns()` exposes exact ordering without float conversion.
+EvidenceStamp retains acquisition start/end, fixed origin and SHA-256 of original
+response bytes. Broker strings are not overwritten by acquisition timestamps.
+The existing datetime readiness projection floors sub-microsecond fractions; this
+can conservatively expire a quote less than one microsecond early. Metadata is
+in memory only and is discarded by the public diagnostic workflow; there is no
+new artifact publisher, persistent capture, evidence codec or journal schema.
+Raw-body hashes and IMPORTED_UNVERIFIED stamps never authenticate vendor truth.
+
+Clock relationship defaults to UNVERIFIED. In this mode, original quote time is
+retained in capture metadata but `QuotationEvidence.quoted_at` stays absent, and
+SessionEvidence retains an unverified clock basis with no observation instant.
+The checker cannot certify freshness/open-state timing from incomparable clocks.
+The optional explicit `--market-clock-basis acquisition_utc` is an operator
+assumption of compatible UTC clocks, not a measurement of broker synchronization.
+It permits quote-time projection only when the exact broker nanoseconds do not
+exceed receipt, and session-time projection only when all three clock fields are
+present and the broker instant lies within its actual collection interval.
+Future quotes or skewed clock samples remain unverified instead of being silently
+clamped or assigned local time. Existing readiness handles supported quote age,
+capture freshness, policy expiry and session-boundary uncertainty.
+
+Session opening/closing bounds are explicitly derived from the configured XNYS
+calendar for the broker clock's New York civil date (or the acquisition date when
+the broker timestamp is missing, still unverified). `next_open` is checked as the
+next strictly future scheduled opening, including during an already-open session;
+it is never relabeled as today's opening. `next_close` is checked analogously.
+Known provider claims conflicting with this supported calendar contract are
+rejected, not repaired. Missing fields remain incomplete. This is a conservative
+mapping assumption tested offline, not proof that every live broker clock response
+uses identical boundary semantics. Weekends, holidays, DST and early closes are
+covered; captures crossing open/close or a civil-date transition retain existing
+Readiness uncertainty/blocking. No broker/local shared-clock guarantee is claimed.
+
+For future separate manual authorization, with the same reviewed assessment file
+and local identity pin described below:
+
+```sh
+PYTHONPATH=src uv run --offline --no-sync python -m alphaforge.paper.get_compatibility \
+  --allow-paper-get --paper-host paper-api.alpaca.markets \
+  --assessment-file /private/tmp/alphaforge-get-assessment.json \
+  --include-market-evidence --quote-feed sip
+```
+
+There is no implicit Market Data feed selection; the extra flag is required to
+extend the GET scope. Adding `--market-clock-basis acquisition_utc` separately
+declares the conditional clock assumption above. Without `--allow-paper-get`,
+even those flags load no identity, context or credentials and perform no network
+operation. Empty successful broker captures plus the three market reads require
+ten GETs (seven Paper account/orders/positions reads, two Paper asset/clock reads,
+one Market Data quote); additional order pages add requests.
+
+The existing Bridge receives only AssetEvidence, QuotationEvidence and
+SessionEvidence, without a parallel readiness/risk engine. Fees, settled available
+funds and local inventory remain `None`; there is no attempt to make READY.
+`market_checks` reports request/parsing PASS/FAIL/NOT_RUN, not financial approval.
+`missing_evidence` also preserves partially absent fields' categories. A market
+read failure stops further reads and the overall result is FAILED/ERROR, even if
+mapping the remaining missing inputs itself succeeds. Output contains only fixed
+diagnostic labels: no asset/account/order UUIDs, prices, balances, timestamps, raw
+responses, hashes or exception bodies. Trading authorization, reconciliation and
+atomicity remain false. Real response shapes, quote entitlements, clock skew,
+asset currency/increment provenance, fee/funds/local evidence and an independent
+Astra security review remain outstanding before later authorized use.
+
 ## B3-E2: manual Paper GET compatibility checker
 
 `python -m alphaforge.paper.get_compatibility` connects the existing read-only

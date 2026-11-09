@@ -3,12 +3,13 @@
 import hashlib
 import http.client
 import json
+import re
 import ssl
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Protocol
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from alphaforge.paper.readonly_models import (
     ORDER_TIMESTAMPS,
@@ -90,46 +91,97 @@ class PaperHTTPTransport:
             check(request.endpoint is Endpoint.ACCOUNT, ReadErrorCode.FORBIDDEN)
         else:
             _authorize(config)
-        connection = http.client.HTTPSConnection(
-            PAPER_HOST, timeout=config.connect_timeout, context=ssl.create_default_context()
+        params = request.parameters()
+        path = request.endpoint.value + ("?" + urlencode(params) if params else "")
+        return _get_https(PAPER_HOST, path, config)
+
+
+def _get_https(host: str, path: str, config: PaperReadConfig | PaperDiscoveryConfig):
+    """Shared bounded TLS GET primitive; callers validate exact query contracts first."""
+    check(
+        type(host) is str
+        and type(path) is str
+        and path.isascii()
+        and all(33 <= ord(c) <= 126 for c in path),
+        ReadErrorCode.FORBIDDEN,
+    )
+    parsed = urlsplit(path)
+    check(not (parsed.scheme or parsed.netloc or parsed.fragment), ReadErrorCode.FORBIDDEN)
+    symbols = "(?:" + "|".join(SYMBOLS) + ")"
+    allowed = (
+        host == PAPER_HOST
+        and (
+            parsed.path in {"/v2/account", "/v2/orders", "/v2/positions", "/v2/clock"}
+            or re.fullmatch("/v2/assets/" + symbols, parsed.path) is not None
         )
-        try:
-            connection.connect()
-            connection.sock.settimeout(config.read_timeout)
-            params = request.parameters()
-            path = request.endpoint.value + ("?" + urlencode(params) if params else "")
-            connection.request(
-                "GET",
-                path,
-                headers={
-                    "APCA-API-KEY-ID": config.credentials.key,
-                    "APCA-API-SECRET-KEY": config.credentials.secret,
-                    "Accept": "application/json",
-                    "Accept-Encoding": "identity",
-                },
+    ) or (
+        host == "data.alpaca.markets"
+        and re.fullmatch("/v2/stocks/" + symbols + "/quotes/latest", parsed.path) is not None
+    )
+    check(allowed, ReadErrorCode.FORBIDDEN)
+    try:
+        pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+        params = dict(pairs)
+        check(len(params) == len(pairs), ReadErrorCode.FORBIDDEN)
+        if host == "data.alpaca.markets":
+            check(
+                set(params) == {"feed", "currency"}
+                and params["feed"] in {"sip", "iex", "delayed_sip"}
+                and params["currency"] == "USD",
+                ReadErrorCode.FORBIDDEN,
             )
-            response = connection.getresponse()
-            # Discard error bodies/redirect locations; they can contain private identifiers.
-            if response.status != 200:
-                return response.status, b""
-            length = response.getheader("Content-Length")
-            if length is not None:
-                check(length.isascii() and length.isdecimal() and int(length) <= MAX_RESPONSE_BYTES)
-            body = response.read(MAX_RESPONSE_BYTES + 1)
-            check(len(body) <= MAX_RESPONSE_BYTES)
-            if length is not None:
-                check(len(body) == int(length))
-            return response.status, body
-        except ReadOnlyError:
-            raise
-        except TimeoutError:
-            raise ReadOnlyError(ReadErrorCode.TIMEOUT) from None
-        except ssl.SSLError:
-            raise ReadOnlyError(ReadErrorCode.TLS) from None
-        except (OSError, http.client.HTTPException):
-            raise ReadOnlyError(ReadErrorCode.CONNECTION) from None
-        finally:
-            connection.close()
+        elif parsed.path == "/v2/orders":
+            query = OrdersQuery(
+                OrderSelection(params["status"]),
+                tuple(params["symbols"].split(",")) if "symbols" in params else (),
+                params.get("side"),
+            )
+            canonical = ReadRequest(
+                Endpoint.ORDERS, query, params.get("after_order_id"), int(params["limit"])
+            ).parameters()
+            check(params == canonical, ReadErrorCode.FORBIDDEN)
+        else:
+            check(not params, ReadErrorCode.FORBIDDEN)
+    except (ValueError, KeyError):
+        raise ReadOnlyError(ReadErrorCode.FORBIDDEN) from None
+    connection = http.client.HTTPSConnection(
+        host, timeout=config.connect_timeout, context=ssl.create_default_context()
+    )
+    try:
+        connection.connect()
+        connection.sock.settimeout(config.read_timeout)
+        connection.request(
+            "GET",
+            path,
+            headers={
+                "APCA-API-KEY-ID": config.credentials.key,
+                "APCA-API-SECRET-KEY": config.credentials.secret,
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+            },
+        )
+        response = connection.getresponse()
+        # Discard error bodies/redirect locations; they can contain private identifiers.
+        if response.status != 200:
+            return response.status, b""
+        length = response.getheader("Content-Length")
+        if length is not None:
+            check(length.isascii() and length.isdecimal() and int(length) <= MAX_RESPONSE_BYTES)
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+        check(len(body) <= MAX_RESPONSE_BYTES)
+        if length is not None:
+            check(len(body) == int(length))
+        return response.status, body
+    except ReadOnlyError:
+        raise
+    except TimeoutError:
+        raise ReadOnlyError(ReadErrorCode.TIMEOUT) from None
+    except ssl.SSLError:
+        raise ReadOnlyError(ReadErrorCode.TLS) from None
+    except (OSError, http.client.HTTPException):
+        raise ReadOnlyError(ReadErrorCode.CONNECTION) from None
+    finally:
+        connection.close()
 
 
 def _json(body: bytes, credentials: Credentials) -> object:

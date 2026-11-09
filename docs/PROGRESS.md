@@ -1,5 +1,77 @@
 # Progress
 
+## B3-E3 — Paper asset, Market Data quote and clock acquisition, 2026-11-08
+
+Verified clean Darwin main/origin/main at
+`982b3a149fce070dc336538a8f731a406cf16dc2` and successful main CI for that exact
+commit. Read the project rules, execution design, GET/identity/credential contracts,
+bridge, readiness and related tests. Created `feature/b3e3-paper-market-evidence`.
+Consulted the official Paper asset, single-symbol latest quote and Paper clock
+references on 2026-11-09 UTC; see PAPER_TRADING for source links and mapping limits.
+
+Added `paper.market_evidence` with narrow immutable GET requests, separate fixed
+Paper and Market Data transports and an acquisition client bound to one assessment
+symbol and explicit SIP/IEX/delayed-SIP feed. Extracted the existing bounded TLS GET
+body into a shared private primitive, retaining timeouts, response bounds, TLS,
+no-proxy/no-redirect/no-retry behavior and guarded exact JSON. Added host/path/query
+pair validation, duplicate/unsupported parameter and control-character rejection.
+The old account/order/position request enum and API remain unchanged.
+
+Mapped only supported fields to the existing AssetEvidence, QuotationEvidence and
+SessionEvidence. Missing currency/increment, quote sides or broker times remain
+missing. No tick/currency, funds or fee assumption is synthesized. Explicit quote
+feed/currency request parameters are retained; a 403 stops collection without feed
+fallback. Unknown/restricted/invalid source data cannot become ready. Imported
+stamps, raw-byte hashes and independent acquisition intervals are preserved.
+The in-memory, repr-redacted MarketCapture holds original nanosecond broker strings
+and request/clock assumptions; no new readiness model, persistent artifact, codec
+or journal schema was added. Existing readiness datetime projections retain their
+microsecond limit without silently rounding financial values.
+
+Clock compatibility defaults to UNVERIFIED. A separately explicit acquisition_utc
+assumption permits conditional timestamp projection only when exact ordering fits
+the capture interval; skew/future samples stay unverified. XNYS-derived current
+session bounds are distinct from provider next_open/next_close. Supported next
+event and is_open semantics are checked, including weekends, holidays, DST and
+early close; contradictions are rejected and collection transitions stay subject
+to existing Readiness uncertainty. Fixed a weekend calendar-window end-bound issue
+found by the new authored numerical/calendar cases before final verification.
+
+Extended get_compatibility with explicit --include-market-evidence, mandatory feed
+and optional declared clock basis. Existing default-offline and broker-only modes
+remain intact. Additional reads feed the existing Bridge, while fees/funds/local
+inventory stay None. Failed acquisition produces a sanitized FAILED/ERROR result;
+valid but missing/unsupported evidence remains INDETERMINATE/BLOCKED. No READY is
+accepted, permit issued, Kill Switch changed, local accounting imported or SQLite
+opened. Actual extended dry-run returned OFFLINE/DRY_RUN, all NOT_RUN and false
+authorization/reconciliation/atomicity flags without credential or identity reads.
+
+Actual verification using the existing locked Python 3.12 environment:
+
+- **170 new synthetic cases**: exact method/host/path/query allowlists, TLS/proxy/
+  redirect traps, entitlement failures, no retries/fallback, malformed/duplicate JSON
+  and credentials, asset identity/restrictions/missing fields, Decimal precision,
+  SIP/IEX/delayed feed separation, original nanoseconds, clock ambiguity/rollback,
+  open/close transitions, DST/weekend/holiday/early close, metadata/Bridge mapping,
+  public-output/repr redaction and full CLI through fake GETs. Network, private
+  loaders, SQLite and execution methods are trapped.
+- Related market/compatibility/adapter/readiness/bridge/smoke/identity tests:
+  **934 passed**, 182 dependency deprecation warnings, 4.76s.
+- Complete regression: **2917 passed**, 2295 dependency deprecation warnings,
+  97.02s. All 2747 baseline tests are preserved unchanged; 106 additional warnings
+  arise from the new calendar cases in the same existing NumPy/calendar family.
+- Ruff lint passed; Ruff format check: **119 files already formatted**.
+  `git diff --check`, AST and documentation checks passed.
+
+Updated PAPER_TRADING and PAPER_EXECUTION_DESIGN with source-field attribution,
+timestamp/clock assumptions, explicit commands and limitations. No dependencies,
+ledger, strategy, SQLite implementation, reservation, execution permit, historical
+admission gate or real order backend changed. No .env/authentic credential access,
+Alpaca request, order, purchase, persistent authentic capture, push, PR or merge.
+Real response shape/field availability, SIP entitlement, broker clock semantics,
+skew and independent Astra review remain external requirements. No independent
+audit approval, authenticated compatibility or real Paper readiness is claimed.
+
 ## B3-E2 — manual Paper GET compatibility checker, 2026-11-08
 
 Verified clean Darwin main, local origin/main and the GitHub main ref at
