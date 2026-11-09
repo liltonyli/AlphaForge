@@ -23,6 +23,11 @@ class EvidenceKind(StrEnum):
     IMPORTED_UNVERIFIED = "imported_unverified"
 
 
+class SessionClockBasis(StrEnum):
+    ACQUISITION_UTC = "acquisition_utc"
+    UNVERIFIED = "unverified"
+
+
 class ReadinessCode(StrEnum):
     PREREQUISITES_MET = "scoped_prerequisites_met"
     INVALID = "invalid_or_contradictory_input"
@@ -44,6 +49,7 @@ class ReadinessCode(StrEnum):
     QUOTE = "quotation_not_eligible"
     FEES = "fee_bound_not_supported"
     SESSION = "session_or_deadline_not_eligible"
+    SESSION_TIME = "session_observation_time_ambiguous"
     RISK = "risk_limit_exceeded"
 
 
@@ -150,13 +156,19 @@ class QuotationEvidence:
 
 @dataclass(frozen=True, repr=False)
 class SessionEvidence:
-    """Reviewed session facts; not an assumed translation of vendor date fields."""
+    """State observed in an explicit clock domain, bounded by its capture interval.
+
+    ACQUISITION_UTC asserts an acquisition-side observation instant, not that a
+    vendor clock has been synchronized or that public evidence is authenticated.
+    """
 
     session_date: str
     opens_at: datetime | None
     closes_at: datetime | None
     market_open: bool | None
     stamp: EvidenceStamp | None
+    observed_at: datetime | None
+    clock_basis: SessionClockBasis | None
 
     def __post_init__(self):
         check(type(self.session_date) is str)
@@ -164,6 +176,9 @@ class SessionEvidence:
         _optional(self.opens_at, utc_time)
         _optional(self.closes_at, utc_time)
         _optional(self.market_open, _bool)
+        _optional(self.observed_at, utc_time)
+        if self.clock_basis is not None:
+            check(type(self.clock_basis) is SessionClockBasis)
         if self.opens_at is not None and self.closes_at is not None:
             check(self.opens_at < self.closes_at)
         _stamp(self.stamp)

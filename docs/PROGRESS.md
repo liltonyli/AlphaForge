@@ -1,5 +1,58 @@
 # Progress
 
+## B3-D2 audit remediation — session observation and complete findings, 2026-11-08
+
+Started clean on macOS branch `feature/b3d2-paper-readiness` at audited commit
+`3a44aefa3ec29d699b0db7cb25a3b2395d5ffe8d`. The Medium session-boundary finding
+and Low diagnostic-completeness finding were reproduced before production edits:
+four new regression cases failed, with pre-open evidence incorrectly yielding READY
+and the three known-blocker/missing-field cases yielding only INDETERMINATE.
+
+SessionEvidence now requires an explicit observation instant and typed clock basis.
+Acquisition-clock observations must lie within their capture intervals. The
+evaluator checks observation and evaluation separately against XNYS. Definite
+state contradictions block; open/close, early-close and New York date transitions
+during acquisition are indeterminate; missing/unverified clocks cannot support
+READY. Incompatible observation intervals/schedules are errors. This does not
+authenticate imported clocks or presume synchronized vendor timestamps.
+
+Independent safety fields now retain known restrictions, unresolved work,
+reservations and other supported contradictions alongside missing-field findings.
+ERROR > BLOCKED > INDETERMINATE > READY precedence and deterministic fixed-code
+reporting are preserved. Monetary comparisons do not invent missing currency or
+unsupported fee semantics. Fingerprint domain paper-readiness-v2 binds the new
+session fields; old reports need explicit reevaluation. No storage migration.
+
+Using the original independently authored synthetic audit inputs against the old
+and new evaluator confirmed READY -> BLOCKED for the pre-open claim and
+INDETERMINATE -> BLOCKED (with missing findings retained) for all three diagnostic
+cases. The sole existing fixture update supplies the new explicit session fields;
+existing assertions and risk behavior are preserved.
+
+Final verification against unchanged implementation source:
+
+- **64 added cases**, preserving all original readiness assertions (42 test
+  functions verified unchanged by AST comparison) and all 2092 baseline cases.
+  Coverage includes boundary/DST/early-close/date transitions, clock ambiguity and
+  precision, independent quote/session freshness, combined known blockers and
+  missing fields, expiry and no implicit execution authority. The existing
+  synthetic input fixture supplies the two newly required session fields.
+- Focused readiness/core/fake suite: **500 passed, 53 warnings, 1.68 seconds**.
+- Full offline regression: **2156 passed, 2162 warnings, 75.10 seconds** using
+  `PYTHONPATH=src uv run --offline --no-sync python -m pytest -q` with the existing
+  environment and committed lockfile. Warnings are existing exchange_calendars/
+  NumPy generic-timedelta deprecations, including 36 additional occurrences from
+  the new calendar cases; none were suppressed.
+- Independent baseline/current risk comparison: **1296 combinations**, identical
+  allowed/fixed rejection outcomes. The risk/core source is unchanged in this fix.
+- Ruff lint/format passed (**104 Python files**); whitespace, six-file scope and
+  documentation relative-link/fence checks passed.
+
+Changes are confined to readiness implementation/models/tests and these three
+documents. No credentials, Alpaca calls, SQLite or reservation/order/Kill Switch
+mutations, financial ledger or historical-admission changes, push, PR or merge.
+Independent re-review is still required; implementation tests are not audit approval.
+
 ## B3-D2 — offline Paper evidence and readiness contracts, 2026-11-08
 
 Started clean on macOS main `3aafad1c53ed4ffbd89e5ef94958bef6fba74c2b`, with local

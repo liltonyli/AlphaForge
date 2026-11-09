@@ -18,7 +18,12 @@ freshness, sequence, lifecycle and stop guards. There is no new financial ledger
 | ERROR | Malformed or contradictory inputs invalidate the assessment |
 
 Priority is ERROR > BLOCKED > INDETERMINATE > READY. No positive finding survives
-an invalid assessment. `ReadinessReport` is frozen, deterministic and deliberately
+an invalid assessment. Missing fields do not suppress independently known facts:
+an unknown inventory-completeness flag plus a known cash reserve retains both
+INDETERMINATE/missing and BLOCKED/overlap findings. The same applies to known
+unresolved work, restrictions, quote quality and attributable financial facts.
+Comparisons requiring unknown currency or semantics are not manufactured.
+`ReadinessReport` is frozen, deterministic and deliberately
 cannot be used as a truth-value authorization check. Its JSON contains fixed codes,
 policy version, evaluation/expiry times, evidence kind and a SHA-256 context
 fingerprint, not raw account IDs, orders, balances or quote data. The fingerprint
@@ -41,7 +46,7 @@ provenance. Frozen records revalidate nested existing models during assessment.
 | BrokerCapture | Existing Observation with endpoint-specific validated records, matching acquisition interval and explicit completion assertion |
 | AssetEvidence | Exact symbol/security UUID, active/tradable US equity, USD and reviewed price increment; no assumed mapping from absent asset API fields |
 | QuotationEvidence | Exact symbol, positive bid/ask, quote event time, SIP feed, non-delayed unadjusted current-quote semantics and approved market-data provenance |
-| SessionEvidence | Explicit dated regular-session open/close, broker-open claim and provenance; XNYS independently validates schedule/holidays/early closes/DST |
+| SessionEvidence | Dated regular-session open/close, broker-open claim, provenance, explicit observed_at and SessionClockBasis; XNYS validates both observation and evaluation times |
 | FeeEvidence | Explicit USD nonnegative total-charge upper bound within the intent's fee budget, with the policy-approved source reference; never an inferred realized zero fee |
 | FundsEvidence | Matching account and supported settled/unlevered spendable-cash amount; separately attributed and policy-bound; never copied from cash or margin buying power without evidence |
 | LocalReadinessEvidence | Matching account/revision, complete inventory/recovery, Kill Switch ON, empty outstanding/unresolved/adjustment IDs and explicitly zero cash/fee/share reservations |
@@ -82,6 +87,40 @@ and order/position account brackets must match the account capture hash. Changed
 or absent brackets block. Policy must explicitly accept this bounded non-atomic
 scope; equal hashes still cannot prove absence of hidden intermediate activity.
 Broker and local clocks are not treated as perfectly synchronized execution clocks.
+
+### Session observation time (audit remediation)
+
+`SessionEvidence.observed_at` and `clock_basis` are required constructor arguments;
+unknown values must explicitly be None. No observation instant is inferred from
+evaluation time, capture completion or an unreviewed vendor timestamp.
+`SessionClockBasis.ACQUISITION_UTC` asserts that the state observation is attributable
+to the acquisition clock and lies in the closed interval [started_at, completed_at].
+Offset-aware representations compare as instants. This is a supplied clock-basis
+claim, not authentication, measured vendor clock skew or an execution-clock guarantee.
+An unconverted/uncertain vendor clock uses UNVERIFIED and cannot support READY.
+
+| Evidence situation | Session finding |
+| --- | --- |
+| Stable acquisition interval; open-state claim contradicts XNYS at observed_at | BLOCKED |
+| Interval crosses open/close (start < boundary <= end), including early close, or a New York date boundary | INDETERMINATE/session observation time ambiguous |
+| Missing observation instant, capture interval or clock basis; UNVERIFIED clock | INDETERMINATE |
+| Acquisition-clock observation outside its capture interval; contradictory supplied schedule | ERROR |
+| Evaluation outside the eligible session, explicit closed-state claim, or invalid deadline | BLOCKED independently of observation ambiguity |
+
+Calendar open is inclusive and close exclusive. A capture beginning exactly at
+open can pass; one beginning before and ending exactly at open is ambiguous.
+Even a nominated observation at open does not establish stable acquisition across
+that transition. Current-session eligibility is checked separately against XNYS;
+evaluation after open never repairs a contradictory pre-open observation.
+Holiday, DST and early-close schedules use the configured XNYS calendar. Findings
+are accumulated before precedence is applied, so a closed evaluation can yield
+BLOCKED while retaining a transition-ambiguity finding. Quote freshness and
+pre-open quote restrictions are independent and the original expiry bounds remain.
+
+The context fingerprint domain is now paper-readiness-v2 and includes both new
+session fields. Old reports require reevaluation with explicit session-time inputs;
+there is no implicit timestamp upgrade. Report JSON layout remains schema version 1;
+no SQLite schema or stored execution evidence is migrated.
 
 Readiness expires at the earliest of policy TTL, request deadline, each evidence
 start plus maximum age, quote time plus quote maximum age, and XNYS close minus

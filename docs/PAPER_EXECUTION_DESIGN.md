@@ -29,6 +29,18 @@ capture intervals, identity bindings, supported semantics and XNYS session facts
 It never marks imported responses authenticated or treats vendor clocks as the
 Fake adapter's SHARED simulation clock.
 
+The readiness audit remediation requires an explicit session observation instant
+and clock basis, bounded by its own capture interval. A pre-open capture claiming
+open cannot become valid through a later evaluation. XNYS open/close, early-close
+and New York date transitions during acquisition produce an ambiguity finding;
+missing or unverified clock evidence cannot support READY. Definite state conflicts
+block, while structurally contradictory time/schedule evidence is ERROR. Eligibility
+at evaluation time remains an independent gate. See the session-time table in
+[Paper Trading](PAPER_TRADING.md#session-observation-time-audit-remediation).
+Known blocking facts must remain in findings even alongside missing fields.
+The versioned readiness fingerprint binds these additional inputs; prior reports
+are not implicitly upgraded. No authorization or execution interface is added.
+
 Explicit policy acceptance permits only bounded, stable-bracket, quiescent
 non-atomic evidence to satisfy the narrow assessment. Reports remain `atomic=false`
 and `trading_authorized=false`. Equal account hashes do not establish an atomic

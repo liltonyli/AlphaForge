@@ -15,6 +15,7 @@ from alphaforge.paper.readiness_models import (
     ReadinessPolicy,
     ReadinessReport,
     ReadinessRequest,
+    SessionClockBasis,
 )
 from alphaforge.paper.readiness_models import (
     ReadinessCode as C,
@@ -103,7 +104,7 @@ def assess_readiness(
             value.__post_init__()
         version = policy.version
         # Reuse reconciliation's type-preserving dataclass fingerprint; no default=str.
-        fingerprint = _hash(("paper-readiness-v1", request, evidence, policy))
+        fingerprint = _hash(("paper-readiness-v2", request, evidence, policy))
         expirations.extend((now + policy.readiness_ttl, request.deadline))
         intent = request.intent
         if (
@@ -235,7 +236,7 @@ def assess_readiness(
             source("local", local.stamp, "local-inventory", "offline-local-inventory")
             if local.account_id != request.expected_account_id:
                 add("local", O.BLOCKED, C.IDENTITY)
-            missing_local = missing(
+            missing(
                 "local",
                 (
                     local.inventory_complete,
@@ -249,21 +250,23 @@ def assess_readiness(
                     local.pending_adjustments,
                 ),
             )
-            if not missing_local:
-                if not (
-                    local.inventory_complete
-                    and local.recovery_complete
-                    and local.kill_switch_enabled
-                ):
-                    add("local", O.BLOCKED, C.LOCAL)
-                if (
-                    local.outstanding_order_ids
-                    or local.unresolved_order_ids
-                    or local.pending_adjustments
-                ):
-                    add("local", O.BLOCKED, C.ACTIVITY)
-                if local.reserved_cash or local.reserved_fees or local.reserved_shares:
-                    add("local", O.BLOCKED, C.OVERLAP)
+            if any(
+                v is False
+                for v in (
+                    local.inventory_complete,
+                    local.recovery_complete,
+                    local.kill_switch_enabled,
+                )
+            ):
+                add("local", O.BLOCKED, C.LOCAL)
+            if (
+                local.outstanding_order_ids
+                or local.unresolved_order_ids
+                or local.pending_adjustments
+            ):
+                add("local", O.BLOCKED, C.ACTIVITY)
+            if local.reserved_cash or local.reserved_fees or local.reserved_shares:
+                add("local", O.BLOCKED, C.OVERLAP)
 
         asset = evidence.asset
         if asset is not None:
@@ -272,7 +275,7 @@ def assess_readiness(
             )
             if asset.symbol != intent.request.symbol:
                 add("asset", O.ERROR, C.INVALID)
-            if not missing(
+            missing(
                 "asset",
                 (
                     asset.asset_id,
@@ -282,16 +285,22 @@ def assess_readiness(
                     asset.tradable,
                     asset.price_increment,
                 ),
+            )
+            if any(
+                value is not None and value != expected
+                for value, expected in (
+                    (asset.asset_class, "us_equity"),
+                    (asset.currency, "USD"),
+                    (asset.status, "active"),
+                    (asset.tradable, True),
+                )
             ):
-                if (asset.asset_class, asset.currency, asset.status, asset.tradable) != (
-                    "us_equity",
-                    "USD",
-                    "active",
-                    True,
-                ):
-                    add("asset", O.BLOCKED, C.RESTRICTED)
-                if intent.limit_price % asset.price_increment != 0:
-                    add("asset", O.BLOCKED, C.ORDER)
+                add("asset", O.BLOCKED, C.RESTRICTED)
+            if (
+                asset.price_increment is not None
+                and intent.limit_price % asset.price_increment != 0
+            ):
+                add("asset", O.BLOCKED, C.ORDER)
 
         quote = evidence.quotation
         if quote is not None:
@@ -303,7 +312,7 @@ def assess_readiness(
             )
             if quote.symbol != intent.request.symbol:
                 add("quotation", O.ERROR, C.INVALID)
-            if not missing(
+            missing(
                 "quotation",
                 (
                     quote.bid,
@@ -313,20 +322,27 @@ def assess_readiness(
                     quote.delayed,
                     quote.price_basis,
                 ),
-            ):
+            )
+            if quote.quoted_at is not None:
                 check(quote.quoted_at <= now)
                 if quote.stamp is not None:
                     check(quote.quoted_at <= quote.stamp.completed_at)
                 expirations.append(quote.quoted_at + policy.max_quote_age)
                 if now >= expirations[-1]:
                     add("quotation", O.BLOCKED, C.STALE)
-                if (policy.quote_provider, quote.feed, quote.delayed, quote.price_basis) != (
-                    "alpaca-market-data",
-                    policy.quote_feed,
-                    False,
-                    "unadjusted_current_quote",
-                ) or policy.quote_feed != "sip":
-                    add("quotation", O.BLOCKED, C.QUOTE)
+            if (
+                policy.quote_provider != "alpaca-market-data"
+                or policy.quote_feed != "sip"
+                or any(
+                    value is not None and value != expected
+                    for value, expected in (
+                        (quote.feed, policy.quote_feed),
+                        (quote.delayed, False),
+                        (quote.price_basis, "unadjusted_current_quote"),
+                    )
+                )
+            ):
+                add("quotation", O.BLOCKED, C.QUOTE)
 
         fees = evidence.fees
         if fees is not None:
@@ -336,59 +352,93 @@ def assess_readiness(
                 "approved-fee-policy",
                 policy.fee_policy_reference,
             )
-            if not missing("fees", (fees.total_upper_bound, fees.currency, fees.semantics)):
-                if (
-                    fees.currency != "USD"
-                    or fees.semantics != "nonnegative_total_charge_upper_bound"
-                    or fees.total_upper_bound > intent.fee_budget
-                ):
-                    add("fees", O.BLOCKED, C.FEES)
+            missing("fees", (fees.total_upper_bound, fees.currency, fees.semantics))
+            if (
+                fees.currency not in (None, "USD")
+                or fees.semantics not in (None, "nonnegative_total_charge_upper_bound")
+                or (
+                    fees.currency == "USD"
+                    and fees.semantics == "nonnegative_total_charge_upper_bound"
+                    and fees.total_upper_bound is not None
+                    and fees.total_upper_bound > intent.fee_budget
+                )
+            ):
+                add("fees", O.BLOCKED, C.FEES)
 
         funds = evidence.funds
         if funds is not None:
             source("funds", funds.stamp, "reviewed-cash-evidence", policy.funds_reference)
             if funds.account_id != request.expected_account_id:
                 add("funds", O.BLOCKED, C.IDENTITY)
-            if not missing("funds", (funds.spendable_cash, funds.currency, funds.semantics)):
-                if (funds.currency, funds.semantics) != ("USD", "settled_unlevered_available_cash"):
-                    add("funds", O.INDETERMINATE, C.PROVENANCE)
-                if account is not None:
-                    check(funds.spendable_cash <= account.cash)
+            missing("funds", (funds.spendable_cash, funds.currency, funds.semantics))
+            if funds.currency not in (None, "USD") or funds.semantics not in (
+                None,
+                "settled_unlevered_available_cash",
+            ):
+                add("funds", O.INDETERMINATE, C.PROVENANCE)
+            if account is not None and funds.currency == "USD" and funds.spendable_cash is not None:
+                if funds.spendable_cash > account.cash:
+                    add("funds", O.ERROR, C.INVALID)
 
         session = evidence.session
         if session is not None:
             source("session", session.stamp, "alpaca-paper", PAPER_ORIGIN + "/v2/clock")
-            if not missing("session", (session.opens_at, session.closes_at, session.market_open)):
-                day = date.fromisoformat(session.session_date)
-                calendar = xcals.get_calendar(
-                    "XNYS", start=day - timedelta(days=7), end=day + timedelta(days=7)
-                )
-                if not calendar.is_session(session.session_date):
+            missing(
+                "session",
+                (
+                    session.opens_at,
+                    session.closes_at,
+                    session.market_open,
+                    session.observed_at,
+                    session.clock_basis,
+                ),
+            )
+            time_known = (
+                session.clock_basis is SessionClockBasis.ACQUISITION_UTC
+                and session.observed_at is not None
+                and session.stamp is not None
+            )
+            if not time_known:
+                add("session", O.INDETERMINATE, C.SESSION_TIME)
+            else:
+                check(session.stamp.started_at <= session.observed_at <= session.stamp.completed_at)
+            day = date.fromisoformat(session.session_date)
+            calendar = xcals.get_calendar(
+                "XNYS", start=day - timedelta(days=7), end=day + timedelta(days=7)
+            )
+            if not calendar.is_session(session.session_date):
+                add("session", O.BLOCKED, C.SESSION)
+            else:
+                opens = calendar.session_open(session.session_date).to_pydatetime()
+                closes = calendar.session_close(session.session_date).to_pydatetime()
+                for supplied, actual in ((session.opens_at, opens), (session.closes_at, closes)):
+                    if supplied is not None and supplied != actual:
+                        add("session", O.ERROR, C.INVALID)
+                cutoff = closes - policy.session_buffer
+                expirations.append(cutoff)
+                if (
+                    session.market_open is False
+                    or not (opens <= now < cutoff)
+                    or request.deadline > cutoff
+                    or now.astimezone(ZoneInfo("America/New_York")).date() != day
+                ):
                     add("session", O.BLOCKED, C.SESSION)
-                else:
-                    check(
-                        session.opens_at
-                        == calendar.session_open(session.session_date).to_pydatetime()
-                    )
-                    check(
-                        session.closes_at
-                        == calendar.session_close(session.session_date).to_pydatetime()
-                    )
-                    cutoff = session.closes_at - policy.session_buffer
-                    expirations.append(cutoff)
+                if time_known:
+                    start, end = session.stamp.started_at, session.stamp.completed_at
+                    # Closed capture intervals crossing a boundary cannot attest a
+                    # stable state, even if the nominated observation instant is open.
                     if (
-                        not session.market_open
-                        or not (session.opens_at <= now < cutoff)
-                        or request.deadline > cutoff
-                        or now.astimezone(ZoneInfo("America/New_York")).date() != day
+                        any(start < boundary <= end for boundary in (opens, closes))
+                        or start.astimezone(ZoneInfo("America/New_York")).date()
+                        != end.astimezone(ZoneInfo("America/New_York")).date()
                     ):
-                        add("session", O.BLOCKED, C.SESSION)
-                    if (
-                        quote is not None
-                        and quote.quoted_at is not None
-                        and quote.quoted_at < session.opens_at
-                    ):
-                        add("quotation", O.BLOCKED, C.QUOTE)
+                        add("session", O.INDETERMINATE, C.SESSION_TIME)
+                    elif session.market_open is not None:
+                        observed_open = opens <= session.observed_at < closes
+                        if session.market_open != observed_open:
+                            add("session", O.BLOCKED, C.SESSION)
+                if quote is not None and quote.quoted_at is not None and quote.quoted_at < opens:
+                    add("quotation", O.BLOCKED, C.QUOTE)
 
         if stamps:
             kinds = {s.kind for s in stamps}

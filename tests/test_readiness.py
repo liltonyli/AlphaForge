@@ -29,6 +29,7 @@ from alphaforge.paper.readiness_models import (
     ReadinessEvidence,
     ReadinessPolicy,
     ReadinessRequest,
+    SessionClockBasis,
     SessionEvidence,
 )
 from alphaforge.paper.readiness_models import (
@@ -153,6 +154,8 @@ def inputs():
             datetime(2026, 11, 10, 21, tzinfo=UTC),
             True,
             stamp("alpaca-paper", PAPER + "/v2/clock"),
+            END,
+            SessionClockBasis.ACQUISITION_UTC,
         ),
         FeeEvidence(
             D(".75"),
@@ -788,3 +791,277 @@ def test_readiness_context_binds_numeric_representations_and_scope(inputs):
     assert a.outcome == b.outcome == O.READY_FOR_FUTURE_AUTHORIZATION
     assert a.context_fingerprint != b.context_fingerprint  # Exact captured representation.
     assert not readiness_is_current(a, r, e, replace(p, cash_budget=D("2000.0")), evaluated_at=NOW)
+
+
+def test_audit_preopen_claim_cannot_become_ready_after_open(inputs):
+    now = datetime(2026, 11, 12, 14, 30, 2, tzinfo=UTC)
+    r, e, p = translated(inputs, now - NOW)
+    opens = now.replace(second=0)
+    e = replace(
+        e,
+        session=replace(
+            e.session,
+            session_date="2026-11-12",
+            opens_at=opens,
+            closes_at=opens.replace(hour=21, minute=0),
+            observed_at=opens - timedelta(seconds=1),
+            stamp=replace(
+                e.session.stamp,
+                started_at=opens - timedelta(seconds=2),
+                completed_at=opens - timedelta(seconds=1),
+            ),
+        ),
+    )
+    result = assess((r, e, p), at=now)
+    assert result.outcome is O.BLOCKED
+    assert not readiness_is_current(result, r, e, p, evaluated_at=now)
+
+
+@pytest.mark.parametrize(
+    "field,changes,code",
+    [
+        ("local", {"inventory_complete": None, "reserved_cash": D(100)}, C.OVERLAP),
+        ("local", {"reserved_cash": None, "unresolved_order_ids": ("uncertain",)}, C.ACTIVITY),
+        ("asset", {"asset_id": None, "tradable": False}, C.RESTRICTED),
+    ],
+)
+def test_audit_missing_fields_preserve_known_blocking_facts(inputs, field, changes, code):
+    result = assess(changed(inputs, field, **changes))
+    assert result.outcome is O.BLOCKED
+    assert (field, O.INDETERMINATE, C.MISSING) in {
+        (f.subject, f.outcome, f.code) for f in result.findings
+    }
+    assert (field, O.BLOCKED, code) in {(f.subject, f.outcome, f.code) for f in result.findings}
+
+
+def session_boundary_inputs(inputs, day, opens, closes, at):
+    """Hand-authored XNYS UTC boundaries; no calendar-derived test oracle."""
+    opened = datetime.fromisoformat(day + "T" + opens + ":00+00:00")
+    closed = datetime.fromisoformat(day + "T" + closes + ":00+00:00")
+    now = (opened if at == "open" else closed) + timedelta(seconds=2)
+    r, e, p = translated(inputs, now - NOW)
+    e = replace(
+        e,
+        session=replace(e.session, session_date=day, opens_at=opened, closes_at=closed),
+    )
+    return r, e, p, now
+
+
+@pytest.mark.parametrize(
+    "day,opens,closes",
+    [
+        ("2026-03-06", "14:30", "21:00"),
+        ("2026-03-09", "13:30", "20:00"),
+        ("2026-10-30", "13:30", "20:00"),
+        ("2026-11-06", "14:30", "21:00"),
+        ("2026-11-12", "14:30", "21:00"),
+        ("2026-11-27", "14:30", "18:00"),
+    ],
+)
+@pytest.mark.parametrize("boundary", ["open", "close"])
+def test_capture_crossing_calendar_boundary_is_ambiguous(inputs, day, opens, closes, boundary):
+    r, e, p, now = session_boundary_inputs(inputs, day, opens, closes, boundary)
+    point = e.session.opens_at if boundary == "open" else e.session.closes_at
+    e = replace(
+        e,
+        session=replace(
+            e.session,
+            observed_at=point,
+            stamp=replace(
+                e.session.stamp,
+                started_at=point - timedelta(seconds=1),
+                completed_at=point + timedelta(seconds=1),
+            ),
+        ),
+    )
+    result = assess((r, e, p), at=now)
+    assert result.outcome is (O.INDETERMINATE if boundary == "open" else O.BLOCKED)
+    assert any(f.code is C.SESSION_TIME and f.outcome is O.INDETERMINATE for f in result.findings)
+    assert not any(f.outcome is O.ERROR for f in result.findings)
+
+
+@pytest.mark.parametrize(
+    "start_us,end_us,observed_us,outcome",
+    [
+        (-1, 0, 0, O.INDETERMINATE),
+        (0, 0, 0, O.READY_FOR_FUTURE_AUTHORIZATION),
+        (0, 1, 1, O.READY_FOR_FUTURE_AUTHORIZATION),
+        (-2, -1, -1, O.BLOCKED),
+    ],
+)
+def test_precise_open_boundary_and_stable_capture_semantics(
+    inputs, start_us, end_us, observed_us, outcome
+):
+    r, e, p, now = session_boundary_inputs(inputs, "2026-11-12", "14:30", "21:00", "open")
+    point = e.session.opens_at
+    e = replace(
+        e,
+        session=replace(
+            e.session,
+            observed_at=point + timedelta(microseconds=observed_us),
+            stamp=replace(
+                e.session.stamp,
+                started_at=point + timedelta(microseconds=start_us),
+                completed_at=point + timedelta(microseconds=end_us),
+            ),
+        ),
+    )
+    assert assess((r, e, p), at=now).outcome is outcome
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"observed_at": None},
+        {"clock_basis": None},
+        {"clock_basis": SessionClockBasis.UNVERIFIED},
+        {"stamp": None},
+    ],
+)
+def test_missing_or_unverified_session_time_cannot_borrow_evaluation_time(inputs, changes):
+    result = assess(changed(inputs, "session", **changes))
+    assert result.outcome is O.INDETERMINATE
+    assert any(f.code is C.SESSION_TIME for f in result.findings)
+
+
+@pytest.mark.parametrize("at", [START - timedelta(microseconds=1), END + timedelta(microseconds=1)])
+def test_session_observation_outside_its_capture_is_error(inputs, at):
+    assert assess(changed(inputs, "session", observed_at=at)).outcome is O.ERROR
+
+
+def test_session_observation_timezone_preserves_the_same_instant(inputs):
+    from zoneinfo import ZoneInfo
+
+    r, e, p = changed(inputs, "session", observed_at=END.astimezone(ZoneInfo("America/New_York")))
+    assert assess((r, e, p)).outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+
+
+@pytest.mark.parametrize("field", ["quotation", "session"])
+def test_independent_quote_and_session_freshness(inputs, field):
+    r, e, p = inputs
+    value = getattr(e, field)
+    changes = {"stamp": replace(value.stamp, started_at=NOW - timedelta(seconds=31))}
+    if field == "quotation":
+        changes["quoted_at"] = NOW - timedelta(seconds=11)
+    e = replace(e, **{field: replace(value, **changes)})
+    result = assess((r, e, p))
+    assert result.outcome is O.BLOCKED
+    assert any(f.subject == field and f.code is C.STALE for f in result.findings)
+
+
+@pytest.mark.parametrize(
+    "missing_field,blocking_field,value,code",
+    [
+        (missing, blocking, value, code)
+        for missing in (
+            "inventory_complete",
+            "recovery_complete",
+            "kill_switch_enabled",
+            "outstanding_order_ids",
+            "unresolved_order_ids",
+            "reserved_cash",
+            "reserved_fees",
+            "reserved_shares",
+            "pending_adjustments",
+        )
+        for blocking, value, code in (
+            ("reserved_cash", D(100), C.OVERLAP),
+            ("unresolved_order_ids", ("uncertain",), C.ACTIVITY),
+            ("kill_switch_enabled", False, C.LOCAL),
+        )
+        if missing != blocking
+    ],
+)
+def test_independent_local_findings_are_complete(
+    inputs, missing_field, blocking_field, value, code
+):
+    result = assess(changed(inputs, "local", **{missing_field: None, blocking_field: value}))
+    assert result.outcome is O.BLOCKED
+    assert {C.MISSING, code} <= {f.code for f in result.findings if f.subject == "local"}
+
+
+@pytest.mark.parametrize(
+    "field,changes,code",
+    [
+        ("asset", {"asset_id": None, "status": "inactive"}, C.RESTRICTED),
+        ("asset", {"price_increment": None, "asset_class": "crypto"}, C.RESTRICTED),
+        ("asset", {"asset_id": None, "price_increment": D(".03")}, C.ORDER),
+        ("quotation", {"bid": None, "feed": "iex"}, C.QUOTE),
+        ("quotation", {"bid": None, "quoted_at": NOW - timedelta(seconds=11)}, C.STALE),
+        ("fees", {"total_upper_bound": None, "currency": "EUR"}, C.FEES),
+    ],
+)
+def test_other_known_restrictions_survive_missing_fields(inputs, field, changes, code):
+    result = assess(changed(inputs, field, **changes))
+    assert result.outcome is O.BLOCKED
+    assert {C.MISSING, code} <= {f.code for f in result.findings if f.subject == field}
+
+
+def test_multiple_missing_blocking_and_error_findings_remain_deterministic(inputs):
+    r, e, p = inputs
+    e = replace(
+        e,
+        local=replace(
+            e.local,
+            inventory_complete=None,
+            reserved_cash=D(100),
+            unresolved_order_ids=("uncertain",),
+            kill_switch_enabled=False,
+        ),
+        asset=replace(e.asset, asset_id=None, tradable=False),
+        funds=replace(e.funds, spendable_cash=D(2001), semantics=None),
+    )
+    result = assess((r, e, p))
+    assert result.outcome is O.ERROR
+    assert {C.MISSING, C.OVERLAP, C.ACTIVITY, C.LOCAL, C.RESTRICTED, C.INVALID} <= {
+        f.code for f in result.findings
+    }
+    assert not any(f.outcome is O.READY_FOR_FUTURE_AUTHORIZATION for f in result.findings)
+    assert result.to_json() == assess((r, e, p)).to_json()
+
+
+def test_unknown_fee_semantics_and_currency_do_not_invent_comparable_amounts(inputs):
+    result = assess(changed(inputs, "fees", currency=None, total_upper_bound=D(100)))
+    assert result.outcome is O.INDETERMINATE
+    result = assess(changed(inputs, "funds", currency=None, spendable_cash=D(2001)))
+    assert result.outcome is O.INDETERMINATE
+
+
+def test_session_time_is_bound_into_context_and_expiry(inputs):
+    r, e, p = inputs
+    result = assess(inputs)
+    e = replace(e, session=replace(e.session, observed_at=START))
+    assert assess((r, e, p)).outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert not readiness_is_current(result, r, e, p, evaluated_at=NOW)
+    assert not readiness_is_current(result, *inputs, evaluated_at=NOW + p.readiness_ttl)
+
+
+def test_capture_crossing_new_york_session_date_is_ambiguous(inputs):
+    now = datetime(2026, 11, 12, 5, 0, 2, tzinfo=UTC)
+    r, e, p = translated(inputs, now - NOW)
+    point = now.replace(second=0)
+    e = replace(
+        e,
+        session=replace(
+            e.session,
+            session_date="2026-11-12",
+            opens_at=now.replace(hour=14, minute=30, second=0),
+            closes_at=now.replace(hour=21, minute=0, second=0),
+            observed_at=point,
+            stamp=replace(
+                e.session.stamp,
+                started_at=point - timedelta(seconds=1),
+                completed_at=point + timedelta(seconds=1),
+            ),
+        ),
+    )
+    result = assess((r, e, p), at=now)
+    assert result.outcome is O.BLOCKED  # Current time is definitely outside the session.
+    assert any(f.code is C.SESSION_TIME for f in result.findings)
+    assert not any(f.outcome is O.ERROR for f in result.findings)
+
+
+def test_unknown_session_clock_label_is_invalid_and_never_a_shared_clock(inputs):
+    r, e, p = inputs
+    object.__setattr__(e.session, "clock_basis", "SHARED")
+    assert assess((r, e, p)).outcome is O.ERROR
