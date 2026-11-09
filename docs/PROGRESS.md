@@ -1,5 +1,51 @@
 # Progress
 
+## B3-E4A — nested financial report runtime types, 2026-11-09
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`b76f59615cccc31be26a09b6a5922dc495198fd4`. Before editing production code,
+both new regression cases failed: replacing either fees.expires_at or
+funds.expires_at with a datetime-tagged tuple retained the exact report digest
+and incorrectly passed financial_claims_are_current. An independent script using
+the original function from the Git object confirms true before, false after for
+both cases, while the unchanged valid report still returns true.
+
+Added one centralized `_validate_report_types` check at the currentness entry
+point, before recomputation or digest comparison. It requires concrete financial,
+Bridge and Readiness report types, validates fee/funds subject and evidence
+types, and reuses existing nested evidence/finding/enum and aware datetime
+validators. It checks optional digest shapes separately from their content
+binding. A tuple/list/string/dictionary cannot impersonate an expiration.
+Equivalent timezone-aware representations remain accepted. Full independent
+content rebuilding and all current-time validation from the prior Medium fixes
+remain intact. The shared codec and historical journal representations are
+unchanged; encoded equality alone is not runtime type identity.
+
+Actual verification:
+
+- **48 new synthetic type-boundary cases** cover both original same-digest
+  reproductions, expiration impersonations, nested report/evidence/findings/status
+  substitutions, coordinated replacements rejected before hashing, equivalent
+  aware timezones, exact expiration boundaries and deterministic valid reports.
+  Network, credential, storage, authorization and Kill Switch traps are active.
+- Financial types/content/trust/evidence/Readiness/Bridge: **631 passed**,
+  76 existing dependency deprecation warnings, 3.23s. The previous spendable-cash,
+  expiry/revocation and account/order/policy binding tests are unchanged and pass.
+- Full regression: **3208 passed**, 2297 existing-family dependency deprecation
+  warnings, 98.56s. All **3160 previous tests** preserved.
+- Ruff lint and format passed (**124 files already formatted**); diff checks
+  passed. AST comparison limits existing production-definition changes to the
+  currentness function; the sole added definition is the centralized validator.
+
+Caller-controlled review registries and source labels remain unauthenticated;
+currentness establishes supplied-claim consistency only. IMPORTED_UNVERIFIED,
+informational READY and the existing SIP/SYNTHETIC execution gates are unchanged.
+No ledger/risk/reservation/Kill Switch, SQLite/journal or historical admission
+changes. No credentials/.env access, Alpaca request or real execution transport
+activation. Full regression uses existing temporary synthetic database fixtures.
+Delivery is local only, without push/PR/merge; independent focused re-review is
+still required before unconditional merge approval.
+
 ## B3-E4A — financial report content consistency repair, 2026-11-09
 
 Started from clean `feature/b3e4a-fee-funds-validation` at

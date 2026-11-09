@@ -164,6 +164,15 @@ instant enforces freshness, expiry, revocation and applicability now. A valid
 untouched report can therefore be checked later without changing its recorded
 assessment. This is content consistency with supplied claims, not authentication.
 
+Before any recomputation or digest comparison, a centralized runtime check
+requires concrete financial/Bridge/Readiness report types and reuses the existing
+nested evidence, finding, enum and timezone-aware datetime validators. Fee and
+funds expiration values cannot be tuple/list/string/dictionary imitations of a
+datetime, even when the shared codec would encode a tuple identically. Equivalent
+aware timezone representations remain supported. Malformed candidates return
+false; missing or inconsistent contents still fail full independent recomputation.
+The shared codec and all historical journal encodings remain unchanged.
+
 Reports and their statuses describe the recorded evaluation instant; they are
 not self-updating approval objects. `readiness_is_current()` and
 `paper_evidence_is_current()` retain their informational contracts and cannot

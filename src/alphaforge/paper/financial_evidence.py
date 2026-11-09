@@ -665,6 +665,42 @@ def bridge_with_financial_evidence(
     return FinancialEvidenceReport(report, fees, funds, binding)
 
 
+def _validate_report_types(report: FinancialEvidenceReport) -> None:
+    """Validate runtime contracts before comparing shared-codec representations.
+
+    The codec also encodes tuples, so its tagged datetime representation alone
+    does not prove a candidate field is a timezone-aware datetime.
+    """
+    check(type(report) is FinancialEvidenceReport)
+    assessment = report.assessment
+    check(type(assessment) is PaperEvidenceReport)
+    check(type(assessment.readiness) is ReadinessReport)
+    assessment.readiness.__post_init__()
+    if assessment.evidence is not None:
+        check(type(assessment.evidence) is ReadinessEvidence)
+        assessment.evidence.__post_init__()
+    digests = [report.binding_sha256, assessment.input_fingerprint]
+    for subject, result, cls in (
+        ("fees", report.fees, FeeEvidence),
+        ("funds", report.funds, FundsEvidence),
+    ):
+        check(type(result) is FinancialValidation)
+        check(type(result.subject) is str and result.subject == subject)
+        if result.expires_at is not None:
+            utc_time(result.expires_at)
+        if result.evidence is not None:
+            check(type(result.evidence) is cls)
+            result.evidence.__post_init__()
+        check(type(result.findings) is tuple)
+        for finding in result.findings:
+            check(type(finding) is ReadinessFinding)
+            finding.__post_init__()
+        digests.extend((result.subject_sha256, result.context_sha256))
+    for digest in digests:
+        if digest is not None:
+            check(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+
+
 def financial_claims_are_current(
     report: FinancialEvidenceReport,
     request: ReadinessRequest,
@@ -685,7 +721,7 @@ def financial_claims_are_current(
     No Python object, label or digest is an unforgeable authorization capability.
     """
     try:
-        check(type(report) is FinancialEvidenceReport)
+        _validate_report_types(report)
         now = utc_time(evaluated_at)
         check(
             report.financial_validation_status
