@@ -1,5 +1,18 @@
 # Paper observation and offline order core
 
+## PR #27: controlled offline GET evidence binding
+
+`ControlledPaperGET` owns the existing read-only and market clients with an exact
+synthetic script transport. It binds versioned account/session/credential-context
+claims to actual fixed GET requests, page/response hashes and original timestamps.
+Default construction is offline. It accepts no credentials, runtime transport or
+network activation. Partial/context-conflicting collections export no usable
+Bridge bundle. Successful collections remain COLLECTED_UNVERIFIED; fees, funds,
+local inventory and activity/liability coverage stay missing. Same-instance
+currentness/revocation cannot authenticate sources or grant execution authority.
+See [controlled GET evidence](CONTROLLED_GET_EVIDENCE.md) for exact request,
+pagination, clock, lifecycle, privacy and future authority requirements.
+
 ## B3-E5: separate Paper simulated spending-cap contract
 
 `paper_spending_cap` assesses `paper_simulated_spending_cap_v1` as offline,
