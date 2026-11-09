@@ -1,5 +1,133 @@
 # Paper observation and offline order core
 
+## B3-E4A: Offline fee policy and funds-claim validation
+
+`paper.financial_evidence` validates separately supplied, reviewed supporting
+claims and projects them to the existing FeeEvidence/FundsEvidence models. It
+performs no acquisition, filesystem access, SQLite operation, settlement import
+or execution. No approved policy, account-specific funds record, authentic review
+registry or permissive monetary default is shipped. The GET checker still leaves
+fees/funds/local inventory missing; this phase adds no CLI or automatic wiring.
+
+### Sources, review and scope
+
+ReviewedSource retains the material's author, reference, claimed SHA-256 and actual
+collection interval. The module does not read that material or authenticate its
+hash. FeePolicy/FundsClaim carry explicit versions and bind an exact Readiness
+request and policy through `context_fingerprint()`. This includes account, symbol,
+side, whole quantity, exact limit/fee budget, deadline, order contract and risk
+policy. Changing any bound input invalidates the previous review.
+
+IndependentReview entries are supplied **separately** by trusted application code,
+not extracted from policy payloads. Each entry pins the complete subject hash,
+reviewer, review record, approval decision and review/expiry times. Missing,
+rejected, expired, self-authored, duplicate or nonmatching review entries cannot
+produce supported evidence. There is no signature verification or authority
+registry loader: the operator/application must independently establish reviewer
+authority and the truth/completeness of supporting material. Different reviewer
+and author strings alone do not prove that two independent people reviewed it.
+An attacker controlling this trusted registry can fabricate approvals. Public
+hashes, source names and records are not unforgeable capabilities or broker truth.
+All projections remain IMPORTED_UNVERIFIED, including synthetic fixtures used to
+exercise this future-import path. No actual independent approval is claimed here.
+
+### Prospective fees
+
+The supported profile is one Alpaca Paper, direct-retail, standard-route US
+equity/ETF whole-share BUY, simple Limit/DAY order without extended hours. The
+reviewed scope must establish applicability to that account and route; the
+validator cannot discover them from an API response. Unsupported programs, routes,
+currencies and contingent/per-fill fee semantics are rejected or left incomplete.
+
+Every policy must explicitly cover commission, SEC, TAF, CAT, routing and OTHER,
+with no duplicate categories. Every category requires nonnegative Decimal
+per-share, per-dollar and fixed-order coefficients and a documented rationale.
+Zero coefficients also require explicit reviewed applicability evidence. OTHER
+asserts coverage of otherwise unmodeled charges; it is not a guessed buffer.
+Missing coefficients, rationale or completeness never become zero. The supported
+upper-bound calculation is, separately for each category:
+
+`ceil_to_cent(per_share * quantity + per_dollar * quantity * limit_price + fixed)`
+
+The sum must exactly equal the policy's declared total and fit the intent fee
+budget. Arithmetic reuses the project's isolated 80-digit Decimal context and
+bounded financial validators. Meaningful discrepancies are never rounded away;
+no rebates, negative coefficients, tier transitions, per-execution minima or
+unknown contingent charges are modeled. The policy must be independently reviewed
+as a valid bound under its claimed daily-account/category rounding semantics and
+the otherwise quiescent first-order scope. Multiple fills do not multiply a
+fixed-order fee in this model. Policies requiring different semantics stay
+unsupported, rather than being coerced into this formula.
+
+Official sources consulted for this phase:
+
+- [Alpaca Brokerage Fee Schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf),
+  revision October 12, 2026: commission exceptions, BUY/SELL CAT applicability,
+  daily per-account/category aggregation and upward cent rounding. No current
+  rate table or zero-fee inference is installed by this implementation.
+- [Paper Trading](https://docs.alpaca.markets/us/v1.4.2/docs/paper-trading): the
+  simulator omits regulatory fees; this is distinct from a justified prospective
+  conservative budget and does not prove all possible charges are zero.
+- [Account reference](https://docs.alpaca.markets/us/reference/getaccount-1) and
+  [Activities reference](https://docs.alpaca.markets/us/reference/getaccountactivities-2):
+  accrued/pending account charges and historical activities do not quote a future
+  order's total fees. They are not inputs to the prospective fee calculator.
+
+### Funds and obligations
+
+FundsClaim requires a separately reviewed `independent_settlement_record` with
+explicit `settled_unlevered_available_cash` semantics. Cash, buying_power,
+non_marginable_buying_power, an initial Paper balance, empty positions/orders or
+operator assertion alone are unsupported substitutes. No existing Trading API
+response was shown to establish this contract. Without independently defensible
+source material, the expected result is unavailable evidence, not a synthetic
+spendable amount or a reinterpretation of Paper credit as actual settled funds.
+
+The claim binds the exact existing Bridge-projected account capture, an as-of
+instant, covered-through instant, collection interval, complete-coverage claim,
+currency, explicit expiry and the same request/policy context. Coverage must span
+the account observation, finish by source receipt and remain fresh. Account
+identity, restrictions, capture provenance/completeness and acquisition timestamps
+are revalidated; a claim above observed cash is contradictory. UTC comparisons
+presuppose the independently reviewed record's compatible timestamp semantics;
+the module provides no broker-clock synchronization measurement.
+
+Pending inbound/outbound transfers, adjustments, order obligations, fee/other
+liabilities and local cash/fee reservations must each be explicitly known zero.
+Unknown values remain missing; nonzero values block this narrow scope. Negative
+adjustments, rebates and corrections are unsupported. These are scope checks,
+never amounts subtracted from broker cash or buying power. The supplied net claim
+is not recomputed by a settlement ledger. Existing Readiness separately requires
+flat positions, complete unfiltered OPEN inventory, zero local work/reservations,
+and fresh non-atomic captures. The existing minimum-headroom and risk algorithms
+remain authoritative; no broker/local hold is deducted twice.
+
+### Integration, validity and remaining gates
+
+Use `bridge_with_financial_evidence(request, inputs, policy, fee_policy=...,
+funds_claim=..., reviews=..., evaluated_at=...)`. It overwrites legacy supplied
+fee/funds assertions with newly validated projections or None, reuses the existing
+Bridge/account mapping and risk assessment, preserves missing and known blocking
+findings, and caps readiness expiry by source freshness, policy/claim/review expiry,
+funds as-of/account freshness and order deadline. Re-evaluate at each use, including
+after review revocation. Missing funds cannot produce READY. FinancialValidation
+is immutable, bool conversion is forbidden, and sanitized JSON omits caller
+values, amounts, account identities, references and exception text.
+
+The plain legacy FeeEvidence/FundsEvidence records intentionally have no added
+scope/expiry fields. **Do not detach those projections and call the bare legacy
+Bridge to establish E4A policy validity**: that bypasses this validation contract.
+Use the full entry point and its capped report. Existing public evidence records
+can still be constructed by callers; this layer is an offline assessment and no
+authentication/dispatch capability. Legacy codecs, fingerprints, schemas and
+journal replay are unchanged. READY/MATCHED never issue a permit.
+
+No LocalReadinessEvidence acquisition is added. The SYNTHETIC execution gate, SIP
+requirement, disabled real HTTP backend, Kill Switch, reservations and historical
+execution restrictions remain unchanged. Real fee applicability, account-specific
+settled-funds proof, local inventory/ownership capture, authenticated evidence
+admission and separately authorized execution remain external/future gates.
+
 ## B3-E3: Asset, quote and clock GET acquisition
 
 The compatibility checker optionally collects the exact assessment symbol's asset,

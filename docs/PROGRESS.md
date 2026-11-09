@@ -1,5 +1,75 @@
 # Progress
 
+## B3-E4A — offline reviewed fee/funds validation, 2026-11-08
+
+Verified clean Darwin main, origin/main and GitHub main at
+`a63e80ac6bdf6ff5e594ad60781d2537ac5b2e47`. Main push CI
+[42573631688](https://github.com/liltonyli/AlphaForge/actions/runs/42573631688)
+was completed/success for that exact commit. Read the project rules, execution
+documents, E4 gap analysis and existing financial evidence, Bridge, Readiness,
+risk, storage and coordinator boundaries. Created
+`feature/b3e4a-fee-funds-validation` locally.
+
+Added `paper.financial_evidence`: immutable source/policy/claim/review records,
+exact context/subject fingerprints, prospective fee and net funds-claim validators,
+sanitized non-authorizing diagnostics and an existing-Bridge composition function.
+Fee rules require complete explicit category/rate/rationale coverage, supported
+account/order/route semantics, independently pinned approval, exact per-category
+upward-cent arithmetic and a matching declared total within the intent budget.
+No default fee schedule, buffer or inferred zero fee is supplied.
+
+Funds require a separately reviewed independent settlement record with explicit
+settled/unlevered/spendable semantics, exact account-capture/context binding,
+fresh coverage and expiry. Cash, buying power, initial Paper credit, empty orders
+or operator assertion alone cannot establish that contract. Pending transfers,
+adjustments, liabilities, order obligations and local cash/fee reserves must be
+explicitly zero; unknown values remain missing, and nonzero values block rather
+than being netted/subtracted. This is validation of reviewed claims, not a new
+settlement calculation, ledger or balance import.
+
+The separately supplied review registry is a trusted caller input, not a signed
+authority implemented here. Subject/source hashes and different author/reviewer
+strings do not authenticate material, prove independence or establish market
+truth. No actual approved policy, account-specific settlement source or authentic
+approval registry was obtained. All projections remain IMPORTED_UNVERIFIED.
+
+The composition function replaces legacy fee/funds assertions with newly validated
+projections or None, retains missing and independently known blocking findings,
+and caps readiness expiry by the supporting policy/claim/review/freshness limits.
+Callers must revalidate through this entry point, including after review revocation;
+detached legacy projections lack these context/expiry guarantees. Legacy evidence
+models, codec, journal hashes/schema, financial risk arithmetic and execution gates
+were deliberately left unchanged. No Local inventory reader or runnable CLI added.
+
+Actual verification in the existing locked Python 3.12 environment:
+
+- **149 new synthetic tests**: independent hash/arithmetic oracles; expiry and
+  pinned review forgery; unsupported orders/routes/rounding; incomplete categories
+  and rates; Decimal extremes; funding substitutions, liabilities and coverage;
+  exact 201 versus 200.99 risk boundary; missing funds never READY; capped report
+  expiry; imported conditional READY rejected by the existing execution gate;
+  immutable/redacted output and legacy codec compatibility. Network, credentials,
+  SQLite, durable open, dispatch, authorization and Kill Switch operations trapped.
+- Related financial/Readiness/Bridge/coordinator/HTTP/GET/market tests:
+  **969 passed**, 184 dependency deprecation warnings, 23.63s.
+- Complete regression: **3066 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.09s. All **2917 original tests** preserved unchanged.
+- Ruff lint passed; format check: **121 files already formatted**.
+  Final diff and documentation checks passed.
+
+Consulted official Alpaca fee schedule (October 12, 2026 revision), Paper Trading
+and account documentation; sources and external semantic limits are recorded in
+PAPER_TRADING. No fee or funds entitlement/account behavior was authenticated.
+Real independently defensible funds evidence remains externally blocked, along
+with policy applicability approval, local inventory/ownership, SIP evidence,
+asset/clock gaps and future authenticated-evidence admission. No independent audit
+approval, real Paper readiness or execution permission is claimed.
+
+No credentials/.env access, Alpaca request, network execution, application database
+access, reservation change, Kill Switch change, historical admission change,
+dependency change, push, PR or merge occurred. Full regression uses its existing
+temporary synthetic SQLite fixtures only. Delivery is a local implementation.
+
 ## B3-E3 — Paper asset, Market Data quote and clock acquisition, 2026-11-08
 
 Verified clean Darwin main/origin/main at

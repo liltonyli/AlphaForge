@@ -1,5 +1,27 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E4A supporting financial evidence boundary
+
+`paper.financial_evidence` adds pure, explicitly reviewed FeePolicy/FundsClaim
+validation and an existing-Bridge composition function. It supplies no approved
+policy, funds source, authentic review registry, acquisition path or monetary
+default. Complete claims bind an exact account/order/risk-policy context; the
+separate trusted review registry pins the subject and expires independently.
+Review identity and source hashes are assertions, not authenticated broker truth.
+
+Fees use bounded exact Decimal per-category upper-bound arithmetic and explicit
+rounding/applicability coverage. Funds require a separately defensible settled,
+unlevered, spendable-cash source; account cash or buying power cannot substitute.
+Unknown or nonzero obligations stay missing/blocked, with no reservation netting.
+Projections remain IMPORTED_UNVERIFIED and must be used through the full financial
+Bridge entry point, which revalidates and caps report validity. Bare legacy evidence
+does not carry these policy-expiry/context guarantees. No legacy schema, journal,
+ledger, risk algorithm, SIP rule or SYNTHETIC execution gate changes.
+
+See [E4A review assumptions and limits](PAPER_TRADING.md#b3-e4a-offline-fee-policy-and-funds-claim-validation).
+Local inventory capture and authenticated evidence admission remain separate work;
+even fully supported claims do not authorize dispatch, rearm or network access.
+
 ## B3-E3 GET-only acquisition boundary
 
 The compatibility diagnostic can explicitly extend its read scope with the exact
