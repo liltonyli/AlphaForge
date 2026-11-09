@@ -3,6 +3,7 @@
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
 
 from alphaforge.paper.readiness import PAPER_ORIGIN, assess_readiness, readiness_is_current
 from alphaforge.paper.readiness_models import (
@@ -25,6 +26,12 @@ from alphaforge.paper.readiness_models import (
 from alphaforge.paper.readonly_models import Endpoint, Observation, check, utc_time
 from alphaforge.paper.reconciliation import _hash
 from alphaforge.paper.reconciliation_models import RemoteSnapshot
+
+
+class FinancialValidationStatus(StrEnum):
+    NOT_ASSESSED = "NOT_ASSESSED"
+    CLAIMS_CONSISTENT_UNVERIFIED = "CLAIMS_CONSISTENT_UNVERIFIED"
+    INCOMPLETE_OR_INVALID = "INCOMPLETE_OR_INVALID"
 
 
 def observation_fingerprint(remote: RemoteSnapshot) -> str:
@@ -93,6 +100,20 @@ class PaperEvidenceReport:
     def trading_authorized(self) -> bool:
         return False
 
+    @property
+    def financial_validation_status(self) -> FinancialValidationStatus:
+        # Generic READY concerns supplied assertions, never current E4A validation.
+        # A detached projection cannot carry the full validator's result here.
+        return FinancialValidationStatus.NOT_ASSESSED
+
+    @property
+    def approval_authenticated(self) -> bool:
+        return False
+
+    @property
+    def funds_source_authenticated(self) -> bool:
+        return False
+
     def __bool__(self):
         raise TypeError("evidence reports are not authorization")
 
@@ -104,6 +125,9 @@ class PaperEvidenceReport:
                 "input_fingerprint": self.input_fingerprint,
                 "readiness": json.loads(self.readiness.to_json()),
                 "trading_authorized": False,
+                "financial_validation_status": self.financial_validation_status.value,
+                "approval_authenticated": False,
+                "funds_source_authenticated": False,
                 "limitations": [
                     "caller_supplied_origin_and_completion_claims",
                     "normalized_fingerprints_not_raw_authentication",

@@ -1,5 +1,71 @@
 # Progress
 
+## B3-E4A — explicit financial-claim trust boundary remediation, 2026-11-08
+
+Started from clean `feature/b3e4a-fee-funds-validation` at
+`7dbb8348d461c1dc4be23b48bba196c74a47540c`; local main and origin/main both
+resolved to `a63e80ac6bdf6ff5e594ad60781d2537ac5b2e47`, also the merge base.
+No remote refresh or broker request was performed. The earlier entry below records
+the original implementation; this entry supersedes its caller-registry trust and
+detached-projection assumptions.
+
+Before changing implementation, independently reproduced all three audit limits:
+fee policy, funds claim and review expiry at T+1 still allowed informational READY
+through the ordinary Bridge; invented reviewer/source claims could yield READY;
+only a fresh full evaluation recognized a supplied revocation. Five initial
+regression cases failed against the original code's absent trust/currentness
+boundary.
+
+Added FinancialEvidenceReport as a frozen composition of the existing Bridge
+assessment and financial validation results. FinancialValidationStatus separates
+NOT_ASSESSED (always the ordinary Bridge) from CLAIMS_CONSISTENT_UNVERIFIED and
+INCOMPLETE_OR_INVALID. Public JSON and typed properties explicitly expose false
+approval/source authentication and trading authorization. IndependentReview is
+documented as a legacy-named reviewer claim, not an independently authenticated
+review. Settlement labels and hashes likewise remain unverified claims.
+
+Added financial_claims_are_current: all current request/evidence/policy/fee/funds
+and reviewer claims must be supplied again. It re-evaluates the full existing
+composition, checks original report expiry and exact subject/source/reviewer
+bindings, and rejects ordinary reports, expiry, missing/revoked claims and changed
+account/order/policy/observation inputs. Missing funds never inherit a prior
+projection. An expired projection repackaged in a fresh generic report cannot
+pass this boundary. Generic READY remains informational with financial status
+NOT_ASSESSED. All status properties describe an assessment snapshot; current
+consistency requires reevaluation, never a stored label alone.
+
+The module still cannot authenticate a caller registry or discover omitted
+revocations. Replaying old caller claims can establish only supplied-claim
+consistency, never authentic approval or settlement. No trusted authority,
+signature fiction or unforgeable Python capability is claimed. Real source and
+review authentication remain external future prerequisites.
+
+Actual verification:
+
+- **44 new synthetic trust-boundary tests**, with the original 149 financial
+  evidence tests and all prior tests unchanged. Coverage includes original expiry
+  bypasses, revocation/replay, forged reviewer/source claims, content/period/policy
+  changes, account/order reuse, missing funds, exact fee budgets, deterministic
+  output, stale data, immutable/redacted reports and zero-capability traps.
+- Focused financial/Readiness/Bridge suite: **533 passed**, 74 dependency warnings.
+- Relevant financial/Readiness/Bridge/coordinator/HTTP/GET/market suite:
+  **1013 passed**, 184 dependency warnings, 23.48s.
+- Complete regression: **3110 passed**, 2297 existing-family dependency
+  deprecation warnings, 98.68s. All **3066 prior tests** preserved.
+- Ruff lint passed; format check: **122 files already formatted**. Diff and
+  Markdown checks passed. AST comparison confirms all seven preexisting fee/funds
+  arithmetic, applicability, source/review and fingerprint functions unchanged.
+- Independent post-fix synthetic reproductions confirmed expiry/currentness
+  rejection, generic NOT_ASSESSED, forged claims remaining unauthenticated,
+  revocation rejection and omitted funds remaining INDETERMINATE.
+
+No Readiness financial model/codec, risk calculation, database schema/journal,
+ledger, reservation, Kill Switch, SIP rule, SYNTHETIC execution gate or historical
+admission code changed. No credential/.env access, authentic account capture,
+Alpaca request, execution permit, push, PR or merge performed. Full regression uses
+existing temporary synthetic database fixtures only. Delivery is a local targeted
+remediation; independent focused review is still required before merge approval.
+
 ## B3-E4A — offline reviewed fee/funds validation, 2026-11-08
 
 Verified clean Darwin main, origin/main and GitHub main at

@@ -1,4 +1,4 @@
-"""Offline review-bound fee/funds validation; no acquisition or execution authority."""
+"""Offline financial-claim consistency, never reviewer/source authentication."""
 
 import json
 import re
@@ -9,6 +9,7 @@ from enum import StrEnum
 
 from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.paper.evidence_bridge import (
+    FinancialValidationStatus,
     PaperEvidenceInputs,
     PaperEvidenceReport,
     bridge_paper_observations,
@@ -20,8 +21,10 @@ from alphaforge.paper.readiness_models import (
     EvidenceStamp,
     FeeEvidence,
     FundsEvidence,
+    ReadinessEvidence,
     ReadinessFinding,
     ReadinessPolicy,
+    ReadinessReport,
     ReadinessRequest,
 )
 from alphaforge.paper.readiness_models import (
@@ -70,10 +73,11 @@ class ReviewedSource:
 
 @dataclass(frozen=True, repr=False)
 class IndependentReview:
-    """Separately trusted review registry entry; never read from the subject payload.
+    """Legacy-named reviewer claim, never independently authenticated approval.
 
-    The caller must establish the reviewer's authority out of band. Anyone who
-    controls this registry can fabricate approval. No authentic entries ship here.
+    Supplying this separately from a subject checks binding, not reviewer identity
+    or revocation completeness. Renaming/repackaging it cannot authenticate it.
+    No trusted authority or authenticated entries are implemented here.
     """
 
     subject_sha256: str
@@ -163,6 +167,8 @@ class FundsClaim:
 
 @dataclass(frozen=True, repr=False)
 class FinancialValidation:
+    """Structural result at evaluation time; supported never means authenticated."""
+
     subject: str
     evidence: FeeEvidence | FundsEvidence | None
     subject_sha256: str | None
@@ -173,6 +179,22 @@ class FinancialValidation:
     @property
     def supported(self) -> bool:
         return self.evidence is not None and not self.findings
+
+    @property
+    def financial_validation_status(self) -> FinancialValidationStatus:
+        return (
+            FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
+            if self.supported
+            else FinancialValidationStatus.INCOMPLETE_OR_INVALID
+        )
+
+    @property
+    def approval_authenticated(self) -> bool:
+        return False
+
+    @property
+    def source_authenticated(self) -> bool:
+        return False
 
     @property
     def trading_authorized(self) -> bool:
@@ -186,9 +208,90 @@ class FinancialValidation:
         return json.dumps(
             {
                 "supported_unverified": self.supported,
+                "financial_validation_status": self.financial_validation_status.value,
+                "approval_authenticated": False,
+                "source_authenticated": False,
                 "trading_authorized": False,
                 "findings": sorted({f.code.value for f in self.findings}),
-                "limitations": ["separately_trusted_review_registry", "not_broker_authentication"],
+                "limitations": [
+                    "caller_supplied_review_claims",
+                    "source_material_not_authenticated",
+                ],
+            },
+            sort_keys=True,
+        )
+
+
+@dataclass(frozen=True, repr=False)
+class FinancialEvidenceReport:
+    """Bound E4A assessment snapshot, separate from generic informational READY.
+
+    Current claim consistency requires financial_claims_are_current with all
+    current inputs/review claims. Neither this type nor its hashes authenticate
+    reviewers, source material, settlement, revocation completeness or dispatch.
+    """
+
+    assessment: PaperEvidenceReport
+    fees: FinancialValidation
+    funds: FinancialValidation
+    binding_sha256: str | None
+
+    @property
+    def evidence(self) -> ReadinessEvidence | None:
+        return self.assessment.evidence
+
+    @property
+    def readiness(self) -> ReadinessReport:
+        return self.assessment.readiness
+
+    @property
+    def input_fingerprint(self) -> str | None:
+        return self.assessment.input_fingerprint
+
+    @property
+    def outcome(self) -> O:
+        return self.assessment.outcome
+
+    @property
+    def financial_validation_status(self) -> FinancialValidationStatus:
+        return (
+            FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
+            if self.fees.supported and self.funds.supported and self.binding_sha256 is not None
+            else FinancialValidationStatus.INCOMPLETE_OR_INVALID
+        )
+
+    @property
+    def approval_authenticated(self) -> bool:
+        return False
+
+    @property
+    def funds_source_authenticated(self) -> bool:
+        return False
+
+    @property
+    def trading_authorized(self) -> bool:
+        return False
+
+    def __bool__(self):
+        raise TypeError("financial evidence reports are not authorization")
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "assessment": json.loads(self.assessment.to_json()),
+                "financial_validation_status": self.financial_validation_status.value,
+                "binding_sha256": self.binding_sha256,
+                "fees": json.loads(self.fees.to_json()),
+                "funds": json.loads(self.funds.to_json()),
+                "approval_authenticated": False,
+                "funds_source_authenticated": False,
+                "trading_authorized": False,
+                "limitations": [
+                    "assessment_snapshot_requires_current_input_revalidation",
+                    "caller_supplied_reviews_not_an_authenticated_authority",
+                    "settlement_source_label_and_digest_not_settlement_proof",
+                    "no_authoritative_revocation_or_replay_protection",
+                ],
             },
             sort_keys=True,
         )
@@ -500,18 +603,17 @@ def bridge_with_financial_evidence(
     funds_claim: FundsClaim | None = None,
     reviews: tuple[IndependentReview, ...] = (),
     evaluated_at: datetime,
-) -> PaperEvidenceReport:
-    """Revalidate every time; cap readiness expiry without changing legacy schemas.
+) -> FinancialEvidenceReport:
+    """Return bound, unauthenticated claim validation separately from generic READY.
 
-    Bare projections lack policy expiry/scope fields: callers must use this entry
-    point for E4A evidence. Public records, review labels and hashes are not a
-    capability boundary. No review registry is loaded or authenticated here.
+    Every call validates the complete subjects and present reviewer claims.
+    Generic Bridge results always have financial status NOT_ASSESSED. Bare
+    projections carry no E4A result. There is no authenticated authority here.
     """
-    if type(inputs) is not PaperEvidenceInputs:
-        return bridge_paper_observations(request, inputs, policy, evaluated_at=evaluated_at)
+    valid_inputs = type(inputs) is PaperEvidenceInputs
     base = bridge_paper_observations(
         request,
-        replace(inputs, fees=None, funds=None),
+        replace(inputs, fees=None, funds=None) if valid_inputs else inputs,
         policy,
         evaluated_at=evaluated_at,
     )
@@ -524,7 +626,7 @@ def bridge_with_financial_evidence(
         reviews=reviews,
         evaluated_at=evaluated_at,
     )
-    mapped = replace(inputs, fees=fees.evidence, funds=funds.evidence)
+    mapped = replace(inputs, fees=fees.evidence, funds=funds.evidence) if valid_inputs else inputs
     report = bridge_paper_observations(request, mapped, policy, evaluated_at=evaluated_at)
     findings = tuple(
         sorted(
@@ -533,7 +635,7 @@ def bridge_with_financial_evidence(
         )
     )
     expirations = [v for v in (report.readiness.expires_at, fees.expires_at, funds.expires_at) if v]
-    return replace(
+    report = replace(
         report,
         readiness=replace(
             report.readiness,
@@ -541,3 +643,70 @@ def bridge_with_financial_evidence(
             expires_at=min(expirations) if expirations else None,
         ),
     )
+    binding = None
+    try:
+        if valid_inputs:
+            # Include exact subject versions/effective periods, account/order/policy
+            # scope, reviewer identities/references/decisions/expiry and source claims.
+            # Discard preexisting fee/funds projections rather than inheriting them.
+            binding = _hash(
+                (
+                    "financial-assessment-v1",
+                    request,
+                    replace(inputs, fees=None, funds=None),
+                    policy,
+                    fee_policy,
+                    funds_claim,
+                    reviews,
+                )
+            )
+    except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError):
+        pass  # Invalid/unbound claims cannot pass the currentness check.
+    return FinancialEvidenceReport(report, fees, funds, binding)
+
+
+def financial_claims_are_current(
+    report: FinancialEvidenceReport,
+    request: ReadinessRequest,
+    inputs: PaperEvidenceInputs,
+    policy: ReadinessPolicy,
+    *,
+    fee_policy: FeePolicy | None,
+    funds_claim: FundsClaim | None,
+    reviews: tuple[IndependentReview, ...],
+    evaluated_at: datetime,
+) -> bool:
+    """Recheck all present claims; true is consistency, never authenticated approval.
+
+    Present revocations/missing/expired approvals invalidate the snapshot. An old
+    caller-supplied registry cannot establish authoritative revocation freshness.
+    No Python object, label or digest is an unforgeable authorization capability.
+    """
+    try:
+        check(type(report) is FinancialEvidenceReport)
+        now = utc_time(evaluated_at)
+        check(
+            report.financial_validation_status
+            is FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
+        )
+        check(report.readiness.evaluated_at <= now < report.readiness.expires_at)
+        current = bridge_with_financial_evidence(
+            request,
+            inputs,
+            policy,
+            fee_policy=fee_policy,
+            funds_claim=funds_claim,
+            reviews=reviews,
+            evaluated_at=now,
+        )
+        return (
+            current.financial_validation_status
+            is FinancialValidationStatus.CLAIMS_CONSISTENT_UNVERIFIED
+            and current.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+            and report.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+            and report.binding_sha256 == current.binding_sha256
+            and report.input_fingerprint == current.input_fingerprint
+            and report.readiness.context_fingerprint == current.readiness.context_fingerprint
+        )
+    except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError):
+        return False

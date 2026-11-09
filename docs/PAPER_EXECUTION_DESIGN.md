@@ -6,16 +6,29 @@
 validation and an existing-Bridge composition function. It supplies no approved
 policy, funds source, authentic review registry, acquisition path or monetary
 default. Complete claims bind an exact account/order/risk-policy context; the
-separate trusted review registry pins the subject and expires independently.
+separate caller-supplied reviewer claims pin the subject and expire independently.
 Review identity and source hashes are assertions, not authenticated broker truth.
 
 Fees use bounded exact Decimal per-category upper-bound arithmetic and explicit
 rounding/applicability coverage. Funds require a separately defensible settled,
 unlevered, spendable-cash source; account cash or buying power cannot substitute.
 Unknown or nonzero obligations stay missing/blocked, with no reservation netting.
-Projections remain IMPORTED_UNVERIFIED and must be used through the full financial
-Bridge entry point, which revalidates and caps report validity. Bare legacy evidence
-does not carry these policy-expiry/context guarantees. No legacy schema, journal,
+Projections remain IMPORTED_UNVERIFIED. The full financial Bridge entry point
+returns FinancialEvidenceReport, separating structural claim consistency from
+the underlying generic assessment. Its status can only be
+CLAIMS_CONSISTENT_UNVERIFIED or INCOMPLETE_OR_INVALID; no authenticated approval or
+settlement status exists. Ordinary Bridge reports always expose NOT_ASSESSED for
+financial validation, even when their informational Readiness outcome is READY.
+Both paths explicitly expose unauthenticated approval/funds and no trading permit.
+
+Any current E4A consistency claim requires financial_claims_are_current with all
+current policy, funds and reviewer claims. It re-evaluates expiry/revocation,
+bindings and evidence rather than accepting a generic READY or detached
+projection. Binding covers exact subjects, account/order/policy context, source
+and reviewer claim identities, versions and validity periods. Renaming/repackaging
+claims cannot confer authentication; replayed caller registries cannot establish
+authoritative revocation freshness. A future trusted admission authority remains
+necessary for real approval/settlement authenticity. No legacy schema, journal,
 ledger, risk algorithm, SIP rule or SYNTHETIC execution gate changes.
 
 See [E4A review assumptions and limits](PAPER_TRADING.md#b3-e4a-offline-fee-policy-and-funds-claim-validation).

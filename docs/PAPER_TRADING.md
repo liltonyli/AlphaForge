@@ -18,15 +18,18 @@ request and policy through `context_fingerprint()`. This includes account, symbo
 side, whole quantity, exact limit/fee budget, deadline, order contract and risk
 policy. Changing any bound input invalidates the previous review.
 
-IndependentReview entries are supplied **separately** by trusted application code,
-not extracted from policy payloads. Each entry pins the complete subject hash,
+IndependentReview is a legacy-named **reviewer claim**, supplied separately from
+policy payloads. Separate arguments do not make the caller or registry trusted.
+Each entry pins the complete subject hash,
 reviewer, review record, approval decision and review/expiry times. Missing,
 rejected, expired, self-authored, duplicate or nonmatching review entries cannot
-produce supported evidence. There is no signature verification or authority
-registry loader: the operator/application must independently establish reviewer
-authority and the truth/completeness of supporting material. Different reviewer
-and author strings alone do not prove that two independent people reviewed it.
-An attacker controlling this trusted registry can fabricate approvals. Public
+produce structurally supported evidence. There is no signature verification or
+authority registry loader. Independently establishing reviewer authority and
+source truth/completeness is future external work, not a property of this result.
+Different reviewer and author strings alone do not prove that two independent
+people reviewed it. The legacy class name IndependentReview and provider label
+`approved-fee-policy` remain for compatibility; neither is an authentication claim.
+An attacker controlling the supplied registry can fabricate approval claims. Public
 hashes, source names and records are not unforgeable capabilities or broker truth.
 All projections remain IMPORTED_UNVERIFIED, including synthetic fixtures used to
 exercise this future-import path. No actual independent approval is claimed here.
@@ -105,7 +108,10 @@ remain authoritative; no broker/local hold is deducted twice.
 ### Integration, validity and remaining gates
 
 Use `bridge_with_financial_evidence(request, inputs, policy, fee_policy=...,
-funds_claim=..., reviews=..., evaluated_at=...)`. It overwrites legacy supplied
+funds_claim=..., reviews=..., evaluated_at=...)`. It returns a frozen
+`FinancialEvidenceReport` wrapping the existing informational PaperEvidenceReport,
+plus fee/funds structural validation results and an exact binding fingerprint.
+It overwrites legacy supplied
 fee/funds assertions with newly validated projections or None, reuses the existing
 Bridge/account mapping and risk assessment, preserves missing and known blocking
 findings, and caps readiness expiry by source freshness, policy/claim/review expiry,
@@ -114,13 +120,55 @@ after review revocation. Missing funds cannot produce READY. FinancialValidation
 is immutable, bool conversion is forbidden, and sanitized JSON omits caller
 values, amounts, account identities, references and exception text.
 
-The plain legacy FeeEvidence/FundsEvidence records intentionally have no added
-scope/expiry fields. **Do not detach those projections and call the bare legacy
-Bridge to establish E4A policy validity**: that bypasses this validation contract.
-Use the full entry point and its capped report. Existing public evidence records
-can still be constructed by callers; this layer is an offline assessment and no
-authentication/dispatch capability. Legacy codecs, fingerprints, schemas and
-journal replay are unchanged. READY/MATCHED never issue a permit.
+The boundary is enforced in result types and diagnostics, without changing
+Readiness/risk calculations or legacy financial evidence schemas:
+
+| Result | Financial validation status | Meaning |
+| --- | --- | --- |
+| Ordinary PaperEvidenceReport, including detached projections | NOT_ASSESSED | Informational assessment; never certifies E4A financial validation |
+| FinancialEvidenceReport with all structurally supported financial claims | CLAIMS_CONSISTENT_UNVERIFIED | Exact claims were consistent at evaluation time; reviewers and sources remain unauthenticated |
+| FinancialEvidenceReport with missing, invalid, expired or rejected financial claims | INCOMPLETE_OR_INVALID | Cannot assert current financial-claim consistency |
+
+Both result types expose `approval_authenticated=False`,
+`funds_source_authenticated=False` and `trading_authorized=False`. Standalone
+FinancialValidation exposes the same explicit unverified status and
+`source_authenticated=False`; its legacy `supported` Boolean means structural
+consistency only. A settlement source label, source digest or reviewer entry
+cannot promote any of these results to authenticated settlement or approval.
+No authenticated financial status is implemented. Generic READY remains possible
+for consistent caller assertions, including through the ordinary Bridge; its
+financial status is always NOT_ASSESSED in both the typed result and public JSON.
+
+For a current consistency claim, call
+`financial_claims_are_current(report, request, inputs, policy, fee_policy=...,
+funds_claim=..., reviews=..., evaluated_at=...)`. All subject/review arguments are
+mandatory, including explicit None/empty values for absent evidence. This helper
+re-evaluates the complete financial composition and checks original report expiry,
+input bindings and new findings. It rejects ordinary Bridge reports, changed
+accounts/orders/policies, content/version/effective-period changes, renamed
+reviewer claims, missing/revoked/expired claims and expired report snapshots.
+The binding includes reviewer identifiers/references/decisions and validity
+periods, not just a source hash. Removing a claim does not inherit an older
+projection. Repackaging an expired projection in a fresh ordinary report cannot
+restore current E4A claim consistency.
+
+Reports and their statuses describe the recorded evaluation instant; they are
+not self-updating approval objects. `readiness_is_current()` and
+`paper_evidence_is_current()` retain their informational contracts and cannot
+certify E4A review validity. An old caller-supplied registry can still conceal a
+revocation: currentness checks do not discover external changes or authenticate
+registry freshness. Even a true `financial_claims_are_current()` result therefore
+means only consistency with the currently supplied, unauthenticated claims.
+Public Python types and hashes are not unforgeable capabilities. Real independent
+review and settlement authentication require a future trusted admission authority.
+
+The plain legacy FeeEvidence/FundsEvidence records retain their existing layouts;
+detaching them carries no E4A result. FinancialEvidenceReport retains the
+`evidence`, `readiness`, `input_fingerprint`, `outcome` and `trading_authorized`
+read interfaces through its `assessment` member. Its sanitized JSON explicitly
+separates the financial result from the ordinary assessment. Legacy codecs,
+fingerprints, database schemas and journal replay are unchanged. READY/MATCHED
+never issue a permit.
 
 No LocalReadinessEvidence acquisition is added. The SYNTHETIC execution gate, SIP
 requirement, disabled real HTTP backend, Kill Switch, reservations and historical
