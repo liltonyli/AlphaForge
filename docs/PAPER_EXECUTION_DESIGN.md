@@ -1,5 +1,31 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## B3-E1 captured-evidence boundary
+
+`paper.evidence_bridge` maps explicit captured RemoteSnapshot account/order/
+position observations and separately attributed normalized asset, quote, session,
+fee, funds and local-inventory evidence to the existing Readiness contracts.
+Its closed input/report records have no transport, core, database or credential
+handle. It reuses the existing risk/calendar evaluator and issues no permission.
+
+The source stamp binds the normalized broker bundle, including page hashes,
+failure/completion claims and query scope. Derived stamps bind each mapped
+Observation without changing its records or event/acquisition timestamps. Public
+origin labels and hashes remain unauthenticated claims. Imported data retains
+IMPORTED_UNVERIFIED and is not accepted by the offline execution coordinator.
+No real broker clock is silently promoted to the fake SHARED clock domain.
+
+The supported scope remains a flat, quiescent USD whole-share BUY Limit/DAY
+assessment, requiring explicit funds/fees and zero local/remote pending activity.
+No reservation netting, settlement inference, account import, migration or new
+broker endpoint is implemented. Matching account brackets are non-atomic
+consistency evidence only. A current READY report still requires separately
+designed execution authorization; neither READY nor MATCHED can dispatch.
+
+See [bridge contracts and limitations](PAPER_TRADING.md#b3-e1-captured-paper-observation-evidence-bridge).
+Authenticated acquisition and independent review remain external prerequisites;
+this stage contains synthetic tests only and does not enable real Paper POST.
+
 ## B3-D5 implementation boundary
 
 The new HTTPPaperCoordinator is a separate offline-single-order-http-v1 profile

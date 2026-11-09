@@ -1,5 +1,92 @@
 # Paper observation and offline order core
 
+## B3-E1: captured Paper observation evidence bridge
+
+`paper.evidence_bridge.bridge_paper_observations(request, inputs, policy,
+evaluated_at=...)` is a pure assessment over **already captured** data.
+`PaperEvidenceInputs` accepts the existing `RemoteSnapshot` containing immutable
+account/order/position `Observation` records, a source stamp, and the existing
+asset, quotation, session, fee, funds and local-readiness evidence types. It has
+no client, credential, path, clock callback or execution-core argument. Missing
+inputs must be supplied explicitly as `None`; no financial value is defaulted.
+
+The bridge does not acquire assets, quotes or the broker clock. These additional
+records must already be normalized captures with their own provenance and field
+semantics. The existing read-only adapter only acquires account, orders and
+positions. New endpoint acquisition/parsing and real account verification remain
+separate work. Tests use synthetic data, including a fake GET implementation of
+the existing adapter; no actual Alpaca request has been performed for B3-E1.
+
+### Mapping and attribution
+
+| Input | Readiness mapping and source meaning |
+| --- | --- |
+| `RemoteSnapshot.account` | Same account identity, cash, buying power and restriction flags; broker-reported fields, not proof of settled spendable funds |
+| `RemoteSnapshot.orders` | Same typed lifecycle, quantities, averages, timestamp text, query and raw page hashes; explicit `orders_complete` assertion required |
+| `RemoteSnapshot.positions` | Same position records; any position blocks the flat-account scope |
+| Asset / quote / session | Same existing normalized evidence, missing fields, acquisition stamps and separate event/observation timestamps |
+| Fees / funds | Separately attributed total-charge bound and reviewed spendable-cash assertion; never inferred from buying power, declared zero or API success |
+| Local inventory | Same explicit LocalReadinessEvidence revision, recovery/switch state, IDs, reservations and adjustments; no SQLite read, import or mutation |
+
+`source` explicitly claims provider `alpaca-paper` and reference
+`https://paper-api.alpaca.markets`; neither is inferred from a public Observation
+object. Its interval must equal the minimum start / maximum end of the supplied
+broker captures (or those present in an incomplete bundle). Its `artifact_sha256`
+must equal `observation_fingerprint(remote)`, the versioned, type-preserving
+**normalized bundle fingerprint**, including query scope, completion/failure
+assertions and raw page hashes. This is not a raw-body hash, signature,
+authenticated origin or independent proof of market truth. A changed bundle
+requires a new attributed fingerprint; recalculating it does not establish trust.
+Original `Observation.page_hashes` and identity-bracket hashes remain unchanged.
+
+Derived `BrokerCapture` stamps bind their normalized Observation with a separate
+fingerprint and retain its acquisition interval. Source kind is copied, never
+upgraded: `IMPORTED_UNVERIFIED` remains imported/unverified and explicitly authored
+`SYNTHETIC` fixtures remain synthetic. Supporting stamp kinds must agree. Neither
+label establishes online-acquisition authentication. Account/position presence
+represents a caller-supplied successful single-response capture; any associated
+endpoint failure blocks export. Order completeness is explicitly asserted, never
+inferred from the always-true `Observation.pagination_exhausted` convenience
+property or an empty result.
+
+### Assessment, timing and financial limits
+
+The bridge reuses `assess_readiness`, its risk oracle, XNYS calendar and
+`ERROR > BLOCKED > INDETERMINATE > READY_FOR_FUTURE_AUTHORIZATION` precedence.
+It checks source bindings, reports endpoint failures/duplicates, then delegates
+identity, restrictions, whole-share BUY Limit/DAY scope, freshness, pagination,
+account brackets, session boundaries and risk. No second risk algorithm, ledger
+or broker lifecycle model is added. Acquisition timestamps remain separate from
+broker submitted/updated timestamps, quote event time and the session observation
+instant. UNVERIFIED session clocks cannot establish a valid open observation.
+
+Only flat, quiescent inventory is supported. Broker open orders, local outstanding
+or unresolved orders, cash/share/fee reservations and pending adjustments block
+readiness. No hold overlap is guessed or deducted twice. Existing risk arithmetic
+caps capital by the minimum of broker cash, buying power, reviewed spendable cash
+and explicit policy budget, with an explicit fee budget. No margin or future
+settlement is inferred. Unknown fees/rebates, unsupported currencies/assets and
+incomplete local inventory never become fabricated facts. Account brackets and
+bounded collection spans are consistency checks only; observations are non-atomic.
+
+`PaperEvidenceReport.evidence` exports reusable ReadinessEvidence only when bridge
+source checks passed. Source errors do not export a valid-looking partial bundle.
+`readiness` is the ordinary non-authorizing report; source findings remove any
+preliminary success finding. `input_fingerprint` binds request, original inputs
+and policy. `paper_evidence_is_current` rebuilds source/readiness bindings and
+checks original expiry; changed evidence, order or policy invalidates the report.
+`to_json()` exports fixed diagnostics/hashes, without account/order IDs or monetary
+observations. Detailed typed inputs contain sensitive facts and are not a logging
+API.
+
+No READY/MATCHED field, fingerprint or report is a capability. The bridge cannot
+submit orders, issue permits, disable Kill Switch or mutate reservations. Imported
+evidence remains rejected by the existing fake/durable execution coordinator; no
+production transport or order-entry CLI is connected. There is no SQLite schema
+or codec change and no historical execution admission change. Authenticated broker
+acquisition, reviewed funds/fee/asset provenance and independent adversarial review
+remain prerequisites before any separately authorized execution work.
+
 ## B3-D5: durable single-order coordination with fake HTTP only
 
 `paper.http_coordination.HTTPPaperCoordinator` connects the existing readiness,

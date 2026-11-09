@@ -1,5 +1,72 @@
 # Progress
 
+## B3-E1 — captured Paper observation evidence bridge, 2026-11-08
+
+Started on clean Darwin main/origin/main at expected baseline
+`ba42fdd7dcfe939a7641dddc755228499b651e9a`, after fetching origin/main. Created
+`feature/b3e1-paper-evidence-bridge`. Main CI push run
+[42562743269](https://github.com/liltonyli/AlphaForge/actions/runs/42562743269)
+was independently read as completed/success for that exact baseline. The initial
+PR-only workflow lookup returned no runs; the general read-only Actions endpoint
+provided the push result. No broker request or credential access was used.
+
+Added one pure `paper.evidence_bridge` module with immutable PaperEvidenceInputs
+and PaperEvidenceReport, observation_fingerprint, bridge_paper_observations and
+paper_evidence_is_current. It maps existing RemoteSnapshot/Observation records to
+BrokerCapture and passes existing asset/quote/session/fee/funds/local evidence
+through unchanged. assess_readiness remains the decision/risk/calendar authority;
+no second ledger, lifecycle validator, settlement logic or risk engine was added.
+
+An explicit source stamp binds the normalized remote bundle, its query, raw page
+hashes and completeness/failure claims. Derived normalized stamps retain original
+acquisition times and records. No raw response hash is replaced and no receipt
+time becomes a broker event timestamp. Provider/origin, acquisition bounds,
+fingerprints and failure records are checked; source failures cannot export an
+apparently usable partial bundle. ERROR/BLOCKED/INDETERMINATE findings retain the
+existing precedence and source findings remove preliminary success findings.
+
+Imported observations retain IMPORTED_UNVERIFIED. Public source labels, completion
+assertions and hashes do not authenticate a capture; this module does not prove
+broker origin, historical availability or atomic account consistency. Account and
+positions are caller-asserted successful single-response captures; order traversal
+requires explicit orders_complete, never the convenience pagination property.
+Fees, reviewed spendable cash and local inventory remain separately attributed
+assertions. No fee, price, available capital, asset currency or clock alignment
+is inferred from a successful GET. Existing orders, positions, adjustments and
+local reservations block the first-order scope rather than guessing hold overlap.
+
+Added 103 synthetic tests covering mapping through the actual read-only adapter
+with fake GETs, identity/restriction failures, absent evidence, truncation/query
+scope, failures/duplicates, existing inventory, reservations, fee/funds/quote
+semantics, independent $201 risk boundary, DST/holidays/early close and session
+transitions, invalid numerics, unchanged event times, timezone-equivalent hashes,
+independent fingerprint encoding, prior codec compatibility and expiry/context
+changes. Network, real HTTP transport, credential loader, SQLite, permit issuance,
+dispatch and Kill Switch methods are trapped. Detailed inputs remain private
+typed data; diagnostic JSON/repr contain fixed labels and hashes only.
+
+Verification on the final source using Python 3.12 / the existing locked environment:
+
+- Focused bridge, readiness, HTTP coordination and single-order coordination:
+  **590 passed**, 74 dependency deprecation warnings, 20.70s.
+- Complete regression: **2687 passed**, 2189 existing-family NumPy/calendar
+  deprecation warnings, 95.21s. All 2584 baseline cases remain unchanged; the
+  additional 23 warnings come from the new calendar scenarios.
+- Ruff lint passed; Ruff format check: **115 files already formatted**. AST,
+  whitespace, file-size, Markdown fences and local-link checks passed. The diff
+  is restricted to the new bridge/tests and these three documentation files.
+  `.env` remains ignored/untracked; its contents were never opened. No
+  independent audit approval is claimed.
+
+Updated PAPER_TRADING and PAPER_EXECUTION_DESIGN with field attribution, normalized
+versus raw hashes, timestamp semantics, completion assertions, non-atomicity and
+external blockers. No existing implementation or tests were changed. No SQLite
+schema/codec tag, local state write, Kill Switch operation, permit, production
+network wiring or historical admission change. No credentials/.env, actual
+Alpaca call, authenticated Paper test, order, push, PR or merge. Actual broker
+acquisition/identity, additional asset/quote/clock normalization, reviewed funds
+and fee provenance and an Astra adversarial review remain outstanding.
+
 ## B3-D5 — journal timestamp-domain compatibility repair, 2026-11-08
 
 Started on clean feature/b3d5-paper-execution-integration at audited remediation
