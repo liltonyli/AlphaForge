@@ -1,5 +1,181 @@
 # Progress
 
+## B3-E4B — terminal evidence-publication gate, 2026-11-09
+
+Started from clean audited HEAD `9bec17370b4a451ceaf4739ffd16cc45b8c352fa`
+on `feature/b3e4b-local-inventory-readonly`. Six newly authored probes reproduced
+the reported Medium defect before source edits: 0.4-second modeled delays in
+LocalReadinessEvidence or InventoryReport construction crossed registration,
+owner or duration bounds, yet returned OBSERVED with evidence. These probes
+reconstruct the reported scenario; the separate auditor's script was not supplied.
+
+The private collection helper now constructs the full candidate before final
+source and owner revalidation. The public publication gate runs after collection,
+resource cleanup and Decimal-context exit. It checks UTC ordering, exclusive
+registration/owner expiry and inclusive collection duration, independently bounded
+by monotonic elapsed time. Final UTC callback latency is conservatively charged
+against its returned sample's remaining validity. Successful publication is the
+direct return of the existing candidate after scalar checks, without further
+constructors, filesystem operations, callbacks, serialization or cleanup.
+
+Expired-owner candidates now return INVALID without evidence, including the
+previous diagnostic BLOCKED case. The old boundary test is strengthened to this
+rule; its exact UTC arithmetic fixes monotonic time to remove incidental callback
+latency. Separate real-clock tests cover actual elapsed time. The earlier stamp
+remains a conservative capture timestamp, not a publication/currentness guarantee.
+The source lease protects capture and final verification, not future consumption;
+new owners can invalidate pins after release. No hard real-time scheduler guarantee
+or indefinite validity after return is claimed.
+
+The independently confirmed SQLite path-reopen repair is unchanged. Only local
+inventory publication logic, focused tests and documentation change. No execution,
+Fee/Funds, broker, permission, reservation, Kill Switch or journal-write contracts
+change. No credentials, broker requests, push, PR or merge.
+
+Actual verification:
+
+- **49 new publication tests**, including the six before/after constructor
+  reproductions, 12 actual 0.4-second monotonic-clock delay cases, deterministic
+  UTC/monotonic exact-boundary cases, delayed source verification and cleanup,
+  clock anomalies, altered source/owner state, and callback-order tracing.
+- Inventory-focused regression: **182 passed**, 3 existing dependency warnings,
+  8.00s. Related execution/coordination/reconciliation/Readiness/Bridge regression:
+  **1211 passed**, 78 existing dependency warnings, 33.45s.
+- Complete Pytest suite: **3416 passed**, 2297 existing dependency warnings,
+  108.63s. No test failures.
+- The prior standalone pathname-replacement probe still rejects without WAL/SHM
+  creation. Its delayed-digest expiry probe still returns no evidence and leaves
+  source bytes unchanged.
+- Ruff lint and format passed (**129 files**); diff checks passed.
+
+The older completion-time/expired-owner descriptions below are historical and
+superseded by this terminal publication contract. Independent Astra review is
+still required; this implementation is not merge approval.
+
+## B3-E4B — pathname-reopen and completion-time remediation, 2026-11-09
+
+Started on `feature/b3e4b-local-inventory-readonly` at audited commit
+`537047d67cf1f77c0e08d1902556b96c6439951a`, with a clean worktree.
+The independent audit reported a High pathname-reopen race and Medium premature
+completion timestamp. Both were reproduced locally before source changes using
+synthetic databases: replacement just before sqlite3.connect created source WAL
+and SHM files despite eventual INVALID; delayed final digest verification returned
+OBSERVED even at registration expiry. Five new permanent cases failed before the
+repair, covering the swap and mapping/final-digest delays beyond duration/expiry.
+
+The reader now copies a bounded descriptor-derived image under the existing
+owner lease and parses only a literal :memory: SQLite database via deserialize.
+No source pathname/URI is supplied to SQLite and no temporary DB is created.
+query_only, trusted_schema, authorizer, shared schema/hash/materialized-row checks
+and storeless replay remain. Final source verification precedes the completion
+sample; expiry, elapsed time, clock monotonicity and owner state are checked then.
+No execution, financial, broker, schema or authorization implementation changed.
+
+The original temporary reproduction now reports INVALID without WAL/SHM creation;
+the expiry reproduction returns INVALID without evidence and unchanged bytes.
+Tests cover replacement at open/digest/image/connect/deserialize/SQL/replay/mapping/
+final-verification boundaries, memory-only SQL restrictions, unavailable deserialize,
+exact expiry/duration/owner boundaries, rollback of the clock and simultaneous
+readers/owners during final verification. Existing repeated-read, child-process
+owner/crash, journal-corruption and byte/sidecar checks remain in the suite.
+
+The old test's source SQLite BEGIN EXCLUSIVE expectation is explicitly revised:
+the memory parser no longer participates in native SQLite source locking. A bare
+SQL lock without byte changes is not a supported owner; the test checks the exact
+pinned persisted snapshot and its blocking Kill Switch fact instead. Actual owner
+exclusion still uses the unchanged StateStore lease and is tested in-process and
+cross-process. All supported writers must cooperate with that lease. This is not
+cross-host fencing or detection of every malicious same-user filesystem change.
+The original implementation description below is historical and its pathname-open
+and completion-time claims are superseded by this remediation.
+
+Actual verification:
+
+- **40 new security regression cases**; the original five failure cases pass.
+- Relevant local/durable/fake execution/coordination/HTTP/reconciliation/Readiness/
+  Bridge regression: **1162 passed**, 78 existing dependency warnings, 28.43s.
+- Complete Pytest regression: **3367 passed**, 2297 existing dependency warnings,
+  103.67s. No test failures. Source-side bytes and artifact inventory remain
+  unchanged in repeated synthetic acquisition; intentional attacker substitutions
+  are rejected without SQLite creating source sidecars.
+- Ruff lint and format passed (**128 files**); diff checks passed.
+- Verified locally on macOS with Python 3.12 and SQLite 3.53.1 (deserialize
+  available); other Python/SQLite builds must pass the same suite or fail closed.
+
+No broker calls, credentials, push, PR or merge. Separate independent review
+remains required.
+
+## B3-E4B — pinned SQLite local inventory inspection, 2026-11-09
+
+Started from clean main/origin/main at
+`dfcbe826e00928bcdfb8e764046a2e5ba31e974a`, independently checked against remote
+main with git ls-remote. GitHub main push CI
+[42593552778](https://github.com/liltonyli/AlphaForge/actions/runs/42593552778)
+completed successfully. Local work is on
+`feature/b3e4b-local-inventory-readonly`; no push/PR/merge or broker request.
+
+Added `paper.local_inventory` with mandatory independent registration pins,
+fixed redacted diagnostics and existing LocalReadinessEvidence projections.
+The reader uses only existing O_RDONLY/O_NOFOLLOW descriptors, the existing
+stable lease (no lock creation), and SQLite mode=ro/query_only with a restrictive
+SQL authorizer. It rejects WAL headers, all rollback/WAL/SHM sidecars, unsafe
+permissions/links/paths, wrong identities/epochs/tips and unsupported schema.
+One read transaction and lease cover capture, validation, replay and final
+inode/content/sidecar checks. Database size is bounded at 64 MiB. No immutable
+URI, writable database connection, migration, initialization or recovery path.
+
+Extracted the existing StateStore row/schema and chain/materialization validation
+into shared functions, preserving writer behavior. Extracted volatile core setup
+and added a private storeless history-inspection seam: all three existing v2
+offline execution/coordination/fake-HTTP profiles reuse their current replay and
+reservation authority. v1 lacks the required execution binding and is rejected.
+Completed recovery records can be historically replayed; unfinished tails return
+INCOMPLETE without applying new recovery, appending or claiming zero reservations.
+Only immutable evidence escapes; no core, owner or permit handle is returned.
+
+Evidence sums existing Decimal cash/fee reservations and symbol share reservations
+once. Risk rows must match execution entries; unrepresented rows can only be
+zero-reservation rejected prechecks. Partial fills, terminal observations and
+quarantines retain the existing reservation behavior. Recovery/freshness faults,
+unsupported local holdings and unresolved activity block readiness. Persisted
+Kill Switch state is observed, never modified. No balance imports or new ledger.
+
+Actual verification:
+
+- **93 new tests**, including all three profiles, active owners in one and
+  separate processes, reader/writer exclusion, closed-owner restart, independent
+  tip rollback detection, symlink/hardlink/path/lease replacement, expiry and
+  clock bounds, corruption with recomputed hashes, schema/profile mismatch,
+  exact cash/fee/share totals and incomplete journal boundaries.
+- Real synthetic child-process exits after BROKER commit cover dispatch and
+  refresh; three repeat reads remain incomplete and non-mutating. Actual SQLite
+  process crashes leave hot rollback/WAL artifacts; inspection rejects them
+  without recovery. No production database is inspected.
+- Read paths are trapped against writable StateStore initialization/append,
+  DurablePaperCore.open, DurableExecutionCore.open/create/recovery, network and
+  credential loading. Pre/post manifests compare file bytes, names, inode and
+  modes; atime is intentionally not considered database-content mutation.
+- Local/durable/execution/coordination/HTTP/reconciliation/Readiness/Bridge:
+  **1036 passed**, 78 dependency deprecation warnings, 31.54s.
+- Complete regression: **3327 passed**, 2297 dependency deprecation warnings,
+  101.45s. All original 3234 tests remain unchanged.
+- Separately authored temporary-database probe verifies active-owner rejection,
+  valid quiescent capture, wrong tip and future schema rejection, unchanged bytes
+  and artifact inventory.
+- Ruff lint and format passed (**127 files**); diff checks passed.
+
+The supported guarantee requires a trusted local POSIX filesystem and cooperating
+owners respecting the stable lease. Registration pins are caller assertions,
+not an authenticated anti-rollback authority. Jointly rolled-back/forged pins,
+cross-host clones, NFS and hostile same-user filesystem mutation remain outside
+the guarantee. No automatic registration capture or active-owner snapshot handoff
+is implemented. A later owner restart invalidates the old epoch/tip; evidence
+objects do not self-refresh and must never be reused as execution permission.
+SIP, SYNTHETIC admission, Fee/Funds validation, disabled real HTTP, SQLite schema,
+financial ledger, Kill Switch implementation and historical gates are unchanged.
+Independent Astra review remains required; these implementation tests are not
+independent merge approval.
+
 ## B3-E4A — complete nested evidence validation boundary, 2026-11-09
 
 Started from clean `feature/b3e4a-fee-funds-validation` at

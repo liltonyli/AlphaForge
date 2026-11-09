@@ -1,5 +1,178 @@
 # Paper observation and offline order core
 
+## B3-E4B: Pinned read-only local inventory
+
+`paper.local_inventory.inspect_local_inventory(expected, clock=...)` inspects one
+quiescent, independently registered local SQLite file. There is no CLI, automatic
+database discovery, registration bootstrap or connection to the GET checker.
+It returns an immutable `InventoryReport` with optional existing
+`LocalReadinessEvidence`; public JSON contains only fixed diagnostics. Account,
+client/order identities, paths, balances and raw journal data are not logged.
+All projections remain `IMPORTED_UNVERIFIED` and `trading_authorized=False`.
+
+### Independent pins and supported environment
+
+`InventoryExpectation` requires the existing ExecutionBinding (account UUID,
+database ID, canonical absolute path), profile, filesystem device and database
+and lease inodes, owner ID/epoch, applicable operator ID, exact journal sequence
+and digest, exact checkpoint digest, registration verification/expiry timestamps,
+an explicit collection-span bound (at most five seconds), and the explicit
+`trusted_local_single_database` deployment assertion. There are no permissive
+ownership defaults. These pins must be retained separately from the file being
+inspected; deriving them from that same file cannot prove freshness or ownership.
+The tests obtain pins from their synthetic writer, not a production reader API.
+
+The supported environment is a trusted local POSIX filesystem, an owned mode-0700
+parent directory, owned mode-0600 single-link regular database/lease files, and
+cooperating owners using the stable StateStore lease. The reader does not change
+permissions. Canonical paths exclude symlink components; final opens also use
+O_NOFOLLOW. It rejects replacement inodes, hardlinks, missing leases and observed
+path changes. The separately pinned lease inode detects replacement before
+inspection while an old owner still holds the original lease.
+
+This is not account-wide fencing or an authenticated registration authority.
+Copied/restored databases fail relative to a current independent anchor; a
+jointly rolled-back registration and database, forged pins, unknown copies on
+other hosts, or a malicious same-user filesystem cannot be excluded. NFS, other
+network filesystems, hostile path races, noncooperating SQLite connections
+(including in the same process), and owners bypassing the lease are unsupported.
+The deployment assertion is an operator prerequisite, not automatic filesystem
+or ownership authentication. Stores larger than 64 MiB are explicitly unsupported.
+
+### Descriptor snapshot and consistency boundary
+
+The reader opens **existing** database/lease descriptors read-only, without
+O_CREAT, and takes a nonblocking exclusive flock on the existing lease. A running
+cooperating execution owner, including in the same process, blocks inspection.
+The lease is held through validation and output construction and is never deleted.
+
+The source is **never opened by SQLite**, including read-only URI opens and
+`/dev/fd` aliases. The validated O_RDONLY descriptor supplies a bounded byte image
+(at most 64 MiB). Its digest must agree with a separate descriptor read, its header
+must be rollback format, and all `-journal`, `-wal` and `-shm` paths must be absent.
+No WAL header rewriting, recovery or inclusion of sidecar bytes is attempted.
+
+SQLite connects only to the literal `:memory:` and uses Python 3.12's
+[`Connection.deserialize`](https://docs.python.org/3.12/library/sqlite3.html#sqlite3.Connection.deserialize)
+to parse that image. This is a private memory database, not a writable connection
+to a filesystem database. There is no temporary database file and no pathname
+reopen of the source. A substituted WAL file therefore cannot make SQLite create
+source-side WAL/SHM files. Missing deserialize support fails closed; there is no
+filesystem fallback. The 64 MiB limit bounds the source image, not total process
+memory (Python/SQLite copies, decoded records and replay also consume memory).
+
+The parser uses `query_only=ON`, `trusted_schema=OFF`, memory-only temporary
+storage, and a closed authorizer allowing only required SELECT/READ, introspection
+PRAGMAs, BEGIN and ROLLBACK. Writes, ATTACH, schema changes, extension/function
+invocation and disabling query_only are denied. It never uses `immutable=1` or
+`nolock`. SQL capture/quick_check/schema validation occur in the private memory
+transaction; SQLite is closed before replay/mapping finishes. Source consistency
+comes from the cooperating-owner lease, independent pins, full-image comparison,
+replay/checkpoint/order-row agreement and final descriptor/path verification,
+**not** a SQLite read transaction on the source.
+
+### Evidence publication and expiry
+
+Acquisition/replay/mapping first produces a private candidate LocalReadinessEvidence
+and InventoryReport. Candidate construction and all typed validation finish before
+a final source digest, sidecar, parent identity, database/lease identity,
+permissions, size and mtime/ctime verification under the existing lease. The
+replayed owner object, identity, epoch, account/database binding, fencing and
+expiry binding are rechecked. The candidate remains private to the publication gate.
+Descriptor/lease cleanup and Decimal-context exit then complete.
+
+The public function next samples UTC and a final monotonic clock value and applies
+the **terminal publication gate**. Registration and owner expiry are exclusive;
+maximum collection duration is inclusive and includes construction, final source
+verification and cleanup. UTC must not precede the completed capture. Monotonic
+elapsed time independently constrains duration and remaining registration/owner
+budgets, so a stalled UTC clock cannot hide a constructor delay. The final UTC
+callback's entire measured latency is conservatively charged against its reported
+remaining validity and duration budget: an early sample returned by a slow clock
+is not assumed current. Near a deadline this can reject an otherwise valid
+snapshot when the available timing evidence is insufficient. No timeout is extended.
+
+**Publication is the direct successful return of the preconstructed report after
+this terminal gate.** Between the last clock sample and that return, the success
+path performs only built-in scalar arithmetic/comparisons; it performs no I/O,
+constructor, transformation, serialization, user callback, context exit or resource
+cleanup. Failure returns a preconstructed INVALID report with no evidence. This
+also discards expired-owner candidates that previously retained BLOCKED evidence.
+Registration/owner expiry, excessive duration and backward or invalid clock values
+never release an evidence-bearing candidate through this gate.
+
+The stamp's completed_at remains the earlier capture timestamp, not a promise of
+publication-time freshness; it is never moved forward to make old data look fresh.
+The terminal publication check uses a separate, later UTC sample. The clock is
+trusted local acquisition infrastructure; it may not modify files or replay objects.
+There is no hard real-time scheduling guarantee: Python/OS suspension can occur
+between instructions, and a caller may consume the report much later. After the
+lease is released another owner may legitimately change the source and invalidate
+its pins. Final source/owner consistency therefore attests to the leased snapshot,
+not continued ownership or file immutability at return. Consumers must recheck
+registration, revision/epoch and freshness at their own use boundary. This API
+provides no execution authorization or self-refreshing currentness guarantee.
+
+Ordinary atime is not a database-content change. No initialization, migration,
+append, checkpoint write, lock creation or repair path is used. The memory parser
+does not acquire the source's native SQLite byte-range locks. A bare BEGIN
+EXCLUSIVE on a separate SQLite connection, without a lease or byte changes, is
+not detected as an execution owner. Such connections are unsupported; all supported
+writers must hold the stable StateStore lease. A cooperative owner and concurrent
+inspection remain excluded throughout final verification and report construction.
+Hostile replacements are checked for rejection, but detection cannot authenticate
+arbitrary same-user activity or make the filesystem immutable after return.
+
+The shared StateStore SQL/schema, codec, sequence/digest-chain and materialized
+order-row checks are reused. A private storeless DurableExecutionCore replica
+then reuses the existing deterministic replay for the exact allowlisted profile:
+
+| Schema/profile | Inspection behavior |
+| --- | --- |
+| v2 `offline-fake-execution-v1` | Existing fake lifecycle/risk replay |
+| v2 `offline-single-order-coordination-v1` | Existing coordination replay and operator binding |
+| v2 `offline-single-order-http-v1` | Existing recorded fake-HTTP evidence replay; no external transport |
+| v1 DurablePaperCore, unknown schema/profile | Reject; lacks the required execution binding or is unsupported; no migration |
+
+The private replica has no StateStore and is never ready for public operations.
+Historical fake permits, owner incarnations and Kill Switch transitions may be
+reconstructed solely to verify already committed records; no handle escapes the
+mapper. Already committed INTERRUPTED records use the existing replay rules.
+An **unfinished** START/PREPARED/BROKER tail returns INCOMPLETE with no local
+evidence: it never invokes open/restart/_recover_interrupted, applies a new
+recovery transition, queries a broker, appends records or invents zero reservations.
+Complete replay must equal the checkpoint, including every profile-specific field.
+Checksums establish consistency with supplied pins, not external truth.
+
+### Local evidence meaning
+
+| Field | Source/meaning |
+| --- | --- |
+| account_id | Exact independent binding, verified against header and replayed owner |
+| revision | Journal sequence + 1 (initial sequence 0 maps to positive revision 1) |
+| inventory_complete | Complete supported local journal replay and order-row/checkpoint agreement only |
+| recovery_complete | False for fresh-state requirements, existing recovery/protocol/baseline faults, unresolved/quarantined activity, fenced/expired owners or unsupported non-flat local holdings |
+| kill_switch_enabled | Persisted adapter stop/kill state; not a command or a claim about a future owner |
+| outstanding_order_ids | Prepared entries with open risk state or any retained reservation, including broker-terminal orders still awaiting accounting evidence |
+| unresolved_order_ids | Claimed-but-unconfirmed, uncertain, malformed, quarantined or pending-cancellation entries |
+| reserved_cash / reserved_fees / reserved_shares | Exact sums of the existing adapter reservation records, using the shared Decimal context; no fees, proceeds, balances or holds recomputed |
+| pending_adjustments | Unknown (`None`) when a new balance baseline is required; empty only within the supported profile with no such requirement; no real-account adjustment proof |
+| stamp | Actual collection interval, local-inventory source, imported-unverified provenance, fingerprint of the validated identity/journal/file snapshot |
+
+Every materialized risk order is checked against its execution entry. Only a
+zero-reservation REJECTED precheck record can exist without an entry. No known
+obligation is omitted and no terminal reservation is automatically released.
+
+OBSERVED means this pinned local snapshot satisfies the narrow inventory checks;
+BLOCKED can still carry verified local facts for diagnosis. UNAVAILABLE, INVALID
+and INCOMPLETE carry no fabricated partial inventory. Empty local orders do not
+prove absence of remote broker orders. A snapshot may become stale immediately
+after releasing the lease: a future owner open changes epoch and recovery state,
+invalidating the old pins. This phase cannot collect an execution-owner-attached
+fresh snapshot; such integration and authentic registration remain future work.
+Fee/Funds validation, SIP, SYNTHETIC admission, disabled real HTTP, accounting and
+historical execution gates are unchanged.
+
 ## B3-E4A: Offline fee policy and funds-claim validation
 
 `paper.financial_evidence` validates separately supplied, reviewed supporting
