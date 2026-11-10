@@ -106,6 +106,55 @@ it is also retained in the checkpoint. Unknown versions, malformed types, identi
 or state mismatches fail closed. Existing codec/schema/hash formats are unchanged.
 Replay consumes recorded decisions/rearm outcomes, never live G admission/rearm.
 
+### Strict HTTP-v2 marker grammar
+
+HTTP-v2 performs a complete structural pass over the journal before canonical
+semantic replay and before pinned candidate acceptance. It also validates an
+interrupted group before removing any marker or restoring its state. Hashes and
+matching external tips do not substitute for this semantic validation. Malformed
+history is rejected, never repaired, normalized, discarded or auto-migrated.
+
+Every group starts with exact `START {command, args}` and ends with exact `DONE`
+or `INTERRUPTED`, or is the final incomplete group at EOF. The legal intermediate
+sequences are profile/command-specific:
+
+| Command | Legal intermediate markers (each listed prefix may end at EOF) |
+| --- | --- |
+| prepare | none, or one PREPARED acceptance |
+| dispatch | none; PREPARED declaration; declaration + PREPARED admission decision; declaration + admitted decision + BROKER |
+| refresh | none, or one BROKER query observation |
+| authorize, kill, revoke, context, account, restart, fence_owner | none |
+| RECOVERY | Never legal in this profile; it is emitted by a different core |
+
+The declaration/acceptance envelope is exactly `{state, clocks, stops}`. Admission
+adds only `decision`, the version-1 native tuple already specified above. BROKER
+adds only `response` and `at`; it must describe SUBMIT for dispatch or LOOKUP for
+refresh. Denied admission cannot be followed by BROKER. DONE has exactly
+`{state, clocks, stops, outcome, rearms}`, with exact `{value, error}` outcome.
+INTERRUPTED has only `{state}`. Traces require concrete tuple/datetime/bool types,
+compatible cumulative prefixes, UTC timestamps and canonical state field sets.
+Duplicate serialized keys continue to be rejected by the unchanged closed codec.
+Missing, extra, reordered, duplicated and substituted markers fail closed.
+
+Interrupted dispatch restoration additionally binds the original issued handle
+to its order, account, database, prepared owner/epoch and intent. An admission
+decision requires the recorded final policy/session/revision and unrevoked,
+unexpired approval/owner, using the existing approval and readiness validators
+at the **recorded** decision time. A declaration alone does not prove final
+authorization or transmission. Canonical replay still verifies exact state,
+reservations, outcomes and retained observations; there is no second financial
+or order lifecycle implementation. Historical private playback handles are not
+new public permits, and no live owner is returned on rejected history.
+Even a START-only dispatch tail must name its original issued handle/order. A
+legitimate repeat can have an existing result and no new declaration; it remains
+recoverable without a second handoff.
+
+These checks apply only to HTTP-v2. Legacy profiles, schema v2, codec, journal
+bytes and prior replay semantics are unchanged. A correctly encoded untrusted
+broker response remains a supported quarantined outcome; that is distinct from
+an invalid journal marker. Conservative POTENTIALLY_SENT recovery, reservations,
+no-resend behavior, pinned acquisition and the G arbitration mechanism are preserved.
+
 | Last committed facts | Recovery |
 | --- | --- |
 | No dispatch declaration | Canonical rules; never invent handoff evidence |

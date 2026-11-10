@@ -1,10 +1,13 @@
 """Offline HTTP profile v2: versioned stop/handoff arbitration, canonical reservations."""
 
 from dataclasses import replace
+from datetime import datetime
 from threading import local
 
 from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.dispatch_control import DispatchControl
+from alphaforge.paper.durable_execution import COMMANDS, _response_value
+from alphaforge.paper.fake_execution import intent_digest
 from alphaforge.paper.fake_models import (
     DispatchOutcome,
     DispatchResult,
@@ -15,19 +18,120 @@ from alphaforge.paper.fake_models import (
 from alphaforge.paper.http_coordination import (
     FakePaperHTTP,
     HTTPPaperCoordinator,
+    _exchange_value,
     _HTTPAdapter,
     _HTTPCore,
 )
 from alphaforge.paper.models import utc
+from alphaforge.paper.order_http_models import Operation
 from alphaforge.paper.storage import StorageError
 
 
 def _decision(value, order_id):
     check(type(value) is tuple and len(value) == 4)
     version, order, generation, admitted = value
-    check(type(version) is int and version == 1 and order == order_id)
+    check(type(version) is int and version == 1 and type(order) is str and order == order_id)
     check(type(generation) is int and generation >= 0 and type(admitted) is bool)
     return value
+
+
+_FRAME = frozenset({"state", "clocks", "stops"})
+_ARITY = {
+    "prepare": 3,
+    "authorize": 2,
+    "dispatch": 2,
+    "refresh": 2,
+    "kill": 1,
+    "revoke": 1,
+    "context": 2,
+    "account": 1,
+    "restart": 0,
+    "fence_owner": 0,
+}
+
+
+def _fields(value, names):
+    check(type(value) is dict and set(value) == names)
+
+
+def _trace(value, name, kind):
+    items = value[name]
+    check(type(items) is tuple and all(type(item) is kind for item in items))
+    if kind is datetime:
+        for at in items:
+            utc(at)
+
+
+def _group(start, markers, ending, state_fields):
+    """Closed v2 grammar, checked BEFORE dropping/interpreting any marker.
+
+    This validates journal framing, not a second order/risk state machine. The
+    existing canonical replay still checks actual state, authorization and outcome.
+    RECOVERY is a different core's record and is never emitted by this profile.
+    """
+    _fields(start, {"command", "args"})
+    command, args = start["command"], start["args"]
+    check(type(command) is str and command in COMMANDS)
+    check(type(args) is tuple and len(args) == _ARITY[command])
+    if command == "dispatch":
+        check(type(args[0]) is str and type(args[1]) is int and args[1] > 0)
+    if command == "refresh":
+        check(type(args[0]) is str and (args[1] is None or type(args[1]) is datetime))
+        if args[1] is not None:
+            utc(args[1])
+    check(type(markers) in (list, tuple))
+    kinds = tuple(kind for kind, _ in markers)
+    allowed = {
+        "prepare": ((), ("PREPARED",)),
+        "dispatch": (
+            (),
+            ("PREPARED",),
+            ("PREPARED", "PREPARED"),
+            ("PREPARED", "PREPARED", "BROKER"),
+        ),
+        "refresh": ((), ("BROKER",)),
+    }.get(command, ((),))
+    check(kinds in allowed)
+    prior = None
+    for index, (kind, payload) in enumerate(markers):
+        decision = command == "dispatch" and index == 1
+        extra = {"decision"} if decision else ({"response", "at"} if kind == "BROKER" else set())
+        _fields(payload, _FRAME | extra)
+        _fields(payload["state"], state_fields)
+        _trace(payload, "clocks", datetime)
+        _trace(payload, "stops", bool)
+        check(payload["clocks"])
+        if decision:
+            record = _decision(payload["decision"], args[0])
+            check(record[3] or len(markers) == 2)  # Denial cannot have a broker response.
+        if kind == "BROKER":
+            check(type(payload["at"]) is datetime)
+            utc(payload["at"])
+            _response_value(payload["response"])
+            history = payload["state"]["http_history"]
+            check(type(history) is tuple and history)
+            expected = Operation.SUBMIT if command == "dispatch" else Operation.LOOKUP
+            check(_exchange_value(history[-1]).operation is expected)
+        if prior is not None:
+            for name in ("clocks", "stops"):
+                check(payload[name][: len(prior[name])] == prior[name])
+        prior = payload
+    if ending is not None:
+        kind, payload = ending
+        check(type(kind) is str and kind in ("DONE", "INTERRUPTED"))
+        names = {"state"} if kind == "INTERRUPTED" else _FRAME | {"outcome", "rearms"}
+        _fields(payload, names)
+        _fields(payload["state"], state_fields)
+        if kind == "DONE":
+            _trace(payload, "clocks", datetime)
+            _trace(payload, "stops", bool)
+            _trace(payload, "rearms", bool)
+            _fields(payload["outcome"], {"value", "error"})
+            error = payload["outcome"]["error"]
+            check(error is None or type(error) is FakeCode)
+            if prior is not None:
+                for name in ("clocks", "stops"):
+                    check(payload[name][: len(prior[name])] == prior[name])
 
 
 class _GuardedAdapter(_HTTPAdapter):
@@ -74,6 +178,45 @@ class _GuardedHTTPCore(_HTTPCore):
 
     def _snapshot(self):
         return {**super()._snapshot(), "handoff_decisions": self._handoff_decisions}
+
+    def _replay(self, entries):
+        # Preflight the ENTIRE relevant history before inherited replay consumes
+        # even a valid prefix. Pinned startup then performs storeless semantic
+        # replay/tail validation before accepting any writable baseline.
+        cursor = 0
+        fields = set(self._snapshot())
+        while cursor < len(entries):
+            kind, start = entries[cursor]
+            check(type(kind) is str and kind == "START")
+            cursor += 1
+            markers = []
+            while cursor < len(entries) and entries[cursor][0] in ("PREPARED", "BROKER"):
+                markers.append(entries[cursor])
+                cursor += 1
+            ending = entries[cursor] if cursor < len(entries) else None
+            _group(start, markers, ending, fields)
+            cursor += ending is not None
+        return super()._replay(entries)
+
+    def _dispatch_scope(self, args, *, declaration=True):
+        check(type(args[0]) is str and type(args[1]) is int and args[1] > 0)
+        check(args[1] in self._handles)
+        entry = self._adapter._entry(self._order(args[0]))
+        permit = self._handles[args[1]]
+        grant = self._adapter._permits[permit]
+        check(grant.entry is entry)
+        if declaration:
+            check(not entry.claimed and entry.result is None)
+        check(grant.approval.account_id == self._binding.account_id)
+        check(grant.approval.order_id == args[0])
+        check(grant.approval.intent_digest == intent_digest(entry.prepared.intent))
+        check(self._coordination is not None)
+        binding = self._coordination["binding"]
+        check(binding.account_id == self._binding.account_id)
+        check(binding.database_id == self._binding.database_id)
+        check(binding.prepared_epoch <= self._epoch and binding.order == entry.prepared)
+        check(binding.prepared_owner == f"incarnation-{binding.prepared_epoch}")
+        return entry, permit, grant
 
     def _operate(self, command, args):
         with self._lock:
@@ -141,11 +284,22 @@ class _GuardedHTTPCore(_HTTPCore):
         return value
 
     def _restore_dispatch_declaration(self, first, args):
-        if "decision" not in first:
+        if self._first_declaration is None:
+            _fields(first, _FRAME)
+            self._dispatch_scope(args)
             return super()._restore_dispatch_declaration(first, args)
-        check(self._first_declaration is not None)
+        _fields(first, _FRAME | {"decision"})
+        _fields(self._first_declaration, _FRAME)
+        _, permit, grant = self._dispatch_scope(args)
+        at = first["state"]["last_at"]
+        a = self._adapter
+        check(permit not in a._revoked and grant.revision == a._revision)
+        check(at < grant.approval.expires_at and at < a._owner.expires_at)
+        check(grant.approval.policy_version == a._policy)
+        check(grant.approval.session_id == a._session.session_id)
+        self._check_approval(self._coordination["binding"], self._coordination["approval"], at)
+        self._validate_plan(self._coordination["plan"], at)
         entry = super()._restore_dispatch_declaration(self._first_declaration, args)
-        check(set(first) == {"state", "clocks", "stops", "decision"})
         record = _decision(first["decision"], args[0])
         check(not self._handoff_decisions)
         old = self._first_declaration
@@ -165,7 +319,14 @@ class _GuardedHTTPCore(_HTTPCore):
         return entry
 
     def _apply_interrupted(self, start, markers):
+        _group(start, markers, None, set(self._snapshot()))
         dispatch = start["command"] == "dispatch"
+        if dispatch:
+            # Even a START-only tail must name an actually issued handle/order.
+            # A genuine duplicate attempt can have no markers and a prior result.
+            self._dispatch_scope(start["args"], declaration=bool(markers))
+        elif start["command"] == "refresh":
+            self._order(start["args"][0])
         decision = dispatch and len(markers) > 1
         if decision:
             check(len(markers) <= 3 and markers[1][0] == "PREPARED")

@@ -1,5 +1,62 @@
 # Progress
 
+## PR #28 — strict HTTP-v2 recovery marker remediation, 2026-11-09
+
+Continued `feature/b3e5-offline-owned-execution` from audited
+`91fd25ba94636a82230ad1736e27ac59c68bba5d`, initially clean. The independent audit
+reported one Medium; this entry records developer remediation, not independent
+re-approval. Pinned writer acquisition and shared Stop/handoff arbitration are
+preserved, with no changes to their implementation.
+
+Before editing production code, two new regression cases failed against that
+commit. A separate disposable probe confirmed both: changing the first dispatch
+declaration from PREPARED to BROKER, or adding an unsupported decision field to it,
+while recomputing chain/external tip, was accepted and appended INTERRUPTED, START
+and DONE. Database bytes changed, though fake sends remained zero. Root cause:
+the v2 interrupted path sliced away the declaration kind before checking it, and
+the inherited declaration restorer ignored extra fields.
+
+Only guarded_http production code changed. A profile-specific whole-history grammar
+pass now precedes canonical semantic replay; interrupted-tail framing is checked
+again before any marker slicing/restoration. Exact command-specific ordering,
+field sets, native trace/decision types, version, frame prefixes, SUBMIT versus
+LOOKUP, state shape and terminal envelopes are required. Dispatch restoration binds
+the original issued handle/order/account/database/owner/intent; admission checks
+reuse existing approval/readiness validators at recorded decision time. Canonical
+state/outcome/reservation/observation replay remains authoritative. RECOVERY is
+never emitted by this execution profile and is rejected rather than reinterpreted.
+
+After repair, the same standalone probes both returned StorageError with zero
+append calls, unchanged database bytes and zero fake sends. Permanent negatives
+also assert no pinned candidate promotion, unchanged complete file/sidecar manifest
+and no additional fake HTTP request, even with forged matching journal hashes.
+No malformed record is repaired, discarded or migrated.
+
+Actual verification using the existing locked Python 3.12 environment without a
+PYTHONPATH override:
+
+- **129 new synthetic cases** in test_guarded_markers: kind substitutions,
+  missing/duplicate/reordered records, exact/missing/extra/type-confused fields,
+  duplicate serialized keys, decision versions, command/handle/intent binding,
+  wrong HTTP operation, impossible declaration/handoff states and malformed
+  response envelopes. Valid prepare/query/control/restart prefixes recover across
+  repeated opens; START-only tails reject unknown handles but preserve genuine
+  duplicate attempts. Existing dispatch crash-window and no-resend tests still pass.
+- Relevant paper/fake/durable/coordination/HTTP/pinned/inventory regression:
+  **1117 passed**, 3 dependency warnings, 47.95s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3937 passed**, 2453 dependency warnings, 119.05s. Existing tests unchanged.
+- Ruff lint/format passed (**145 Python files**); `git diff --check` passed.
+
+Legacy profiles, SQLite schema/codec, journal hashes/bytes, canonical risk and
+reservation accounting, Kill Switch, Stop/G locking and external-anchor acquisition
+are unchanged. Uncertain sent state still retains reservations and never blindly
+resends. This is journal-consistency validation, not source authentication or proof
+of a broker event. The existing trusted-local-filesystem/external-anchor limitations
+and offline/non-authorizing gates remain. No credentials/.env, real databases,
+Alpaca GET/POST, execution enablement, push, PR or merge. Independent Astra High
+review of the exact new commit is still required.
+
 ## PR #28 — pinned writer and shared fake handoff infrastructure, 2026-11-09
 
 Verified existing `feature/b3e5-offline-owned-execution` at clean main/origin/main
