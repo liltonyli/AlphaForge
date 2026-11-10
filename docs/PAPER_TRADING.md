@@ -1,5 +1,80 @@
 # Paper observation and offline order core
 
+## Single-Mac owned GET session
+
+V1.0 supports **Tony alone, one trusted Mac, one Alpaca Paper account and one active
+execution process**. Application Python, the runtime and OS TLS trust store are
+trusted; malicious same-process code and a compromised OS are outside this scope.
+No multi-user service, signing/IPC system or distributed ownership is introduced.
+
+`SingleMacPaperGETSession` connects actual existing GET acquisition to its own
+direct Evidence Bridge consumer. A session internally constructs PaperHTTPTransport
+and AlpacaPaperReadOnly, retains bounded original successful response bytes and
+request/status/UTC/monotonic association, and issues an opaque identity-only handle.
+Only that session can consume its handle once. It replays the private records
+through the existing parsers and invokes the Bridge directly; imported reports,
+source labels, hashes, copies and reconstructed handles cannot supply the source.
+There is no public client/transport/response injection parameter.
+
+The existing compatibility CLI has an explicit `--owned-session` selection, in
+addition to the existing mandatory `--allow-paper-get`, exact `--paper-host` and
+assessment-file validation. Without GET opt-in it remains OFFLINE and loads no
+identity, credentials or client. The opt-in branch alone uses the existing local
+identity pin and credential loader. Do not run it without separate Tony consent.
+Development and automated tests use synthetic responses only. This entry selects
+account, **unfiltered OPEN orders** and positions; combining it with market evidence
+is rejected before credential loading. Existing compatibility/market behavior is
+preserved when the new selection is absent.
+
+Call graph: compatibility CLI -> owned session -> existing real GET transport/client
+-> private acquisition records -> pure parser replay -> existing Evidence Bridge
+-> existing sanitized compatibility JSON. Previously, the CLI passed externally
+held client observations directly to the Bridge. That helper remains informational
+and cannot mint an owned-session handle. Only a full validated bundle gets PASS;
+failed owned collection/consumption exports no usable partial bundle.
+
+Source/account validation and session-local acquisition consistency are distinct
+from financial completeness, Readiness and trading permission. Public schemas are
+unchanged. The Bridge still receives IMPORTED_UNVERIFIED, with missing asset, quote,
+session, fees, funds and local evidence left missing; no authenticated=True or new
+EvidenceKind is added. A valid scoped acquisition can still be BLOCKED or
+INDETERMINATE. It cannot import balances, complete reconciliation/recovery, release
+reservations, disable Kill Switch, issue a permit or authorize POST. Contract A/B,
+SIP, SYNTHETIC and historical execution gates remain intact.
+
+The session binds the actual PID and supported live Thread instance using the
+PR #33 ownership rules. One collection and one consumption are irreversible.
+Revocation/close, expiry, rollback, interruption or private context contradiction
+invalidates its handle. New sessions, changed credentials or restarts cannot adopt
+old handles. Context changes require closing the old session and explicitly opening
+a new one; credential files are not monitored or silently reloaded. Revocation and
+close are owner-thread operations, not an asynchronous network-cancellation API.
+One-active-process deployment is an operator assumption, not cross-host fencing.
+
+Supported resource bounds: existing 2 MiB per response and connect/read timeouts,
+at most 10 order pages, at most max_pages+6 retained requests, 8 MiB total raw bytes,
+and the supplied policy's collection span. Lifetime ends exclusively at the earlier
+of request deadline and opening time plus policy readiness_ttl, with max_state_age
+capped at five minutes. UTC and integer monotonic time both constrain validity.
+Socket timeouts are not a hard total wall-clock cancellation deadline; late data is
+discarded rather than published. Account raw hashes must agree across all existing
+brackets; this conservative quiescence check is not an atomic snapshot guarantee.
+OPEN pagination exhaustion is a bounded traversal, not all-time account completeness.
+
+All parsing, replay, Bridge work and final context validation precede the terminal
+clock/lifecycle check for publication or consumption. No injected clock, parser,
+hashing or report transformation follows that gate. Diagnostics are not a continuing
+validity lease after return. Error response bodies remain discarded. Raw bytes and
+credentials stay private and transient; no capture or database write is added.
+Close drops references but does not promise secure Python-memory erasure.
+
+Tests may monkeypatch trusted transport methods/clocks under socket, credential,
+storage and execution traps. Passing those tests verifies association/lifecycle and
+consumer behavior, not real TLS/Broker authenticity. Real GET still needs separate
+Tony authorization and actual compatibility evidence; a completed GET cannot
+establish instant knowledge of subsequent remote credential revocation or account
+changes. Real order transport remains disabled and is not wired into this session.
+
 ## PR #29: offline Owner Session and one-time permit
 
 `OfflineOwnerSession` exclusively opens one pinned HTTP-v2 coordinator and retains

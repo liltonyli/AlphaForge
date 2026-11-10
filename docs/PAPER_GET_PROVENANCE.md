@@ -1,5 +1,17 @@
 # Paper GET provenance admission — default-deny offline boundary
 
+## Subsequent Single-Mac integration boundary
+
+The [owned GET session](PAPER_TRADING.md#single-mac-owned-get-session) now provides
+one concrete production consumer: an explicitly selected compatibility CLI branch
+collects through the session's internally constructed existing real GET client,
+retains its actual response association privately, and consumes an identity handle
+directly into the existing Bridge. This is an in-process ownership/data-flow
+guarantee under Tony's trusted-runtime assumptions, not a new authenticated issuer.
+The old interfaces and outcomes below remain unchanged: no copied/historical report
+is promoted, no authenticated EvidenceKind exists, and no execution admission opens.
+No actual Broker or credential access occurs during offline development/tests.
+
 PR #31 implements an **offline diagnostic admission boundary**, not a protected
 collector, authentication service, new GET transport or credential platform.
 Production authenticated-provenance admission is unimplemented and blocked.

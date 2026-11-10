@@ -1,5 +1,178 @@
 # Progress
 
+## PR #34 — targeted receipt-interval cross-check repair, 2026-11-10
+
+Verified clean branch `feature/single-mac-paper-get-session` at independently
+audited baseline `7b2386b354c765a19d4293bc1a95dffb67da5361`. This targets only the
+reported non-blocking Low: receipt UTC/monotonic fields were retained but not
+cross-checked by replay. New independent approval is pending targeted Astra review.
+
+Before editing production code, four synthetic probes changed started_at,
+completed_at, started_ns and completed_ns within otherwise plausible bounds.
+Every old consumption returned an INDETERMINATE report instead of rejecting the
+modified record: **4 failed** regression cases, 0.70s. After repair the same four
+cases rejected with ReadOnlyError: **4 passed**, 0.64s. No actual Broker or credential
+was accessed; acquisition uses deterministic 10 ms synthetic response intervals.
+
+Minimal source change stays in live_get_session.py. Existing _ticks retains the
+parser's UTC clock sequence, not each GET's monotonic endpoints. The session now
+also retains the already captured immutable start/end sample triples and a detached
+original request snapshot, independently of _Receipt's projected fields. Replay
+requires equal record counts, exact supported record/request/time/integer types,
+bounded nonnegative monotonic samples, valid UTC/monotonic ordering and exact
+receipt interval equality against those original capture values. The actual replay
+request, receipt request and original capture request must agree at the same cursor.
+All checks precede returning response bytes to the reused parser; _verify still
+requires complete receipt/clock consumption before Bridge invocation or handle
+publication. Revocation/failure/close discard the additional transient facts too.
+
+This is no new Collector, registry, persistent authority, digest/signature scheme,
+public model or credential mechanism. All request parsing, account checks, OPEN
+pagination, lifecycle and terminal timing behavior remain. No changes to CLI,
+Readiness, financial/risk controls, reservations, Owner Session, Permit, Kill Switch,
+SQLite, POST admission, trust kinds or historical execution gates. Existing tests
+and assertions were not modified. Public reports remain non-authorizing/unverified.
+
+Added 38 targeted tests in test_live_get_intervals.py: original four validly bounded
+mutations; string/tuple/bool/None/naive/negative/future/overflow substitutions;
+coordinated interval shifts; missing/extra/swapped/malformed original capture records;
+impossible sample order and changed request association; detached request snapshots;
+valid increasing intervals; cleanup; and rejection before Bridge or publication.
+All use the existing synthetic session fixtures and side-effect traps.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, with no
+dependency/PYTHONPATH changes. Same pytest environment prefix as the session entry
+below, interpreter `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python`, pytest
+`-q -p no:cacheprovider`:
+
+- Before/after original probes additionally used -s and the initial four cases only.
+- Focused also used -x, with tests/test_live_get_intervals.py,
+  tests/test_live_get_session.py and tests/test_get_compatibility.py:
+  **158 passed**, 1 dependency warning, 1.22s.
+- Related uses the exact 19-path regression listed in the session entry below,
+  prefixed with tests/test_live_get_intervals.py:
+  **2097 passed**, 232 dependency warnings, 75.34s.
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4679 passed**, 2460 dependency warnings, 166.56s. Warnings were not suppressed.
+- Ruff lint and format checks passed (**169 files already formatted**), as did
+  `git diff --check`.
+
+Remaining limits are unchanged: independently retained in-process facts are not
+external Broker authentication and do not defend against malicious Python rewriting
+both the receipt and its private originals. No real GET or credential access was
+needed. Astra High retest should focus on exact interval/type/bounds/request
+association, complete replay consumption, pre-Bridge/publication rejection and
+unchanged positive acquisition/lifecycle semantics. Local commit only; no push,
+PR creation or trading activation.
+
+## Single-Mac live-scoped Paper GET session, 2026-11-10
+
+Verified clean local main/HEAD/origin/main at
+`dc8cca2d50ef2e8d0e04a830fd7527d6b81421f9`; created branch
+`feature/single-mac-paper-get-session`. No cancelled PR #34 transport files were
+restored. This implements the bounded in-process architecture decision for Tony,
+one trusted Mac, one Paper account and one active execution process. Runtime/Python
+and OS TLS trust are trusted; malicious same-process code/compromised OS are excluded.
+No new independent Astra approval is claimed for this increment.
+
+New live_get_session.py owns the exact existing PaperHTTPTransport and
+AlpacaPaperReadOnly. Only explicit GET consent enables collection; default session
+and CLI invocation remain offline. No public transport/client/response/source/hash
+injection or authenticated EvidenceKind exists. Strictly validated config, actual
+credential values and request/policy are detached into session-local state.
+
+The session captures actual account, unfiltered OPEN orders and positions through
+the existing GET clients, including their account brackets and exhausted pagination.
+Private receipts retain exact successful bytes/status/request and UTC/monotonic
+intervals; error bodies are discarded. A pure private replay through the same
+existing parsers reconstructs the expected RemoteSnapshot, consumes exactly the
+retained requests/client clock samples, and checks original observations/brackets.
+This is not another GET, JSON parser, Readiness engine or durable state machine.
+
+The one new capability is direct source ownership at the consumer: collect() issues
+an opaque object-identity handle and consume(handle) invokes Evidence Bridge from
+the session's private capture. External/reconstructed reports, copied handles and
+caller hashes cannot recreate it. One collection and one consumption are
+irreversible. PID/exact live Thread checks reuse PR #33; expiry, rollback, local
+revocation/close, interruption, context mismatch, fork and later sessions cannot
+restore consumed/revoked ownership. All report construction/replay/Bridge/context
+hash work precedes the final clock/lifecycle publication/consumption gate.
+
+Concrete production consumer: get_compatibility.main now has an optional
+--owned-session branch requiring existing --allow-paper-get, fixed --paper-host,
+identity pin and assessment checks before the approved credential loader. It calls
+the session's collect/consume and closes it in finally. The existing helper and
+optional market path are unchanged; combining owned-session with market acquisition
+is rejected before credentials. Public report schemas are unchanged. Bridge receives
+IMPORTED_UNVERIFIED and absent market/fee/funds/local evidence remains absent. No
+authenticated=True, new trust kind, financial completeness or execution permission.
+
+Before: CLI -> externally held GET client -> captures -> Bridge -> diagnostics.
+After (explicit owned selection): CLI -> owned real GET client -> private raw
+association -> identity handle -> direct replay/Bridge consumer -> same diagnostic
+schema. No real Broker call occurred in development. Tests monkeypatch the trusted
+transport method with synthetic responses while real sockets/loaders/storage/order
+and permit operations are trapped. They cannot prove actual Broker authentication.
+
+Added 60 tests without modifying existing tests: offline/opt-in and concrete CLI
+consumer; exact OPEN scope, successful private raw retention and cursor exhaustion;
+partial/failed/contradictory acquisition; actual imported report and copied handle
+rejection; detached caller inputs; changed credentials/account/policy/raw evidence;
+revocation/exact expiry/UTC and monotonic rollback; delayed replay/Bridge/hash work;
+interruption; resource caps; active/exited threads; actual fork/fresh child session;
+copy/deepcopy/pickle rejection; redaction and non-authorizing Bridge output.
+Final clock review added an opening-sample delay regression: the monotonic origin
+is captured before UTC sampling, so time spent obtaining the opening sample also
+consumes the lifetime. Final source is fully rerun after that bounded correction.
+
+Scope remains read-only and non-durable: no SQLite, account balance import, reservation,
+risk, permit, Owner Session, Kill Switch, journal/recovery, Contract A/B, SIP/SYNTHETIC,
+real order transport or historical admission changes. Credentials are not silently
+reloaded; local context replacement requires revoke/close plus a new session.
+No instant remote revocation knowledge or cross-system atomicity is claimed.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, environment
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency changes or PYTHONPATH workaround.
+Pytest environment/flags:
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider
+```
+
+- Focused (also -x): tests/test_live_get_session.py and tests/test_get_compatibility.py:
+  **120 passed**, 1 dependency warning, 1.16s.
+- Related: **2059 passed**, 232 dependency warnings, 74.74s, with these exact paths:
+
+```text
+tests/test_live_get_session.py tests/test_get_compatibility.py tests/test_alpaca_readonly.py
+tests/test_controlled_get.py tests/test_get_provenance.py tests/test_recovery_get.py
+tests/test_recovery_get_process.py tests/test_recovery_get_threads.py tests/test_evidence_bridge.py
+tests/test_readiness.py tests/test_financial_evidence.py tests/test_financial_trust.py
+tests/test_owner_session.py tests/test_owner_session_safety.py tests/test_http_coordination.py
+tests/test_guarded_traces.py tests/test_durable_execution.py tests/test_coordination.py
+tests/test_paper_spending_cap.py
+```
+
+- Final full regression: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4641 passed**, 2460 dependency warnings, 164.97s. Warnings were not suppressed.
+
+Ruff lint/format and git diff checks passed; **168 files already formatted**.
+Resource, lifetime, threading, non-atomicity and future live-GET authorization limits
+are documented in PAPER_TRADING.md, linked from the execution/provenance designs.
+Independent Astra High should challenge the actual CLI-to-owned-consumer path,
+transport/request/raw association, public source-substitution attempts, terminal
+time/lifecycle gates, preserved financial/trading boundaries and fixture-vs-Broker
+claims. Local commit only; no push, PR creation, merge, actual credential access or
+Alpaca GET/POST.
+
 ## PR #32 — recovery GET thread-instance lifecycle repair, 2026-11-10
 
 Verified clean main, local HEAD, origin/main and merge base at
