@@ -102,13 +102,23 @@ string, tuple or custom timezone substitutions reject. Both UTC and exact intege
 monotonic duration constrain the receipt. Live rollback/freshness checks are reused
 from the original collector; caller evaluation times do not authenticate clocks.
 
-That collector's actual OS PID, volatile instance namespace and thread checks
+That collector's actual OS PID, volatile instance namespace and live Thread-instance checks
 prevent fork/restart adoption of its retained proof. A new child-created collector
 can only check its own explicit collection. The boundary also records its entry
 PID and checks it after diagnostic construction; an observed mid-assessment fork
 returns INVALID rather than publishing the tentative result. No callback or data
 transformation follows that terminal process gate. This is not cross-host fencing,
 a persistent process-incarnation authority or malicious same-process isolation.
+
+The targeted thread-lifecycle repair binds to the actual originating Thread object,
+not its recyclable numeric identifier, and requires that same supported thread to
+remain alive. Original-thread exit cannot transfer currentness to a later Thread
+with the same numeric ID. Standard Thread workers and the real main thread are
+supported; dummy/foreign threads and custom subclasses fail closed. This addresses
+the local lifecycle weakness tracked by Issue #32 without providing any protected
+issuer, authentic credential registration or authenticated success outcome. It is
+not a claim that other collectors or arbitrary Python runtimes have equivalent
+thread-lifecycle guarantees. See CONTROLLED_RECOVERY_GET.md for the exact scope.
 
 Reports and assessments are transferable **data**. Equal report copies may still
 pass the original same-process collector's offline recheck. A copied/reconstructed
