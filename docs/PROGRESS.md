@@ -1,5 +1,69 @@
 # Progress
 
+## PR #29 — bounded offline Owner Session and one-time permit, 2026-11-09
+
+Verified clean main, origin/main and HEAD at
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`, PR #28 merged, and its main CI success
+(GitHub Actions run 42744732679). Created `feature/b3e5-offline-owner-session`.
+
+Added only three production modules: owner_session, owner_session_models and
+one_time_permit. One Session exclusively owns one existing open_pinned HTTP-v2
+coordinator and writer lease. Recovery precedes validation of empty canonical
+inventory and explicit SYNTHETIC evidence. Separate rearm, full-scope detached
+challenge, exact synthetic confirmation and private identity-only registry issue
+one noncopyable/nonserializable outer permit. The earliest evidence/financial/
+owner/session/order bound or 15 seconds limits its UTC/monotonic lifetime.
+
+run_once irreversibly consumes the permit before calling existing prepare,
+authorize and dispatch under the original writer lock. Each precise command,
+journal suffix, checkpoint and materialized state is checked using canonical
+non-writing replay before advancing the private expected revision. No alternate
+intent/key inputs or original-revision shortcut. The core clock checks the active
+outer scope after blocking dispatch locks; original G admission remains the Stop
+linearization boundary. Later Stop cannot revoke an admitted attempt. Durable Stop
+success requires the existing committed Kill Switch ON attestation; untrusted
+volatile snapshots are fenced without persisting them merely for cleanup.
+
+Scope inspection exposed an optional existing FakePaperHTTP pre-handoff pause
+failure outside the supported Session path: a FakePause timeout before recorded
+gate samples produced zero fake requests but three StorageError reopens. Instead
+of modifying historical replay, Session rejects `before_handoff=FakePause(...)`
+before opening the database and in later context checks. Two permanent regressions
+verify byte-identical pre-open rejection and rejection before dispatch after
+mutation. The same standalone synthetic probe after restriction has zero requests,
+three successful reopens and Kill Switch ON. Transport-lock contention remains
+supported and tested. The underlying optional legacy test mode is not repaired or
+claimed safe by this increment.
+
+Actual verification in the existing locked Python 3.12 environment, without a
+PYTHONPATH override:
+
+- New Owner Session suite: **101 passed**, 3 dependency warnings, 8.36s. Covers
+  scope/Decimal/hash mutations, registry/copy/replay rejection, all nine imported
+  stamp kinds, expiry/rollback/UTC-monotonic disagreement, reentrant callbacks,
+  concurrent runs, Stop before/after G, rearm races and failed Stop persistence.
+- Crash injection before/after prepare/authorize/dispatch START, declarations,
+  admission and BROKER/DONE, plus volatile challenge/issuance/consumption windows:
+  repeated reopening never restores an outer capability or sends automatically.
+  Timeout/malformed outcomes retain canonical cash/fee reservations and uncertainty.
+  These are deterministic in-process interruption tests, not an OS power-loss claim.
+- Relevant pinned/guarded/durable/HTTP/coordination/fake/paper/inventory regression:
+  **1313 passed**, 3 dependency warnings, 64.79s, including legacy replay coverage.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4133 passed**, 2455 dependency warnings, 134.60s. Existing tests unchanged.
+- Ruff lint/format passed (**151 Python files**); `git diff --check` passed.
+
+Socket, HTTPS, credential-loader, .env, wire-exchange and real order transport traps
+guard every new test. Only disposable synthetic databases were used. No existing
+production modules, schema v2, journal grammar/codec, historical replay, canonical
+risk/reservations, SIP, Funds, Contract A/B or historical execution gates changed.
+No authentic broker request/evidence, credential access, real financial/operator
+authority, transport activation, push, PR or merge. Local clock/filesystem/Python
+callbacks and a trusted single Mac/account/database/process remain assumptions;
+no protection against malicious in-process mutation or cross-host clones is claimed.
+See OFFLINE_OWNER_SESSION.md for the exact contract and independent Astra audit
+checklist. Independent review of this new implementation remains pending.
+
 ## PR #28 — complete interrupted-prefix trace validation, 2026-11-09
 
 Continued clean `feature/b3e5-offline-owned-execution` at audited

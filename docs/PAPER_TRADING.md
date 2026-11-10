@@ -1,5 +1,19 @@
 # Paper observation and offline order core
 
+## PR #29: offline Owner Session and one-time permit
+
+`OfflineOwnerSession` exclusively opens one pinned HTTP-v2 coordinator and retains
+its writer lease. Current empty canonical state and explicitly synthetic Readiness
+evidence precede deliberate rearm, a detached full-scope challenge and identity-only
+single-use permit. A private continuation validates each known prepare/authorize/
+dispatch journal transition. It adds no schema, journal grammar, financial ledger
+or real transport admission. Stop still linearizes under the original G control.
+See [offline Owner Session](OFFLINE_OWNER_SESSION.md) for exact scope, 15-second
+UTC/monotonic expiry, fault cleanup, restart semantics and trust limitations.
+
+All authority here is synthetic fake execution only. Imported reports, READY,
+MATCHED and Contract B remain non-authorizing; no real GET/POST or CLI is enabled.
+
 ## PR #28: pinned writer and shared fake handoff infrastructure
 
 `ExecutionOpenAnchor` and staged writer acquisition validate independent pins and
