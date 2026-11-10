@@ -1,5 +1,74 @@
 # Progress
 
+## PR #29 — exclusive fake transport and clock interruption repair, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`0080297979030666b4d3c5dc724cbcd5437bc647`. The user reported independent Astra High
+FAIL with two High findings. No new independent approval is claimed here.
+
+Before production edits, four new regression cases failed on that commit. A
+standalone two-account reproduction accepted B's open with A's FakePaperHTTP,
+changed B's database and rebound the host. B's attempt succeeded; A's later attempt
+raised an error but generated another HTTP request for B's account. Separate
+one-shot UTC failure and monotonic rollback probes each persisted dispatch
+START/DONE with two clocks and no Stops, then failed three reopens with StorageError.
+Failed reopens left bytes unchanged and generated no further requests; they could
+not inspect the quarantined order through successful recovery.
+
+Added an opt-in, identity-based volatile attachment lease to FakePaperHTTP. Session
+claims it before clock/SQLite work; competing claims reject before candidate
+acceptance or foreign database mutation. Coordinator entry points cannot rebind a
+Session-owned transport without its private opening token. Exact host/account/
+database/path and post-restart owner identity are pinned. Context checks and actual
+fake handoff/query checks share this contract. Failed initialization and close
+release only the exact held token; a stale close cannot revoke a later owner. A
+closed writer permits fixture restart/reuse, while a merely fenced live core does
+not. The short metadata lock never acquires W/T/G or performs I/O/callbacks.
+
+Session's core-clock callback now fences the actual bound core before propagating
+UTC, monotonic, ordering, expiry or attachment failure, including opening failures.
+Inherited cleanup may catch an error, but the existing failed-core gate prevents
+incomplete traces from being committed as DONE. The last valid committed prefix
+remains authoritative. No synthetic replacement timestamps, new markers, schema,
+codec, replay grammar or trace consumption exceptions. Cleanup exceptions cannot
+restore a consumed permit or certify durable Stop. Guarded HTTP changes are limited
+to the facade's transport-access hooks; its replay and G arbitration are unchanged.
+
+The standalone after-fix probes rejected B with StorageError before any byte change,
+retained A's host and completed one correctly attributed A request. Both one-shot
+clock probes left START-only interrupted tails, then opened successfully three
+times: stable order/idempotency identity, cash 200 and fees 1 reserved, Kill Switch
+ON and zero submissions. Later failure points with admitted/unknown outcomes retain
+POTENTIALLY_SENT; supported committed BROKER evidence still validates on recovery.
+Rehashed invalid DONE/Clock/Stop histories continue to reject without recovery writes.
+Existing invalid journals are not silently repaired or migrated.
+
+Actual verification in the existing locked Python 3.12 environment, no PYTHONPATH
+override:
+
+- **60 new safety cases passed**, 3 dependency warnings, 16.24s: concurrent claims,
+  two accounts/databases, same client IDs, A/B/A reuse and stale close, failed open,
+  supported rebind attempts, five identity corruptions at actual handoff, six real
+  dispatch sampling points with five clock faults, interleaved Stop, result/cleanup
+  exceptions, I/O failures before/after five barriers, repeated restart and invalid
+  trace rejection. Every new test retains network/credential/.env/real-transport traps.
+- Relevant Owner Session/pinned/guarded/durable/HTTP/coordination/fake/paper/inventory
+  regression: **1373 passed**, 3 dependency warnings, 76.99s. Existing tests unchanged.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4193 passed**, 2455 dependency warnings, 147.32s.
+- Ruff lint/format passed (**152 Python files**); `git diff --check` passed.
+
+Only owner_session, FakePaperHTTP attachment hooks and the guarded facade changed
+in production. One canonical risk/reservation authority, pinned writer, irreversible
+permit consumption, legacy formats, SYNTHETIC/SIP/Funds/historical gates and real
+HTTP-disabled state remain intact. Tests use disposable synthetic databases; no
+Alpaca requests, credentials/.env, actual trading databases, push or PR creation.
+The lease is per object/process, not account-wide or cross-host fencing. Trusted
+Python, local clocks, filesystem and canonical database assumptions remain. Fault
+injection is deterministic, not a power-loss proof. Astra High should independently
+retest attachment lifetime/cleanup, the six clock sites, Stop interleavings, valid
+and corrupt prefix replay, and absence of real transport authority.
+
 ## PR #29 — bounded offline Owner Session and one-time permit, 2026-11-09
 
 Verified clean main, origin/main and HEAD at

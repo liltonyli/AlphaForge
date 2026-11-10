@@ -413,7 +413,8 @@ class GuardedHTTPPaperCoordinator(HTTPPaperCoordinator):
     @classmethod
     def create(cls, path, *, transport, **kwargs):
         check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
-        return cls(_GuardedHTTPCore.create(path, transport=transport, **kwargs))
+        with transport._session_access():
+            return cls(_GuardedHTTPCore.create(path, transport=transport, **kwargs))
 
     @classmethod
     def open(cls, *args, **kwargs):
@@ -421,9 +422,10 @@ class GuardedHTTPPaperCoordinator(HTTPPaperCoordinator):
         check(False, FakeCode.OWNERSHIP)
 
     @classmethod
-    def open_pinned(cls, anchor, *, transport, **kwargs):
+    def open_pinned(cls, anchor, *, transport, _session_lease=None, **kwargs):
         check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
-        return cls(_GuardedHTTPCore.open_pinned(anchor, transport=transport, **kwargs))
+        with transport._session_access(_session_lease):
+            return cls(_GuardedHTTPCore.open_pinned(anchor, transport=transport, **kwargs))
 
     def __init__(self, core):
         check(type(core) is _GuardedHTTPCore)

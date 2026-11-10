@@ -7,10 +7,14 @@ authoritative. This separate SQLite-v2 profile cannot open a fake-only database.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from threading import RLock, local
 
 from alphaforge.paper.coordination import PaperCoordinator, _CoordinationCore, _ReadinessAdapter
+from alphaforge.paper.durable_execution import ExecutionBinding
 from alphaforge.paper.fake_models import (
     FakeClockDomain,
     FakeCode,
@@ -47,6 +51,15 @@ from alphaforge.verification.alpaca import Credentials
 _ATTEMPT_TYPES = (HTTPAttempt, HTTPAttemptV2)
 
 
+@dataclass(eq=False, repr=False)
+class _SessionTransportLease:
+    """Volatile exclusive attachment, never journal data or broker authority."""
+
+    binding: tuple[str, str, str]
+    host: object | None = None
+    owner: object | None = None
+
+
 def _exchange_value(record):
     check(type(record) in (HTTPExchange, *_ATTEMPT_TYPES))
     record.__post_init__()
@@ -75,10 +88,135 @@ class FakePaperHTTP(FakeExecutionTransport):
         # The concrete D4 seam validates types; no injected HTTP callbacks.
         self._http_submissions = SyntheticOrderHTTP(submissions)
         self._http_lookups = SyntheticOrderHTTP(lookups)
-        self._host = None
+        self._session_lease = None
+        self._session_guard = RLock()
+        self._session_opening = local()
+        self._legacy_openers = 0
+        self._host_value = None
         self._playback = None
         self._last_exchange = None
         self._http_requests = []
+
+    def _claim_session(self, anchor):
+        with self._session_guard:
+            check(not self._legacy_openers, FakeCode.OWNERSHIP)
+            prior = self._session_lease
+            # Closed cores cannot send again. This also supports a synthetic
+            # process-death fixture that closed its writer without Session.close.
+            check(
+                prior is None or (prior.host is not None and prior.host._closed), FakeCode.OWNERSHIP
+            )
+            check(self._host_value is None or self._host_value._closed, FakeCode.OWNERSHIP)
+            lease = _SessionTransportLease((anchor.account_id, anchor.database_id, anchor.path))
+            self._session_lease = lease
+            return lease
+
+    def _release_session(self, lease):
+        with self._session_guard:
+            if self._session_lease is lease:
+                if self._host_value is lease.host:
+                    self._host_value = None
+                self._session_lease = None
+
+    @contextmanager
+    def _session_access(self, lease=None):
+        # The public coordinator defaults to no capability; a Session supplies
+        # its private token only for its own pinned initialization. No T lock is
+        # held while opening SQLite or acquiring the writer lease.
+        with self._session_guard:
+            prior = self._session_lease
+            if (
+                lease is None
+                and prior is not None
+                and prior.host is not None
+                and prior.host._closed
+            ):
+                self._release_session(prior)
+            check(self._session_lease is lease, FakeCode.OWNERSHIP)
+            check(getattr(self._session_opening, "lease", None) is None, FakeCode.OWNERSHIP)
+            self._session_opening.lease = lease
+            self._legacy_openers += lease is None
+        try:
+            yield
+        finally:
+            with self._session_guard:
+                self._session_opening.lease = None
+                self._legacy_openers -= lease is None
+
+    def _check_session_host(self, host):
+        with self._session_guard:
+            lease = self._session_lease
+            if lease is None:
+                return
+            binding = getattr(host, "_binding", None)
+            check(
+                type(binding) is ExecutionBinding
+                and (binding.account_id, binding.database_id, binding.path) == lease.binding,
+                FakeCode.OWNERSHIP,
+            )
+            if lease.host is None:
+                check(getattr(self._session_opening, "lease", None) is lease, FakeCode.OWNERSHIP)
+            else:
+                check(host is lease.host, FakeCode.OWNERSHIP)
+
+    @property
+    def _host(self):
+        return self._host_value
+
+    @_host.setter
+    def _host(self, host):
+        with self._session_guard:
+            self._check_session_host(host)
+            if self._session_lease is not None:
+                self._session_lease.host = host
+            self._host_value = host
+
+    def _bind_session_owner(self, lease, host):
+        with self._session_guard:
+            check(
+                self._session_lease is lease and lease.host is host and lease.owner is None,
+                FakeCode.OWNERSHIP,
+            )
+            lease.owner = host._adapter._owner
+            self._assert_session(lease, host)
+
+    def _assert_session(self, lease, host):
+        with self._session_guard:
+            check(
+                self._session_lease is lease and lease.host is host and self._host_value is host,
+                FakeCode.OWNERSHIP,
+            )
+            self._check_session_host(host)
+            owner = host._adapter._owner
+            check(
+                host._adapter._transport is self
+                and not host._closed
+                and not host._failed
+                and owner is lease.owner
+                and owner.account_id == lease.binding[0]
+                and owner.database_id == lease.binding[1]
+                and owner.epoch == host._epoch
+                and host._adapter._authority._owners.get(owner.account_id) is owner
+                and owner.account_id not in host._adapter._authority._fenced,
+                FakeCode.OWNERSHIP,
+            )
+
+    def _session_handoff(self, request=None):
+        lease = self._session_lease
+        if lease is not None:
+            try:
+                self._assert_session(lease, lease.host)
+                if request is not None:
+                    binding = lease.host._coordination["binding"]
+                    check(
+                        request.account_id == binding.account_id and request.order == binding.order,
+                        FakeCode.OWNERSHIP,
+                    )
+            except BaseException:
+                # A local attachment failure is not a replayable broker result.
+                # Keep the last valid declaration rather than inventing DONE.
+                lease.host._fence()
+                raise
 
     @property
     def http_requests(self) -> tuple[OrderHTTPRequest, ...]:
@@ -98,6 +236,7 @@ class FakePaperHTTP(FakeExecutionTransport):
             self._http_lookups._replies.extend(query._replies)
 
     def _exchange(self, operation):
+        self._session_handoff()
         host = self._host
         scope = host._coordination
         binding = scope["binding"]
@@ -183,11 +322,13 @@ class FakePaperHTTP(FakeExecutionTransport):
 
     def _send(self, request: FakeRequest):
         with self._lock:
+            self._session_handoff(request)
             self._sent.append(request)  # Actual fake handoff; no further dispatch locks.
             return self._exchange(Operation.SUBMIT)
 
     def _query(self, client_order_id):
         with self._lock:
+            self._session_handoff()
             check(client_order_id == self._host._coordination["binding"].order.client_order_id)
             return self._exchange(Operation.LOOKUP)
 
@@ -273,10 +414,13 @@ class _HTTPCore(_CoordinationCore):
             or (self._replaying and type(transport) is FakeExecutionTransport),
             FakeCode.UNSUPPORTED,
         )
+        if type(transport) is FakePaperHTTP:
+            transport._check_session_host(self)
 
     def _construct(self, transport):
         self._http_history = ()
         self._http_projection_failed = False
+        self._check_transport(transport)
         if type(transport) is FakePaperHTTP:
             transport._host = self
         super()._construct(transport)
@@ -439,14 +583,16 @@ class HTTPPaperCoordinator(PaperCoordinator):
     @classmethod
     def create(cls, path: Path, *, transport: FakePaperHTTP, **kwargs) -> HTTPPaperCoordinator:
         check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
-        return cls(_HTTPCore.create(path, transport=transport, **kwargs))
+        with transport._session_access():
+            return cls(_HTTPCore.create(path, transport=transport, **kwargs))
 
     @classmethod
     def open(cls, path: Path, *, transport: FakePaperHTTP, **kwargs) -> HTTPPaperCoordinator:
         check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
-        core = _HTTPCore.open(path, transport=transport, **kwargs)
-        transport._host = core
-        return cls(core)
+        with transport._session_access():
+            core = _HTTPCore.open(path, transport=transport, **kwargs)
+            transport._host = core
+            return cls(core)
 
     def __init__(self, core):
         check(type(core) is _HTTPCore)

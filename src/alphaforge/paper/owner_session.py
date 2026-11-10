@@ -38,6 +38,7 @@ from alphaforge.paper.owner_session_models import (
 )
 from alphaforge.paper.pinned_storage import ExecutionOpenAnchor
 from alphaforge.paper.readiness_models import EvidenceKind, EvidenceStamp, LocalReadinessEvidence
+from alphaforge.paper.storage import StorageError
 
 TTL = timedelta(seconds=15)
 CLOCK_RESOLUTION = timedelta(milliseconds=1)
@@ -70,6 +71,7 @@ class OfflineOwnerSession:
         # sample. Its exception is not a replayable HTTP-v2 command. This bounded
         # Session rejects that test mode rather than changing historical replay.
         require(transport._before is None)
+        validate_contract(anchor, ExecutionOpenAnchor)
         self = cls.__new__(cls)
         self._phase, self._clock, self._mono = P.OBSERVER, clock, monotonic
         self._last_time = None
@@ -80,17 +82,31 @@ class OfflineOwnerSession:
         self._plan = self._report = self._scope_context = None
         self._session_id = uuid4().hex
         self._coordinator = None
-        self._sample()
-        coordinator = GuardedHTTPPaperCoordinator.open_pinned(
-            anchor, clock=self._core_clock, transport=transport
-        )
-        self._coordinator = coordinator
-        self._phase = P.PINNED_OWNER
-        self._identity = (coordinator._core, coordinator._core._adapter._owner)
         self._transport_identity = transport
-        self._expected = coordinator._core._store._expected
-        self._phase = P.RECOVERY_ONLY
-        return self
+        try:
+            self._transport_lease = transport._claim_session(anchor)
+        except Exception:
+            raise StorageError() from None
+        try:
+            self._sample()
+            coordinator = GuardedHTTPPaperCoordinator.open_pinned(
+                anchor,
+                clock=self._core_clock,
+                transport=transport,
+                _session_lease=self._transport_lease,
+            )
+            self._coordinator = coordinator
+            self._phase = P.PINNED_OWNER
+            self._identity = (coordinator._core, coordinator._core._adapter._owner)
+            transport._bind_session_owner(self._transport_lease, coordinator._core)
+            self._expected = coordinator._core._store._expected
+            self._phase = P.RECOVERY_ONLY
+            return self
+        except BaseException:
+            if self._coordinator is not None:
+                self._coordinator.close()
+            transport._release_session(self._transport_lease)
+            raise
 
     def __init__(self, *args, **kwargs):
         raise TypeError("use offline pinned Session.open")
@@ -142,22 +158,40 @@ class OfflineOwnerSession:
             self._sampling = False
 
     def _core_clock(self):
-        now, mono = self._sample()
-        admitted = (
-            self._coordinator is not None
-            and self._dispatching
-            and self._coordinator._core._handoff_decisions
-            and self._coordinator._core._handoff_decisions[-1][3]
-        )
-        if self._active is not None and not admitted:
-            self._live(self._active, now, mono)
-        return now
+        try:
+            if self._coordinator is not None:
+                self._transport_identity._assert_session(
+                    self._transport_lease, self._coordinator._core
+                )
+            now, mono = self._sample()
+            admitted = (
+                self._coordinator is not None
+                and self._dispatching
+                and self._coordinator._core._handoff_decisions
+                and self._coordinator._core._handoff_decisions[-1][3]
+            )
+            if self._active is not None and not admitted:
+                self._live(self._active, now, mono)
+            return now
+        except BaseException:
+            # Adapter cleanup may catch this exception and sample again. Fence
+            # first so _operate cannot commit incomplete Clock/Stop traces as
+            # DONE. Existing prefix recovery owns the last committed boundary.
+            core = (
+                self._coordinator._core
+                if self._coordinator is not None
+                else self._transport_lease.host
+            )
+            if core is not None:
+                core._fence()
+            raise
 
     def _context(self):
         core = self._coordinator._core
         a = core._adapter
         require(type(core) is _GuardedHTTPCore and core._profile == "offline-single-order-http-v2")
         require(type(a._transport) is FakePaperHTTP and a._transport is self._transport_identity)
+        a._transport._assert_session(self._transport_lease, core)
         require(a._transport._before is None)
         require((core, a._owner) == self._identity)
         require(not core._closed and not core._failed)
@@ -246,7 +280,10 @@ class OfflineOwnerSession:
             except BaseException as error:
                 self._invalidate()
                 if isinstance(error, Exception):
-                    self.stop()  # Persists only a coherent canonical state.
+                    try:
+                        self.stop()  # Persists only a coherent canonical state.
+                    except Exception:
+                        pass  # Cleanup failure cannot restore authority or mask fencing.
                 c._fence()
                 if not isinstance(error, Exception):
                     raise
@@ -510,5 +547,8 @@ class OfflineOwnerSession:
 
     def close(self) -> None:
         if self._coordinator is not None:
-            self.stop()
-            self._coordinator.close()
+            try:
+                self.stop()
+            finally:
+                self._coordinator.close()
+                self._transport_identity._release_session(self._transport_lease)

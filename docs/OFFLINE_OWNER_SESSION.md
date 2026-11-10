@@ -17,6 +17,31 @@ coordinator and writer lease remain exclusively owned by the Session. There is n
 coordinator adoption/export API, second writer or schema migration. Copying or
 serializing a Session is rejected.
 
+### Exclusive fake transport attachment
+
+A Session claims one private volatile lease on its exact FakePaperHTTP object
+before sampling its opening clock or touching SQLite. Another active Session,
+account, database or owner incarnation cannot share that object. Public HTTP
+coordinator create/open entry points have no lease capability and cannot rebind a
+Session-owned transport. Pinned initialization receives the private token, checks
+the account/database/path, and binds the exact host; after restart completes it
+also pins the actual owner object. Failed initialization releases only its token.
+
+Context/clock checks and the actual fake send/query boundary revalidate the lease,
+host, adapter, account, database, owner identity/epoch and request order binding.
+The host setter rejects reassignment while leased. Wrong attachment at handoff
+fences the original owned core before recording an incorrectly attributed request;
+an already admitted operation remains conservatively POTENTIALLY_SENT on recovery.
+
+The attachment uses a short independent metadata lock, never held over SQLite,
+clocks, callbacks, W/T acquisition or G decisions. T may acquire that lock during
+handoff, but metadata operations never acquire T or W. Close shuts down the owned
+writer before releasing its exact token. A closed core's stale lease may be retired
+for synthetic restart/reuse; an old Session's later close cannot release the new
+token. Reuse while the prior core is merely fenced, rather than closed, is rejected.
+Unleased legacy playback retains its prior behavior. This opt-in local attachment
+is not account-wide ownership, authenticated provenance or cross-process fencing.
+
 The optional FakePaperHTTP `before_handoff=FakePause(...)` mode is excluded from
 this Session before database opening and at subsequent context checks. That pause
 can time out before a recorded gate sample; the existing HTTP-v2 replay cannot
@@ -116,6 +141,22 @@ NOT_SENT; post-admission observation may continue under the existing semantics.
 Historical replay consumes recorded clocks and never invokes this Session callback.
 No persistent permit markers, grammar changes or reinterpretation of old histories
 are introduced. SQLite commands and fake handoff remain separate boundaries.
+
+Any failure in the Session's core-clock callback (UTC source, monotonic source,
+ordering, deadline or attachment check) fences the actual core before unwinding,
+including the bound core during opening. An inherited adapter may catch the error
+for volatile cleanup, but the existing `_operate` failed-core gate cannot append
+DONE with missing Clock/Stop samples. No timestamp or substitute sample is invented.
+Cleanup failure cannot restore the permit, certify durable Stop or bypass fencing.
+
+Recovery uses only the last valid committed START/PREPARED/BROKER prefix and the
+unchanged versioned verifier. A START before declaration has no handoff evidence;
+declared/admitted unknown outcomes retain reservations and conservative sent state.
+Committed valid BROKER evidence can be validated during replay, while restart still
+keeps Kill Switch ON and has no outer permits. Completed valid DONE remains valid
+even if a later caller-side result fails. Previously stored semantically invalid
+DONE/trace histories remain rejected before candidate acceptance or recovery writes;
+they are not repaired, normalized or reinterpreted by this patch.
 
 ## Stop, faults and recovery
 
