@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from threading import RLock, local
@@ -60,6 +60,17 @@ class _SessionTransportLease:
     owner: object | None = None
 
 
+@dataclass(eq=False, repr=False)
+class _HTTPAttachment:
+    """Registry-owned route; its opaque key is retained by exactly one adapter."""
+
+    adapter: object
+    host: object
+    binding: ExecutionBinding
+    exchange: object | None = None
+    sent: list[FakeRequest] = field(default_factory=list)
+
+
 def _exchange_value(record):
     check(type(record) in (HTTPExchange, *_ATTEMPT_TYPES))
     record.__post_init__()
@@ -91,22 +102,21 @@ class FakePaperHTTP(FakeExecutionTransport):
         self._session_lease = None
         self._session_guard = RLock()
         self._session_opening = local()
-        self._legacy_openers = 0
+        self._openings = set()
+        self._attachments = {}
+        self._receipts = {}  # Exact database/account/path binding, retained for fake restart.
+        self._caller = local()
+        # Diagnostic compatibility only. Never selects a request's route.
         self._host_value = None
         self._playback = None
-        self._last_exchange = None
         self._http_requests = []
 
     def _claim_session(self, anchor):
         with self._session_guard:
-            check(not self._legacy_openers, FakeCode.OWNERSHIP)
-            prior = self._session_lease
-            # Closed cores cannot send again. This also supports a synthetic
-            # process-death fixture that closed its writer without Session.close.
             check(
-                prior is None or (prior.host is not None and prior.host._closed), FakeCode.OWNERSHIP
+                not self._openings and not self._attachments and self._session_lease is None,
+                FakeCode.OWNERSHIP,
             )
-            check(self._host_value is None or self._host_value._closed, FakeCode.OWNERSHIP)
             lease = _SessionTransportLease((anchor.account_id, anchor.database_id, anchor.path))
             self._session_lease = lease
             return lease
@@ -114,6 +124,7 @@ class FakePaperHTTP(FakeExecutionTransport):
     def _release_session(self, lease):
         with self._session_guard:
             if self._session_lease is lease:
+                check(not self._attachments, FakeCode.OWNERSHIP)
                 if self._host_value is lease.host:
                     self._host_value = None
                 self._session_lease = None
@@ -124,24 +135,33 @@ class FakePaperHTTP(FakeExecutionTransport):
         # its private token only for its own pinned initialization. No T lock is
         # held while opening SQLite or acquiring the writer lease.
         with self._session_guard:
-            prior = self._session_lease
-            if (
-                lease is None
-                and prior is not None
-                and prior.host is not None
-                and prior.host._closed
-            ):
-                self._release_session(prior)
             check(self._session_lease is lease, FakeCode.OWNERSHIP)
-            check(getattr(self._session_opening, "lease", None) is None, FakeCode.OWNERSHIP)
-            self._session_opening.lease = lease
-            self._legacy_openers += lease is None
+            check(getattr(self._session_opening, "scope", None) is None, FakeCode.OWNERSHIP)
+            scope = (object(), lease, [])
+            self._session_opening.scope = scope
+            self._openings.add(scope[0])
         try:
             yield
+        except BaseException:
+            # Only attachments allocated by this failed initialization are
+            # revoked. A surviving legacy caller's route is never touched.
+            for token, adapter in scope[2]:
+                adapter.coordinator._fence()
+                self._detach_http(token, adapter)
+            raise
         finally:
             with self._session_guard:
-                self._session_opening.lease = None
-                self._legacy_openers -= lease is None
+                self._session_opening.scope = None
+                self._openings.remove(scope[0])
+
+    @contextmanager
+    def _initializing(self):
+        # Private core factories also participate; facade nesting is intentional.
+        if getattr(self._session_opening, "scope", None) is not None:
+            yield
+        else:
+            with self._session_access():
+                yield
 
     def _check_session_host(self, host):
         with self._session_guard:
@@ -155,7 +175,8 @@ class FakePaperHTTP(FakeExecutionTransport):
                 FakeCode.OWNERSHIP,
             )
             if lease.host is None:
-                check(getattr(self._session_opening, "lease", None) is lease, FakeCode.OWNERSHIP)
+                scope = getattr(self._session_opening, "scope", None)
+                check(scope is not None and scope[1] is lease, FakeCode.OWNERSHIP)
             else:
                 check(host is lease.host, FakeCode.OWNERSHIP)
 
@@ -167,9 +188,130 @@ class FakePaperHTTP(FakeExecutionTransport):
     def _host(self, host):
         with self._session_guard:
             self._check_session_host(host)
+            check(any(a.host is host for a in self._attachments.values()), FakeCode.OWNERSHIP)
+            self._host_value = host
+
+    def _attach_http(self, adapter):
+        host = adapter.coordinator
+        with self._session_guard:
+            self._check_session_host(host)
+            check(type(host._binding) is ExecutionBinding, FakeCode.OWNERSHIP)
+            check(
+                not any(a.adapter is adapter for a in self._attachments.values()),
+                FakeCode.OWNERSHIP,
+            )
+            token = object()
+            self._attachments[token] = _HTTPAttachment(
+                adapter, host, host._binding, sent=self._receipts.setdefault(host._binding, [])
+            )
+            scope = getattr(self._session_opening, "scope", None)
+            if scope is not None:
+                scope[2].append((token, adapter))
             if self._session_lease is not None:
                 self._session_lease.host = host
             self._host_value = host
+            return token
+
+    def _detach_http(self, token, adapter):
+        with self._session_guard:
+            record = self._attachments.get(token)
+            if record is not None and record.adapter is adapter:
+                del self._attachments[token]
+                if self._session_lease is not None and self._session_lease.host is record.host:
+                    if record.host._closed:
+                        self._release_session(self._session_lease)
+
+    def _attachment(self, token, adapter):
+        with self._session_guard:
+            record = self._attachments.get(token)
+            check(record is not None and record.adapter is adapter, FakeCode.OWNERSHIP)
+            host, owner = record.host, adapter._owner
+            check(
+                adapter.coordinator is host
+                and host._adapter is adapter
+                and adapter._transport is self
+                and adapter._http_attachment is token
+                and not host._closed
+                and not host._failed
+                and host._binding == record.binding
+                and owner.account_id == record.binding.account_id
+                and owner.database_id == record.binding.database_id
+                and owner.epoch == host._epoch
+                and adapter._authority._owners.get(owner.account_id) is owner
+                and owner.account_id not in adapter._authority._fenced,
+                FakeCode.OWNERSHIP,
+            )
+            if self._session_lease is not None:
+                self._assert_session(self._session_lease, host)
+            return record
+
+    @contextmanager
+    def _from_adapter(self, adapter):
+        token = adapter._http_attachment
+        try:
+            current = getattr(self._caller, "current", None)
+            check(current is None or current == (token, adapter), FakeCode.OWNERSHIP)
+            self._attachment(token, adapter)
+        except BaseException:
+            adapter.coordinator._fence()
+            raise
+        if current is not None:
+            # Core refresh also scopes the inherited sent-list lookup. Its
+            # adapter re-enters the SAME route; it cannot replace that route.
+            yield
+            return
+        self._caller.current = (token, adapter)
+        try:
+            yield
+        finally:
+            self._caller.current = None
+            if self._playback is not None:
+                # Private one-command replay routes have deterministic lifetime.
+                self._detach_http(token, adapter)
+
+    def _request_attachment(self, request=None):
+        current = getattr(self._caller, "current", None)
+        check(current is not None, FakeCode.OWNERSHIP)
+        token, adapter = current
+        try:
+            # Never add a blocking metadata wait after final authorization / G
+            # admission. Contention fences this caller; it does not retry send.
+            check(self._session_guard.acquire(blocking=False), FakeCode.OWNERSHIP)
+            try:
+                record = self._attachment(token, adapter)
+                if request is not None:
+                    binding = record.host._coordination["binding"]
+                    check(
+                        request.account_id == binding.account_id and request.order == binding.order,
+                        FakeCode.OWNERSHIP,
+                    )
+                return record
+            finally:
+                self._session_guard.release()
+        except BaseException:
+            adapter.coordinator._fence()
+            raise
+
+    def _diagnostic_attachment(self):
+        current = getattr(self._caller, "current", None)
+        with self._session_guard:
+            if current is not None:
+                record = self._attachments.get(current[0])
+                check(record is not None and record.adapter is current[1], FakeCode.OWNERSHIP)
+                return record
+            check(len(self._attachments) <= 1, FakeCode.OWNERSHIP)
+            return next(iter(self._attachments.values()), None)
+
+    @property
+    def _last_exchange(self):
+        record = self._diagnostic_attachment()
+        return record.exchange if record else None
+
+    @_last_exchange.setter
+    def _last_exchange(self, value):
+        record = self._diagnostic_attachment()
+        check(record is not None, FakeCode.OWNERSHIP)
+        record.exchange = value
 
     def _bind_session_owner(self, lease, host):
         with self._session_guard:
@@ -187,6 +329,12 @@ class FakePaperHTTP(FakeExecutionTransport):
                 FakeCode.OWNERSHIP,
             )
             self._check_session_host(host)
+            check(
+                len(self._attachments) == 1
+                and self._attachments.get(host._adapter._http_attachment) is not None
+                and self._attachments[host._adapter._http_attachment].adapter is host._adapter,
+                FakeCode.OWNERSHIP,
+            )
             owner = host._adapter._owner
             check(
                 host._adapter._transport is self
@@ -201,27 +349,17 @@ class FakePaperHTTP(FakeExecutionTransport):
                 FakeCode.OWNERSHIP,
             )
 
-    def _session_handoff(self, request=None):
-        lease = self._session_lease
-        if lease is not None:
-            try:
-                self._assert_session(lease, lease.host)
-                if request is not None:
-                    binding = lease.host._coordination["binding"]
-                    check(
-                        request.account_id == binding.account_id and request.order == binding.order,
-                        FakeCode.OWNERSHIP,
-                    )
-            except BaseException:
-                # A local attachment failure is not a replayable broker result.
-                # Keep the last valid declaration rather than inventing DONE.
-                lease.host._fence()
-                raise
-
     @property
     def http_requests(self) -> tuple[OrderHTTPRequest, ...]:
         with self._lock:
             return tuple(self._http_requests)
+
+    @property
+    def requests(self) -> tuple[FakeRequest, ...]:
+        with self._lock:
+            if getattr(self._caller, "current", None) is not None:
+                return tuple(self._request_attachment().sent)
+            return tuple(self._sent)  # Aggregate test diagnostics, never caller recovery.
 
     def script(
         self,
@@ -236,8 +374,7 @@ class FakePaperHTTP(FakeExecutionTransport):
             self._http_lookups._replies.extend(query._replies)
 
     def _exchange(self, operation):
-        self._session_handoff()
-        host = self._host
+        host = self._request_attachment().host
         scope = host._coordination
         binding = scope["binding"]
         order = PaperOrder(
@@ -322,18 +459,57 @@ class FakePaperHTTP(FakeExecutionTransport):
 
     def _send(self, request: FakeRequest):
         with self._lock:
-            self._session_handoff(request)
+            attachment = self._request_attachment(request)
             self._sent.append(request)  # Actual fake handoff; no further dispatch locks.
+            attachment.sent.append(request)
             return self._exchange(Operation.SUBMIT)
 
     def _query(self, client_order_id):
         with self._lock:
-            self._session_handoff()
-            check(client_order_id == self._host._coordination["binding"].order.client_order_id)
+            host = self._request_attachment().host
+            check(client_order_id == host._coordination["binding"].order.client_order_id)
             return self._exchange(Operation.LOOKUP)
 
 
 class _HTTPAdapter(_ReadinessAdapter):
+    @property
+    def _transport(self):
+        return self._transport_value
+
+    @_transport.setter
+    def _transport(self, transport):
+        old = getattr(self, "_transport_value", None)
+        if old is transport:
+            return
+        previous = getattr(self, "_http_attachment", None)
+        try:
+            token = transport._attach_http(self) if type(transport) is FakePaperHTTP else None
+        except BaseException:
+            self.coordinator._fence()
+            raise
+        self._transport_value, self._http_attachment = transport, token
+        self.coordinator._http_attached_adapter = self
+        if type(old) is FakePaperHTTP:
+            old._detach_http(previous, self)
+
+    def _release_http(self):
+        if type(self._transport) is FakePaperHTTP:
+            self._transport._detach_http(self._http_attachment, self)
+
+    def dispatch(self, order, permit):
+        transport = self._transport
+        if type(transport) is FakePaperHTTP:
+            with transport._from_adapter(self):
+                return super().dispatch(order, permit)
+        return super().dispatch(order, permit)
+
+    def refresh(self, order):
+        transport = self._transport
+        if type(transport) is FakePaperHTTP:
+            with transport._from_adapter(self):
+                return super().refresh(order)
+        return super().refresh(order)
+
     def _check_transport(self, transport):
         self.coordinator._check_transport(transport)
 
@@ -408,6 +584,36 @@ class _HTTPCore(_CoordinationCore):
     _profile = "offline-single-order-http-v1"
     _adapter_class = _HTTPAdapter
 
+    @classmethod
+    def create(cls, *args, transport, **kwargs):
+        with transport._initializing():
+            return super().create(*args, transport=transport, **kwargs)
+
+    @classmethod
+    def open(cls, *args, transport, **kwargs):
+        with transport._initializing():
+            return super().open(*args, transport=transport, **kwargs)
+
+    @classmethod
+    def open_pinned(cls, *args, transport, **kwargs):
+        with transport._initializing():
+            return super().open_pinned(*args, transport=transport, **kwargs)
+
+    def close(self):
+        with self._lock:
+            super().close()
+            adapter = getattr(self, "_http_attached_adapter", None)
+            if adapter is not None:
+                adapter._release_http()
+
+    def refresh(self, order):
+        with self._lock:
+            transport = self._adapter._transport
+            with transport._from_adapter(self._adapter):
+                # The inherited handoff search sees only this attachment's
+                # receipts, even if another database generated identical IDs.
+                return super().refresh(order)
+
     def _check_transport(self, transport):
         check(
             type(transport) is FakePaperHTTP
@@ -421,8 +627,6 @@ class _HTTPCore(_CoordinationCore):
         self._http_history = ()
         self._http_projection_failed = False
         self._check_transport(transport)
-        if type(transport) is FakePaperHTTP:
-            transport._host = self
         super()._construct(transport)
 
     def _snapshot(self):
@@ -545,7 +749,6 @@ class _HTTPCore(_CoordinationCore):
         if not broker:
             return super()._playback_transport(response, broker)
         transport = FakePaperHTTP()
-        transport._host = self
         transport._playback = broker[0]["state"]["http_history"][-1]
         return transport
 

@@ -1,5 +1,70 @@
 # Progress
 
+## PR #29 — complete fake HTTP attachment lifetime repair, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`7d118562e13cc374955c1fdecb1f35fd650581f0`; main/origin/main remain
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. The user reported one remaining High
+attachment-lifetime finding. This entry supersedes the earlier last-host-based
+lease assumption; no new independent audit approval is claimed.
+
+Before production edits, both new original-scenario regression cases failed.
+Legacy X and Y shared FakePaperHTTP; closing Y left callable X, but Session A's
+claim succeeded and changed A's database. With colliding client-order-ID prefixes,
+X's later refresh emitted a GET for A's different account. In the same-account,
+different-database variant, X's dispatch emitted a second POST for A's order.
+Synthetic socket, credential-loader, real-transport and `.env` traps were active.
+
+FakePaperHTTP now owns a registry of every HTTP adapter attachment and in-flight
+initialization, including legacy coordinators. Exact opaque attachment identity,
+adapter, core, immutable account/database/path and current owner/epoch are checked
+at actual send/query. A per-thread validated caller context selects the route;
+the last-host pointer is diagnostic only. Response evidence is attachment-local;
+fake handoff receipts retain their exact database binding across explicit restart.
+Same client IDs cannot select another database's receipts. Exclusive Session claims
+reject while any other attachment or initialization remains, before clock/DB work.
+
+Close unregisters only its exact attachment after writer close succeeds under W.
+It cannot release a different live caller; failed close retains the registration
+until explicit cleanup. Failed initialization fences/removes only its newly created
+attachments. Old/double closes cannot revoke a subsequent Session. No GC/destructor
+or closed-host scan decides release. Metadata never acquires W/T/G or performs I/O;
+actual boundary checks acquire metadata nonblockingly, fencing on contention rather
+than waiting after final authorization/G. Admission and uncertain-result semantics
+are unchanged. Playback transports detach explicitly at the command boundary.
+
+After repair both original Session claims reject before changing A's bytes. X's
+own GET or POST remains correctly attributed, with exactly one POST and no automatic
+retry. Valid legacy sharing remains usable with per-caller responses and repeated
+restart. The new tests also cover both close orders, three stale/forged token forms,
+unsupported raw calls, failed open/reuse, opening before attachment, concurrent
+queries/close, delayed/failed writer close and post-admission metadata contention.
+The contention test preserves a replayable interrupted prefix and three successful
+reopens, reservations intact, Kill Switch ON and consumed permit unusable.
+
+Actual verification uses the existing locked Python 3.12 environment with
+PYTHONPATH/PYTHONHOME unset and user-site imports disabled:
+
+- New lifecycle regressions: **21 passed**, 3 dependency warnings, 1.51s.
+- Owner Session, guarded Stop/markers/traces, pinned, HTTP, coordination, durable,
+  fake and reconciliation regression: **1189 passed**, 3 warnings, 69.92s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4214 passed**, 2460 dependency warnings, 151.06s. Warnings were not suppressed.
+- Ruff lint and format passed (**153 Python files**); `git diff --check` passed.
+  Existing tests were not edited or weakened.
+
+Production changes are confined to `http_coordination.py`. No new schema/codec,
+Clock/Stop samples, marker grammar, permit path, risk/ledger or reservation rules.
+Session core-clock fencing, pinned writer, G Stop arbitration, legacy replay,
+SYNTHETIC/SIP/Funds and historical admission gates, and disabled real HTTP remain.
+The registry is process/object-local, not account-wide or cross-host fencing.
+Independent legacy clients can still explicitly authorize their own synthetic
+attempts; preventing those globally is outside this contract. No Alpaca calls,
+credentials, actual account databases, push or PR creation. Independent Astra High
+should challenge all live attachments, failed factory cleanup, same-ID receipt
+isolation, both close interleavings, metadata contention after G and unchanged
+Clock/Stop/replay corruption rejection before approving the new commit.
+
 ## PR #29 — exclusive fake transport and clock interruption repair, 2026-11-09
 
 Started clean `feature/b3e5-offline-owner-session` at audited

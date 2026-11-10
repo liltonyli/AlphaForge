@@ -19,28 +19,52 @@ serializing a Session is rejected.
 
 ### Exclusive fake transport attachment
 
-A Session claims one private volatile lease on its exact FakePaperHTTP object
-before sampling its opening clock or touching SQLite. Another active Session,
-account, database or owner incarnation cannot share that object. Public HTTP
-coordinator create/open entry points have no lease capability and cannot rebind a
-Session-owned transport. Pinned initialization receives the private token, checks
-the account/database/path, and binds the exact host; after restart completes it
-also pins the actual owner object. Failed initialization releases only its token.
+FakePaperHTTP registers **every** attached HTTP adapter, including legacy callers,
+under a unique opaque object identity bound to the exact adapter, coordinator and
+immutable account/database/path registration. An initialization scope is registered
+before SQLite work. A Session can claim its exclusive volatile lease only when no
+attachments, initializations or other lease remain. Neither the last diagnostic
+host nor a caller's closed flag establishes exclusive ownership. Pinned opening
+checks the account/database/path and binds the exact host; after restart it also
+pins the actual owner object. Public coordinator entry points cannot supply that
+private Session opening capability.
 
-Context/clock checks and the actual fake send/query boundary revalidate the lease,
-host, adapter, account, database, owner identity/epoch and request order binding.
-The host setter rejects reassignment while leased. Wrong attachment at handoff
-fences the original owned core before recording an incorrectly attributed request;
-an already admitted operation remains conservatively POTENTIALLY_SENT on recovery.
+Dispatch/query context identifies the actual registered adapter. Every fake send
+and query validates that registration, current owner/epoch, live core and exact
+order binding. Routing never uses the mutable diagnostic `_host` pointer. The host
+setter cannot register a new caller, and changing it among live legacy callers
+does not redirect any operation. Response evidence is per attachment. Retained
+fake handoff receipts are scoped to the complete account/database/path binding,
+not just client_order_id; the inherited recovery search sees only its own receipts.
+Explicit restart of that same database may reuse those in-memory receipts. Outside
+a caller context, sent-list access is aggregate test diagnostics only; raw send or
+query without a validated context rejects. A token alone is not a caller capability.
 
-The attachment uses a short independent metadata lock, never held over SQLite,
-clocks, callbacks, W/T acquisition or G decisions. T may acquire that lock during
-handoff, but metadata operations never acquire T or W. Close shuts down the owned
-writer before releasing its exact token. A closed core's stale lease may be retired
-for synthetic restart/reuse; an old Session's later close cannot release the new
-token. Reuse while the prior core is merely fenced, rather than closed, is rejected.
-Unleased legacy playback retains its prior behavior. This opt-in local attachment
-is not account-wide ownership, authenticated provenance or cross-process fencing.
+Legacy sharing remains supported with exact caller attribution; it is not exclusive
+account ownership. Two independent legacy databases can still explicitly authorize
+their own synthetic attempts. A Session cannot claim either one's transport while
+any attachment remains. The new contract prevents *reassignment-caused* duplicates,
+not independent clients or database clones from authorizing orders elsewhere.
+
+The metadata lock never acquires W/T/G or performs I/O/callbacks. Initial attachment
+checks happen before inherited dispatch checks. At the actual send/query boundary,
+metadata acquisition is **nonblocking**: contention or invalid binding fences the
+actual caller rather than adding a wait after final authorization/G admission.
+An admitted interrupted attempt remains POTENTIALLY_SENT, even with zero fake sends;
+it is never blindly retried. G remains the v2 Stop/handoff linearization point.
+
+Close holds the existing writer lock and unregisters only its own attachment after
+writer close succeeds. It waits for its own in-flight operation, cannot release a
+different live attachment, and is idempotent across subsequent owners. Failed close
+keeps the attachment until explicit successful cleanup. Failed initialization fences
+and removes only attachments created by that attempt. Merely fenced cores retain
+their attachment. No destructor, garbage collection or last-host scan releases
+ownership. Private replay transports detach at their command boundary; existing
+Clock/Stop samples, journal formats and replay decisions are unchanged.
+
+This is a bounded in-process synthetic lifecycle contract, not account-wide
+ownership, authenticated provenance, durable broker idempotency or cross-host
+fencing. Trusted Python can mutate internals; attachment objects are not a sandbox.
 
 The optional FakePaperHTTP `before_handoff=FakePause(...)` mode is excluded from
 this Session before database opening and at subsequent context checks. That pause
