@@ -109,7 +109,7 @@ def test_original_audit_malformed_declaration_rejected(tmp_path, monkeypatch, mu
 def completed_dispatch(tmp_path):
     s = Setup(tmp_path / "markers.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     expected = anchor(s)
     s.core.close()
@@ -280,7 +280,7 @@ def test_valid_command_specific_interrupted_prefixes_recover(tmp_path, monkeypat
     else:
         binding, permit = s.ready()
         if operation == "refresh":
-            s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+            s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
             s.core.dispatch(binding, permit)
             callback, marker = lambda: s.core.refresh(binding), "BROKER"
         elif operation == "kill":
@@ -385,7 +385,7 @@ def test_other_commands_reject_dispatch_specific_markers(tmp_path, monkeypatch, 
         callback, boundary = s.prepare, "PREPARED"
     else:
         binding, permit = s.ready()
-        s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
         if command == "refresh":
             s.core.dispatch(binding, permit)
             callback, boundary = lambda: s.core.refresh(binding), "BROKER"
@@ -444,7 +444,7 @@ def test_start_only_dispatch_tail_keeps_original_handle_binding(tmp_path, monkey
     s = Setup(tmp_path / "start.sqlite3")
     binding, permit = s.ready()
     if duplicate:
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         s.core.dispatch(binding, permit)
     with monkeypatch.context() as m:
         fixture.interrupt(m, "START", after=True)

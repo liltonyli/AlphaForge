@@ -33,7 +33,7 @@ from alphaforge.paper.http_coordination_models import (
     HTTPFailureStage,
 )
 from alphaforge.paper.order_http import PaperOrderHTTPTransport, SyntheticOrderHTTP
-from alphaforge.paper.order_http_models import HTTPCode, HTTPFault, HTTPReply
+from alphaforge.paper.order_http_models import HTTPCode, HTTPFault, HTTPReply, Operation
 from alphaforge.paper.storage import StateStore, StorageError
 from alphaforge.verification import alpaca
 
@@ -60,12 +60,26 @@ def offline(monkeypatch):
     monkeypatch.setattr(Path, "open", open_file)
 
 
+def script(coordinator, *, submissions=(), lookups=()):
+    """Authored replies allocated to an explicit canonical caller before consumption."""
+    slots = []
+    for operation, replies in ((Operation.SUBMIT, submissions), (Operation.LOOKUP, lookups)):
+        for reply in replies:
+            slot = coordinator.reserve_response(operation)
+            coordinator._core._adapter._transport.script_for(slot, reply)
+            slots.append(slot)
+    return tuple(slots)
+
+
 class Setup(fixture.Setup):
     def __init__(self, path, transport=None):
         with patch.object(fixture, "PaperCoordinator", HTTPPaperCoordinator):
             super().__init__(path, transport or FakePaperHTTP())
 
-    def reopen(self, transport=None):
+    def script(self, *, submissions=(), lookups=()):
+        return script(self.core, submissions=submissions, lookups=lookups)
+
+    def reopen(self, transport=None, *, lookups=()):
         self.core.close()
         self.transport = transport or self.transport
         self.core = HTTPPaperCoordinator.open(
@@ -74,6 +88,7 @@ class Setup(fixture.Setup):
             clock=lambda: self.at,
             transport=self.transport,
         )
+        self.script(lookups=lookups)
         return self.core
 
     def reply(self, binding, **changes):
@@ -121,13 +136,13 @@ def test_handling_timeout_after_response_is_replayable(tmp_path, operation):
     s = Setup(tmp_path / "handling.sqlite3", transport)
     binding, permit = s.ready()
     if operation == "dispatch":
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         report = s.core.dispatch(binding, permit)
     else:
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         s.core.dispatch(binding, permit)
         s.reopen(
-            FakePaperHTTP(lookups=(s.reply(binding),), during_emission=FakePause(timeout=0.01))
+            FakePaperHTTP(during_emission=FakePause(timeout=0.01)), lookups=(s.reply(binding),)
         )
         report = s.core.refresh(binding)
     assert report.transmission is Transmission.POTENTIALLY_SENT
@@ -151,7 +166,7 @@ def test_first_recovery_get_before_handoff_never_confirms(tmp_path):
     s = Setup(tmp_path / "chronology.sqlite3")
     binding, permit = s.ready()
     earlier = (s.at - timedelta(seconds=1)).isoformat()
-    s.transport.script(
+    s.script(
         submissions=(HTTPFault(HTTPCode.TIMEOUT, True),),
         lookups=(s.reply(binding, created_at=earlier, submitted_at=earlier),),
     )
@@ -177,14 +192,14 @@ def test_processing_failure_interruption_retains_safe_reservations(
     s = Setup(tmp_path / "interrupted.sqlite3")
     binding, permit = s.ready()
     if operation == "refresh":
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         s.core.dispatch(binding, permit)
         s.reopen(
-            FakePaperHTTP(lookups=(s.reply(binding),), during_emission=FakePause(timeout=0.01))
+            FakePaperHTTP(during_emission=FakePause(timeout=0.01)), lookups=(s.reply(binding),)
         )
     else:
         s.transport._during = FakePause(timeout=0.01)
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
     with monkeypatch.context() as m:
         fixture.interrupt(m, boundary, after)
         with pytest.raises(fixture.Crash):
@@ -209,7 +224,7 @@ def test_exception_before_result_is_explicit_and_can_recover(
 
     s = Setup(tmp_path / "processing.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
     if operation == "refresh":
         s.core.dispatch(binding, permit)
 
@@ -235,6 +250,7 @@ def test_exception_before_result_is_explicit_and_can_recover(
         s.reopen()
         held(s.core.inspect())
     # New trustworthy evidence resolves ordinary processing uncertainty, no retry.
+    s.script(lookups=(s.reply(binding),))  # New attachment generation, new response allocation.
     recovered = s.core.refresh(binding)
     assert recovered.transmission is Transmission.BROKER_CONFIRMED
     assert recovered.kill_switch and not recovered.permit_issued_in_process
@@ -252,7 +268,7 @@ def test_clock_or_evidence_persistence_failure_never_commits_unreplayable_done(
 
     s = Setup(tmp_path / "storage.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
     if operation == "refresh":
         s.core.dispatch(binding, permit)
     read_clock, append = _HTTPCore._read_clock, StateStore.append
@@ -298,11 +314,11 @@ def test_first_get_equal_or_later_uses_broker_event_time(tmp_path, offset):
     s = Setup(tmp_path / "valid-time.sqlite3")
     binding, permit = s.ready()
     handoff = s.at
-    s.transport.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
+    s.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
     s.core.dispatch(binding, permit)
     event = handoff + timedelta(seconds=offset)
     s.at += timedelta(seconds=2)
-    s.transport.script(
+    s.script(
         lookups=(
             s.reply(
                 binding,
@@ -326,12 +342,12 @@ def test_unverified_clock_is_retained_until_new_coherent_observation(tmp_path):
         tmp_path / "clock-domain.sqlite3", FakePaperHTTP(clock_domain=FakeClockDomain.UNVERIFIED)
     )
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     result = s.core.dispatch(binding, permit)
     assert result.transmission is Transmission.POTENTIALLY_SENT and result.recovery_required
     assert s.core.http_attempts[-1].clock_domain is FakeClockDomain.UNVERIFIED
     assert s.core.set_kill_switch(False).outcome is O.BLOCKED
-    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    s.reopen(FakePaperHTTP(), lookups=(s.reply(binding),))
     result = s.core.refresh(binding)
     assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
     assert s.core.http_attempts[0].clock_domain is FakeClockDomain.UNVERIFIED
@@ -346,11 +362,11 @@ def test_unverified_clock_is_retained_until_new_coherent_observation(tmp_path):
 def test_first_get_chronology_preserves_nanosecond_boundaries(tmp_path, ns, confirmed):
     s = Setup(tmp_path / "nano.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
+    s.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
     s.core.dispatch(binding, permit)
     stamp = "2026-11-12T15:59:59.999999999Z" if not confirmed else "2026-11-12T16:00:00." + ns + "Z"
     s.at += timedelta(seconds=1)
-    s.transport.script(lookups=(s.reply(binding, created_at=stamp, submitted_at=stamp),))
+    s.script(lookups=(s.reply(binding, created_at=stamp, submitted_at=stamp),))
     result = s.core.refresh(binding)
     assert (result.transmission is Transmission.BROKER_CONFIRMED) == confirmed
     assert result.kill_switch
@@ -369,7 +385,7 @@ def test_original_exchange_codec_and_journal_prefix_remain_compatible(tmp_path, 
 
     s = Setup(tmp_path / "legacy.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     with monkeypatch.context() as m:
         m.setattr(FakePaperHTTP, "_exchange", legacy)
         s.core.dispatch(binding, permit)
@@ -384,7 +400,7 @@ def test_original_exchange_codec_and_journal_prefix_remain_compatible(tmp_path, 
         s.reopen()
         assert s.core.http_attempts[0] == record
         held(s.core.inspect())
-    s.transport.script(lookups=(s.reply(binding),))
+    s.script(lookups=(s.reply(binding),))
     assert s.core.refresh(binding).transmission is Transmission.BROKER_CONFIRMED
     assert type(s.core.http_attempts[-1]) is HTTPAttemptV2
     s.core.close()
@@ -409,7 +425,7 @@ def test_legacy_receipt_time_does_not_regress_unchanged_broker_event(tmp_path, m
 
     with monkeypatch.context() as m:
         m.setattr(FakePaperHTTP, "_exchange", legacy)
-        s.transport.script(submissions=(reply,), lookups=(reply,))
+        s.script(submissions=(reply,), lookups=(reply,))
         s.core.dispatch(binding, permit)
         s.at = event_at + timedelta(seconds=2)
         assert s.core.refresh(binding).transmission is Transmission.BROKER_CONFIRMED
@@ -419,7 +435,7 @@ def test_legacy_receipt_time_does_not_regress_unchanged_broker_event(tmp_path, m
     assert entry.evidence[-1].occurred_at == event_at + timedelta(seconds=2)
     s.reopen()
     s.at = event_at + timedelta(seconds=3)
-    s.transport.script(lookups=(reply,))
+    s.script(lookups=(reply,))
     report = s.core.refresh(binding)
     assert report.transmission is Transmission.BROKER_CONFIRMED
     assert not s.core._core._adapter._protocol_fault
@@ -449,7 +465,7 @@ def _legacy_receipt_journal(s, monkeypatch, *, updated_at=None, **changes):
 
     with monkeypatch.context() as m:
         m.setattr(FakePaperHTTP, "_exchange", legacy)
-        s.transport.script(submissions=(initial,), lookups=(reply,))
+        s.script(submissions=(initial,), lookups=(reply,))
         s.core.dispatch(binding, permit)
         s.at = event_at + timedelta(seconds=2)
         s.core.refresh(binding)
@@ -479,7 +495,7 @@ def test_mixed_journal_unchanged_and_later_events_preserve_original_prefix(
     )
     # Exact duplicates at the same receipt time create duplicate retained HTTP
     # records; a subsequent receipt must still resolve their shared event ID.
-    s.transport.script(lookups=(reply,) * 3)
+    s.script(lookups=(reply,) * 3)
     for receipt in (3, 3, 4):
         s.at = event_at + timedelta(seconds=receipt)
         result = s.core.refresh(binding)
@@ -547,7 +563,7 @@ def test_mixed_timestamp_domains_do_not_hide_real_contradictions(tmp_path, monke
         "missing_submitted": {"submitted_at": None},
     }[case]
     fields = dict(created_at=t.isoformat(), submitted_at=t.isoformat()) | changes
-    s.transport.script(lookups=(s.reply(binding, **fields),))
+    s.script(lookups=(s.reply(binding, **fields),))
     report = s.core.refresh(binding)
     assert report.transmission is Transmission.POTENTIALLY_SENT
     assert s.core._core._adapter._protocol_fault
@@ -569,7 +585,7 @@ def test_legacy_event_order_uses_retained_nanoseconds(tmp_path, monkeypatch, nex
     binding, _, t = _legacy_receipt_journal(s, monkeypatch, updated_at=stamp)
     s.reopen()
     s.at = t + timedelta(seconds=3)
-    s.transport.script(
+    s.script(
         lookups=(
             s.reply(
                 binding,
@@ -594,7 +610,7 @@ def test_unknown_clock_after_legacy_remains_uncertain_without_false_protocol_fau
     reply = s.reply(
         binding, created_at=t.isoformat(), submitted_at=t.isoformat(), updated_at=t.isoformat()
     )
-    s.reopen(FakePaperHTTP(lookups=(reply,), clock_domain=FakeClockDomain.UNVERIFIED))
+    s.reopen(FakePaperHTTP(clock_domain=FakeClockDomain.UNVERIFIED), lookups=(reply,))
     s.at = t + timedelta(seconds=3)
     result = s.core.refresh(binding)
     assert result.transmission is Transmission.POTENTIALLY_SENT
@@ -602,7 +618,7 @@ def test_unknown_clock_after_legacy_remains_uncertain_without_false_protocol_fau
     assert result.kill_switch and result.recovery_required
     assert s.core.http_attempts[-1].clock_domain is FakeClockDomain.UNVERIFIED
     held(result)
-    s.reopen(FakePaperHTTP(lookups=(reply,)))
+    s.reopen(FakePaperHTTP(), lookups=(reply,))
     result = s.core.refresh(binding)
     assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
     assert not s.core._core._adapter._protocol_fault
@@ -621,7 +637,7 @@ def test_valid_mixed_partial_and_terminal_progressions_keep_full_reservations(
     )
     s.reopen()
     s.at = t + timedelta(seconds=3)
-    s.transport.script(
+    s.script(
         lookups=(
             s.reply(
                 binding,
@@ -651,7 +667,7 @@ def test_interrupted_mixed_observation_replays_without_time_domain_conversion(
     original = s.core.http_attempts
     s.reopen()
     s.at = t + timedelta(seconds=3)
-    s.transport.script(
+    s.script(
         lookups=(
             s.reply(
                 binding,
@@ -701,10 +717,10 @@ def test_v1_validation_results_are_preserved_instead_of_silently_migrated(
     with monkeypatch.context() as m:
         m.setattr(FakePaperHTTP, "_exchange", v1)
         if not old_fault:
-            s.transport.script(submissions=(reply,))
+            s.script(submissions=(reply,))
             s.core.dispatch(binding, permit)
         s.at = t + timedelta(seconds=3)
-        s.transport.script(lookups=(reply,))
+        s.script(lookups=(reply,))
         s.core.refresh(binding)
     assert s.core._core._adapter._protocol_fault is old_fault
     records = s.core.http_attempts
@@ -721,7 +737,7 @@ def test_v1_validation_results_are_preserved_instead_of_silently_migrated(
         held(s.core.inspect())
     # Appending V2 cannot erase a pre-existing recorded protocol fault. Valid
     # V1 evidence, however, can receive an unchanged V2 observation safely.
-    s.transport.script(lookups=(reply,))
+    s.script(lookups=(reply,))
     report = s.core.refresh(binding)
     assert (report.transmission is Transmission.BROKER_CONFIRMED) is not old_fault
     assert s.core._core._adapter._protocol_fault is old_fault
@@ -739,10 +755,10 @@ def test_v1_failed_handling_records_keep_their_recovery_contract(
     s = Setup(tmp_path / "v1-failure.sqlite3")
     binding, permit = s.ready()
     if operation == "refresh":
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         s.core.dispatch(binding, permit)
     s.transport._during = FakePause(timeout=0.01)
-    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
     original = FakePaperHTTP._exchange
 
     def v1(transport, op):
@@ -779,7 +795,7 @@ def test_v1_failed_handling_records_keep_their_recovery_contract(
 def test_unknown_timestamp_contract_version_is_not_accepted(tmp_path):
     s = Setup(tmp_path / "unknown-version.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     attempt = s.core.http_attempts[-1]
     assert type(attempt) is HTTPAttemptV2
@@ -813,7 +829,7 @@ with sqlite3.connect(s.path) as db:
 print(json.dumps({'registration':asdict(s.registration),'prefix':prefix}),flush=True)
 s.reopen()
 s.at=t+timedelta(seconds=3)
-s.transport.script(lookups=(s.reply(b,created_at=t.isoformat(),submitted_at=t.isoformat(),updated_at=t.isoformat()),))
+s.script(lookups=(s.reply(b,created_at=t.isoformat(),submitted_at=t.isoformat(),updated_at=t.isoformat()),))
 append=StateStore.append
 def interrupted(self,kind,payload,state):
     if kind==sys.argv[2]:
@@ -873,12 +889,12 @@ socket.socket.connect=forbidden
 s=Setup(Path(sys.argv[1]))
 b,p=s.ready()
 if sys.argv[2]=="refresh":
-    s.transport.script(submissions=(s.reply(b),))
+    s.script(submissions=(s.reply(b),))
     s.core.dispatch(b,p)
-    s.reopen(FakePaperHTTP(lookups=(s.reply(b),),during_emission=FakePause(timeout=.01)))
+    s.reopen(FakePaperHTTP(during_emission=FakePause(timeout=.01)), lookups=(s.reply(b),))
 else:
     s.transport._during=FakePause(timeout=.01)
-    s.transport.script(submissions=(s.reply(b),))
+    s.script(submissions=(s.reply(b),))
 print(json.dumps(asdict(s.registration)),flush=True)
 original=StateStore.append
 def append(self,kind,payload,state):
@@ -923,7 +939,7 @@ raise RuntimeError("interruption not reached")
 def test_failure_envelope_codec_rejects_ambiguous_records(tmp_path, tamper):
     s = Setup(tmp_path / "envelope.sqlite3", FakePaperHTTP(during_emission=FakePause(timeout=0.01)))
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     packed = dumps(s.core.http_attempts[-1])
     raw = json.loads(packed)
@@ -951,11 +967,11 @@ def test_failed_handling_preserves_fill_facts_against_later_regression(
 ):
     s = Setup(tmp_path / "facts.sqlite3", FakePaperHTTP(during_emission=FakePause(timeout=0.01)))
     binding, permit = s.ready()
-    s.transport.script(
+    s.script(
         submissions=(s.reply(binding, status=status, filled_qty=quantity, filled_avg_price=price),)
     )
     s.core.dispatch(binding, permit)
-    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    s.reopen(FakePaperHTTP(), lookups=(s.reply(binding),))
     report = s.core.refresh(binding)
     assert report.evidence_quarantined and report.recovery_required and report.kill_switch
     assert report.transmission is Transmission.POTENTIALLY_SENT
@@ -971,9 +987,9 @@ def test_valid_followup_after_handling_timeout_does_not_retry_or_rearm(tmp_path)
         FakePaperHTTP(during_emission=FakePause(timeout=0.01)),
     )
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
-    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    s.reopen(FakePaperHTTP(), lookups=(s.reply(binding),))
     result = s.core.refresh(binding)
     assert result.transmission is Transmission.BROKER_CONFIRMED and result.kill_switch
     assert not result.permit_issued_in_process
@@ -997,12 +1013,12 @@ def test_handling_failure_cannot_hide_invalid_or_unsupported_response(tmp_path, 
         "unknown": s.reply(binding, status="unknown_state"),
         "conflicting_identity": s.reply(binding, client_order_id="another-order"),
     }[kind]
-    s.transport.script(submissions=(reply,))
+    s.script(submissions=(reply,))
     report = s.core.dispatch(binding, permit)
     assert report.evidence_quarantined and report.kill_switch and report.recovery_required
     assert report.transmission is Transmission.POTENTIALLY_SENT
     held(report)
-    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    s.reopen(FakePaperHTTP(), lookups=(s.reply(binding),))
     assert s.core.refresh(binding).evidence_quarantined
     assert s.core.set_kill_switch(False).outcome is O.BLOCKED
     held(s.core.inspect())
@@ -1012,7 +1028,7 @@ def test_handling_failure_cannot_hide_invalid_or_unsupported_response(tmp_path, 
 def test_complete_workflow_is_durable_but_never_authorizes_network(tmp_path):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     report = s.core.dispatch(binding, permit)
     assert report.outcome is O.COMPLETED, report.to_json()
     assert report.transmission is Transmission.BROKER_CONFIRMED
@@ -1037,9 +1053,7 @@ def test_complete_workflow_is_durable_but_never_authorizes_network(tmp_path):
 def test_failure_then_404_never_proves_order_not_sent(tmp_path, code, possibly_sent):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(
-        submissions=(HTTPFault(code, possibly_sent),), lookups=(HTTPReply(404, b""),)
-    )
+    s.script(submissions=(HTTPFault(code, possibly_sent),), lookups=(HTTPReply(404, b""),))
     first = s.core.dispatch(binding, permit)
     assert first.transmission is Transmission.POTENTIALLY_SENT and first.kill_switch
     report = s.core.refresh(binding)
@@ -1056,9 +1070,7 @@ def test_failure_then_404_never_proves_order_not_sent(tmp_path, code, possibly_s
 def test_lost_response_can_resolve_zero_fill_but_never_rearms_operator(tmp_path):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(
-        submissions=(HTTPFault(HTTPCode.TIMEOUT, True),), lookups=(s.reply(binding),)
-    )
+    s.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),), lookups=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     report = s.core.refresh(binding)
     assert report.transmission is Transmission.BROKER_CONFIRMED
@@ -1076,9 +1088,7 @@ def test_partial_and_terminal_evidence_never_imports_balances_or_releases(tmp_pa
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
     qty = "2" if status == "filled" else "1"
-    s.transport.script(
-        submissions=(s.reply(binding, status=status, filled_qty=qty, filled_avg_price="99"),)
-    )
+    s.script(submissions=(s.reply(binding, status=status, filled_qty=qty, filled_avg_price="99"),))
     report = s.core.dispatch(binding, permit)
     assert report.transmission is Transmission.POTENTIALLY_SENT
     assert report.kill_switch and report.recovery_required
@@ -1101,7 +1111,7 @@ def test_later_contradictions_retain_previous_evidence_and_quarantine(tmp_path, 
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
     base = dict(status="partially_filled", filled_qty="1", filled_avg_price="99")
-    s.transport.script(
+    s.script(
         submissions=(s.reply(binding, **base),), lookups=(s.reply(binding, **(base | changes)),)
     )
     s.core.dispatch(binding, permit)
@@ -1131,7 +1141,7 @@ def test_later_contradictions_retain_previous_evidence_and_quarantine(tmp_path, 
 def test_dispatch_crash_windows(tmp_path, monkeypatch, kind, after, sent):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     fixture.interrupt(monkeypatch, kind, after)
     with pytest.raises(fixture.Crash):
         s.core.dispatch(binding, permit)
@@ -1169,7 +1179,7 @@ def test_acceptance_crash_windows(tmp_path, monkeypatch, kind, after, accepted):
 def test_malformed_broker_commit_survives_repeated_restart(tmp_path, monkeypatch, body):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(HTTPReply(200, body),))
+    s.script(submissions=(HTTPReply(200, body),))
     fixture.interrupt(monkeypatch, "BROKER", True)
     with pytest.raises(fixture.Crash):
         s.core.dispatch(binding, permit)
@@ -1201,7 +1211,7 @@ def test_profiles_are_not_silently_migrated(tmp_path):
 def test_duplicate_dispatch_concurrency_keeps_one_http_post(tmp_path):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     with ThreadPoolExecutor(max_workers=5) as pool:
         results = list(pool.map(lambda _: s.core.dispatch(binding, permit), range(12)))
     assert len(s.transport.http_requests) == 1
@@ -1236,7 +1246,7 @@ def test_expiration_while_transport_lock_is_held(tmp_path):
 def test_sqlite_failure_fences_volatile_confirmation(tmp_path, monkeypatch):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     original = StateStore.append
 
     def fail(self, kind, payload, state):
@@ -1283,7 +1293,7 @@ def test_declared_without_handoff_allows_query_but_cannot_manufacture_handoff(
     with pytest.raises(fixture.Crash):
         s.core.dispatch(binding, permit)
     # A fresh process has no retained fake sent-list. Query is still permitted.
-    s.reopen(FakePaperHTTP(lookups=(s.reply(binding),)))
+    s.reopen(FakePaperHTTP(), lookups=(s.reply(binding),))
     assert not s.transport.requests
     with monkeypatch.context() as m:
         if at_broker:
@@ -1320,7 +1330,7 @@ def test_declared_without_handoff_allows_query_but_cannot_manufacture_handoff(
 def test_invalid_or_contradictory_followup_stays_isolated(tmp_path, changes):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding, **changes),))
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding, **changes),))
     s.core.dispatch(binding, permit)
     report = s.core.refresh(binding)
     assert report.kill_switch and report.recovery_required
@@ -1332,9 +1342,7 @@ def test_invalid_or_contradictory_followup_stays_isolated(tmp_path, changes):
 def test_zero_average_variants_and_duplicate_consistent_queries_are_valid(tmp_path):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(
-        submissions=(s.reply(binding),), lookups=(s.reply(binding, filled_avg_price="0"),) * 2
-    )
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding, filled_avg_price="0"),) * 2)
     s.core.dispatch(binding, permit)
     for _ in range(2):
         report = s.core.refresh(binding)
@@ -1374,7 +1382,7 @@ def test_concurrent_stop_actions_before_handoff_prevent_http(tmp_path, action):
 def test_refresh_crash_retains_financial_uncertainty(tmp_path, monkeypatch, status, after):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(
+    s.script(
         submissions=(s.reply(binding),),
         lookups=(s.reply(binding, status=status, filled_qty="1", filled_avg_price="99.1256789"),),
     )
@@ -1443,7 +1451,7 @@ def forbidden(*a,**k): raise RuntimeError("network forbidden")
 socket.create_connection=forbidden
 s=Setup(__import__("pathlib").Path(sys.argv[1]))
 b,p=s.ready()
-s.transport.script(submissions=(s.reply(b),))
+s.script(submissions=(s.reply(b),))
 print(json.dumps(asdict(s.registration)),flush=True)
 original=StateStore.append
 def append(self,kind,payload,state):
@@ -1482,7 +1490,7 @@ def test_acknowledgement_before_handoff_is_not_confirmed(tmp_path, status):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
     earlier = (s.at - timedelta(seconds=1)).isoformat()
-    s.transport.script(
+    s.script(
         submissions=(
             s.reply(
                 binding,
@@ -1504,7 +1512,7 @@ def test_acknowledgement_before_handoff_is_not_confirmed(tmp_path, status):
 def test_distinct_increasing_fills_retain_exact_average_without_inventing_amounts(tmp_path):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(
+    s.script(
         submissions=(
             s.reply(
                 binding,
@@ -1539,7 +1547,7 @@ def test_failure_diagnostics_and_sqlite_never_store_response_secret_payload(tmp_
     escaped = "".join(f"\\u{ord(c):04x}" if i % 2 else c for i, c in enumerate(secret))
     assert json.loads('"' + escaped + '"') == secret  # Independent oracle.
     body = ('{"nested":{"x":"' + escaped + '","x":"safe"}}').encode()
-    s.transport.script(submissions=(HTTPReply(200, body),))
+    s.script(submissions=(HTTPReply(200, body),))
     report = s.core.dispatch(binding, permit)
     assert report.evidence_quarantined
     assert s.core.http_evidence[0].response_sha256 is not None
@@ -1559,7 +1567,7 @@ def test_failure_diagnostics_and_sqlite_never_store_response_secret_payload(tmp_
 def test_http_errors_never_authorize_or_release(tmp_path, status):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(HTTPReply(status, b"private-provider-diagnostic"),))
+    s.script(submissions=(HTTPReply(status, b"private-provider-diagnostic"),))
     report = s.core.dispatch(binding, permit)
     assert report.transmission is Transmission.POTENTIALLY_SENT
     assert report.kill_switch and report.recovery_required
@@ -1590,13 +1598,14 @@ def test_missing_handoff_does_not_hide_contradictory_query_evidence(tmp_path, mo
     fixture.interrupt(monkeypatch, "PREPARED", True)
     with pytest.raises(fixture.Crash):
         s.core.dispatch(binding, permit)
-    transport = FakePaperHTTP(
+    transport = FakePaperHTTP()
+    s.reopen(
+        transport,
         lookups=(
             s.reply(binding, status="partially_filled", filled_qty="1", filled_avg_price="99"),
             s.reply(binding),
-        )
+        ),
     )
-    s.reopen(transport)
     s.core.refresh(binding)
     report = s.core.refresh(binding)
     entry = next(iter(s.core._core._adapter._entries.values()))
@@ -1612,12 +1621,13 @@ def test_accepted_response_lost_before_broker_commit_recovers_by_explicit_query(
 ):
     s = Setup(tmp_path / "http.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
     fixture.interrupt(monkeypatch, "BROKER", False)
     with pytest.raises(fixture.Crash):
         s.core.dispatch(binding, permit)
     assert len(s.transport.http_requests) == 1
     s.reopen()  # Retained concrete fake receipt is genuine simulation evidence.
+    s.script(lookups=(s.reply(binding),))  # Closed-generation replies are not reusable.
     report = s.core.refresh(binding)
     assert report.transmission is Transmission.BROKER_CONFIRMED
     assert report.kill_switch  # Query never rearms, even with valid zero-fill evidence.

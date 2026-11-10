@@ -1,5 +1,19 @@
 # Paper observation and offline order core
 
+## PR #29: offline Owner Session and one-time permit
+
+`OfflineOwnerSession` exclusively opens one pinned HTTP-v2 coordinator and retains
+its writer lease. Current empty canonical state and explicitly synthetic Readiness
+evidence precede deliberate rearm, a detached full-scope challenge and identity-only
+single-use permit. A private continuation validates each known prepare/authorize/
+dispatch journal transition. It adds no schema, journal grammar, financial ledger
+or real transport admission. Stop still linearizes under the original G control.
+See [offline Owner Session](OFFLINE_OWNER_SESSION.md) for exact scope, 15-second
+UTC/monotonic expiry, fault cleanup, restart semantics and trust limitations.
+
+All authority here is synthetic fake execution only. Imported reports, READY,
+MATCHED and Contract B remain non-authorizing; no real GET/POST or CLI is enabled.
+
 ## PR #28: pinned writer and shared fake handoff infrastructure
 
 `ExecutionOpenAnchor` and staged writer acquisition validate independent pins and
@@ -873,11 +887,18 @@ the **simulated handoff linearization point**. Work after that append, including
 HTTP parsing, cannot turn the attempt into definitely NOT_SENT or revoke it.
 Neither this local ordering nor SQLite is atomic with a future broker request.
 
-FakePaperHTTP.script accepts exact HTTPReply/HTTPFault tuples only. Responses may
-be authored after preparation reveals the stable client ID. It uses only
-SyntheticOrderHTTP and fixed dummy credentials in memory, never a loader or a
-caller credential. Hostile same-process monkeypatching/private calls remain
-outside the supported trust model. No actual broker acquisition is authenticated.
+FakePaperHTTP rejects nonempty unscoped constructor/script responses. After
+canonical preparation, test code calls `coordinator.reserve_response(operation)`
+and `transport.script_for(slot, reply)` to allocate one HTTPReply/HTTPFault to that
+exact attachment, account, full database/path, owner/epoch and request. There is no
+global reply FIFO. A separate one-response SyntheticOrderHTTP parses each claimed
+allocation using fixed dummy credentials in memory, never a loader or caller
+credential. Closing/restarting retires replies; an explicit recovery GET needs a
+new allocation, never a carried-over response. Missing replies after handoff remain
+uncertain with reservations protected. Slot allocation grants no dispatch authority.
+See [Owner Session response lifecycle](OFFLINE_OWNER_SESSION.md#attachment-scoped-response-slots)
+for state transitions and locking. Trusted same-process Python can mutate internals;
+this is not a sandbox or authenticated broker acquisition.
 
 ### Evidence and financial semantics
 

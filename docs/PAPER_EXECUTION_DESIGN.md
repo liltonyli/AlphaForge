@@ -1,5 +1,16 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## PR #29 offline orchestration boundary
+
+The bounded offline Owner Session/challenge/outer permit layer now reuses PR #28's
+pinned coordinator and exact journal/risk/recovery contracts. Its private registry
+and continuation are volatile, expire within 15 seconds and never enable network
+execution. See [offline Owner Session](OFFLINE_OWNER_SESSION.md). Earlier sections
+describe the prerequisites at their original milestones; this increment implements
+only their synthetic orchestration portion. Protected real operator/evidence
+authority and any real Paper transport admission remain future, separately
+authorized work. No persistent permit format or historical replay changes apply.
+
 ## PR #28 infrastructure implementation boundary
 
 The new explicit fake-only HTTP-v2 profile implements independently pinned writer

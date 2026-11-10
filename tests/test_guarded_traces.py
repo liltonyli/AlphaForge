@@ -82,7 +82,7 @@ def journal(tmp_path, monkeypatch, command, boundary="DONE", nth=1):
             callback = partial(s.core.authorize, binding, s.approval(binding))
         else:
             permit = s.core.authorize(binding, s.approval(binding)).permit
-            s.transport.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
+            s.script(submissions=(s.reply(binding),), lookups=(s.reply(binding),))
             if command == "dispatch":
                 callback = partial(s.core.dispatch, binding, permit)
             elif command == "refresh":
@@ -289,10 +289,10 @@ def test_denied_admission_and_different_startup_clock_are_valid(tmp_path, monkey
 def test_multiple_interrupted_groups_are_checked_in_order(tmp_path, monkeypatch):
     s = Setup(tmp_path / "chain.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     for _ in range(3):
-        s.transport.script(lookups=(s.reply(binding),))
+        s.script(lookups=(s.reply(binding),))
         with monkeypatch.context() as m:
             fixture.interrupt(m, "BROKER", after=True)
             with pytest.raises(fixture.Crash):

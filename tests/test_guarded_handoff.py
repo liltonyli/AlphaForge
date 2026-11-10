@@ -29,7 +29,7 @@ def offline(monkeypatch):
 def test_stop_registration_wins_before_admission(tmp_path, monkeypatch, stop):
     s = Setup(tmp_path / "stop.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     entered, resume, registered = Event(), Event(), Event()
     original = _GuardedAdapter._admit_handoff
     request_stop = s.core._core._request_stop
@@ -80,7 +80,7 @@ def test_stop_registration_wins_before_admission(tmp_path, monkeypatch, stop):
 def test_admission_wins_stop_cannot_claim_unsent(tmp_path, monkeypatch):
     s = Setup(tmp_path / "admitted.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
+    s.script(submissions=(HTTPFault(HTTPCode.TIMEOUT, True),))
     entered, resume, registered = Event(), Event(), Event()
     original, request_stop = FakePaperHTTP._send, s.core._core._request_stop
 
@@ -135,7 +135,7 @@ def test_interrupted_decisions_recover_without_resending(
 ):
     s = Setup(tmp_path / "crash.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     original, count = StateStore.append, []
 
     def crash(self, kind, payload, state):
@@ -331,7 +331,7 @@ def test_control_lock_contains_no_callbacks_clocks_or_storage(tmp_path, monkeypa
 
     core._clock = clock
     monkeypatch.setattr(StateStore, "append", append)
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     s.core.set_kill_switch(True)
     assert loads(core._store._expected[1])["killed"]
@@ -378,7 +378,7 @@ from alphaforge.paper.codec import dumps
 from alphaforge.paper.storage import StateStore
 s = Setup(Path(sys.argv[2]))
 binding, permit = s.ready()
-s.transport.script(submissions=(s.reply(binding),))
+s.script(submissions=(s.reply(binding),))
 append = StateStore.append
 def interrupted(self, kind, payload, state):
     result = append(self, kind, payload, state)
@@ -419,7 +419,7 @@ def test_new_profile_observer_preserves_memory_only_nonmutation(tmp_path):
 
     s = Setup(tmp_path / "observe.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     expected = inventory.pin(s)
     s.core.close()
@@ -434,7 +434,7 @@ def test_replay_ignores_current_control_decisions(tmp_path, monkeypatch):
 
     s = Setup(tmp_path / "replay.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
 
     def forbidden(*args, **kwargs):
@@ -502,7 +502,7 @@ def test_untrusted_responses_never_release_or_retry(tmp_path, response):
         "unknown": s.reply(binding, status="future_status"),
         "timeout": HTTPFault(HTTPCode.TIMEOUT, True),
     }[response]
-    s.transport.script(submissions=(value,))
+    s.script(submissions=(value,))
     s.core.dispatch(binding, permit)
     for _ in range(3):
         s.reopen()

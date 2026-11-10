@@ -389,7 +389,7 @@ def test_rehashed_unknown_decision_rejected_before_baseline_promotion(tmp_path):
 
     s = Setup(tmp_path / "unknown.sqlite3")
     binding, permit = s.ready()
-    s.transport.script(submissions=(s.reply(binding),))
+    s.script(submissions=(s.reply(binding),))
     s.core.dispatch(binding, permit)
     expected = anchor(s)
     s.core.close()

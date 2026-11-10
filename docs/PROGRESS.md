@@ -1,5 +1,373 @@
 # Progress
 
+## PR #29 — detached response-allocation snapshots, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`8f82b47831f40b13da8114f647c251e748862d26`; main, origin/main and merge base remain
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. The user reports that independent
+revalidation passed the previous cross-attachment High and found this Medium alias
+defect. No new independent implementation approval is claimed.
+
+Before production edits, new POST and GET regressions both failed: after successful
+allocation, object.__setattr__ replaced the caller's original reply.body. Broker ID
+77777777-7777-4777-8777-777777777777 and the replacement raw hash appeared in parsed
+HTTP evidence, the BROKER journal state and checkpoint. Both failed assertions
+expected the allocation-time body. Synthetic temporary databases and existing
+socket/credential/.env/real-HTTP traps were active. Before log:
+`/private/tmp/alphaforge-pr29-snapshot-before.log` (**2 failed**, 0.95s).
+
+Only `http_coordination.py` changes in production. A small _response_snapshot
+function reconstructs exact HTTPReply(status, body) or HTTPFault(code,
+potentially_sent) values before script_for acquires M. Immutable atoms may be
+shared, but no caller wrapper/dictionary is retained. Fault construction reuses
+its original validator. HTTPReply's malformed immutable built-in scalar fixtures
+remain unchanged for the existing parser; no JSON parsing, normalization, coercion,
+generic copy/serialization hooks or extra body copy. Unsupported containers,
+subclasses, arbitrary field objects and incomplete models reject before publication.
+The existing parser still enforces response size and semantic limits.
+
+Under M, script_for rechecks the exact registered slot, current attachment/owner
+generation, ACTIVE lifecycle and RESERVED allocation before publishing snapshot
+plus QUEUED state. Close, claim and another producer winning during construction
+cannot be overwritten. Failures leave no partial QUEUED state. Snapshot construction
+and fault validation are tested outside both M and G. Capability identities,
+registration, claim/delivery/replay paths and all financial rules remain unchanged.
+
+The same two original probes now pass without re-enqueue: consumed broker ID
+33333333-3333-4333-8333-333333333333, raw hash, typed evidence, BROKER history and
+checkpoint all refer to the allocation-time body. The caller remains modified
+exactly as the test left it; the implementation never rewrites it. Another account's
+slot, database bytes and cash/fee reservations remain unaffected.
+
+Actual environment: Python **3.12.16**, Ruff **0.17.4**, existing locked environment
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency setup or network required.
+All pytest commands run with PYTHONPATH/PYTHONHOME unset, PYTHONDONTWRITEBYTECODE=1,
+PYTHONNOUSERSITE=1, MPLBACKEND=Agg, MPLCONFIGDIR=/tmp/alphaforge-matplotlib and TZ=UTC.
+Focused command (the original before/after probes use the same command with `-s`):
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_http_response_snapshots.py
+```
+
+- Original after-fix probes: **2 passed**, 3 dependency warnings, 1.18s.
+- New snapshot tests: **41 passed**, 3 dependency warnings, 2.64s. Includes status
+  and all valid fault code/sent combinations, exact malformed/oversize payloads,
+  repeated use of one caller input, unsupported mutable/nested objects and poison
+  hooks, missing/invalid models, constructor failure, close/claim/producer races,
+  and another thread acquiring M/G during construction/validation.
+- Related regression: **1444 passed**, 3 dependency warnings, 73.95s. Same interpreter
+  and pytest flags, with the exact paths:
+
+```text
+tests/test_http_response_snapshots.py tests/test_http_response_slots.py
+tests/test_transport_attachment_lifecycle.py tests/test_owner_session.py
+tests/test_owner_session_safety.py tests/test_guarded_handoff.py
+tests/test_guarded_markers.py tests/test_guarded_traces.py tests/test_pinned_execution.py
+tests/test_http_coordination.py tests/test_coordination.py tests/test_durable_execution.py
+tests/test_fake_execution.py tests/test_reconciliation.py tests/test_order_http.py
+```
+
+- Full command: same environment prefix, plus
+  UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR and
+  UV_CACHE_DIR=/tmp/alphaforge-uv-cache, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`.
+- Full regression: **4291 passed**, 2460 dependency warnings, 154.44s. Warnings
+  were not suppressed; log `/private/tmp/alphaforge-pr29-snapshot-full.log`.
+- `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff check .`,
+  `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff format --check .`, and
+  `git diff --check` passed; **156 Python files** formatted. No existing tests or
+  assertions were edited, skipped or weakened.
+
+Guarantee: caller-side changes after successful allocation do not affect the
+snapshot. No general atomic snapshot under concurrent reflective input mutation,
+protection against private-state mutation, authentication or new execution authority.
+No schema/codec/grammar, Slot/Attachment isolation, permit, pinned writer, G decision,
+reservation/risk, Contract A/B, SYNTHETIC/SIP or real HTTP activation changes.
+No broker requests, credentials, real account databases, push, PR or merge.
+The new commit must return to the independent Astra High review for acceptance.
+
+## PR #29 — attachment-scoped synthetic response lifecycle, 2026-11-09
+
+Verified clean `feature/b3e5-offline-owner-session` at
+`968b72ff1fb5a7d6c00e53f86c5b44e09d1ffe07`; main, origin/main and merge base are
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. This implements the user's bounded
+response-slot architecture. No new independent Astra implementation PASS is claimed.
+
+Before production edits, six newly authored reproductions all failed: closed X's
+POST/GET consumed by Session A; live X/Y reverse-order POST; same account/different
+full databases with identical client IDs; missing account_id falsely attributed
+through a shared reply pool; enqueue/close followed by another Session's consumption.
+Distinct synthetic diagnostic fields made raw response hashes distinguishable.
+Recorded actual attachment/database, requesting account, consuming HTTPAttempt and
+response digest; the old global FIFO transferred those bodies despite correct
+request routing. Temporary databases and socket/credential/real-HTTP/.env traps only.
+
+Removed the global submission/lookup reply sources. Nonempty legacy constructor
+and script calls now reject explicitly, including sole-attachment use. Empty
+construction remains supported. `reserve_response(operation)` allocates an opaque
+identity after canonical prepare; `script_for(slot, reply)` assigns one exact
+authored reply/fault. Membership binds transport, attachment, adapter/core, complete
+account/database/path, exact owner/epoch, canonical order/client ID, operation,
+materialized wire fields and attachment-local attempt identity. Copy/digest equality
+cannot convey allocation identity. Each claim uses its own one-response parser.
+
+Slots follow RESERVED -> QUEUED -> CLAIMED -> RESULT_READY -> DELIVERED, with
+NO_REPLY, INTERRUPTED and RETIRED fail-closed states. Only the earliest pending
+slot within that attachment/operation is eligible. An empty earlier slot cannot
+borrow a later reply. Missing replies produce the existing uncertain failure
+envelope; stronger newly allocated GET evidence may resolve ordinary uncertainty,
+never restore a permit or rearm Kill Switch. Result identity/request binding are
+verified before retaining broker evidence and invoking the canonical BROKER barrier.
+
+Attachments follow OPENING -> ACTIVE -> CLOSING -> RETIRED. Close marks CLOSING
+under metadata M before waiting for W: no new allocations/enqueues. One attempt
+selected before close may finish for its unchanged caller while close waits for W;
+other slots retire immediately. Successful writer close retires all remaining
+allocations, clearing raw queued bodies but retaining diagnostic record/delivery
+facts. Failed close stays CLOSING; stale closes cannot retire a newer generation.
+Factories publish ACTIVE only after initialization succeeds. No GC-based release.
+
+M never acquires W/T/A/O/G or holds callbacks, parsing, serialization, SQLite,
+clocks or waits. Actual handoff/claim uses nonblocking M. Post-handoff metadata
+cannot initiate another request. Reentrant GET/POST rejects before a nested START.
+The existing G admission decision, pinned writer, permits, risk/reservations,
+financial evidence, SYNTHETIC/SIP gates and real HTTP-disabled state are unchanged.
+
+Migrated synthetic fixtures to explicit coordinator-owned slots, including process
+interruption scripts. New-generation recovery GET replies are authored after reopen;
+no carry-over queue. A chained test hook is now limited to its exact coordinator.
+AST comparison confirms all **487 preexisting assert statements** in the seven
+migrated test files remain unchanged. No test outcome assertion was removed.
+
+Actual verification in the existing locked Python 3.12 environment, PYTHONPATH and
+PYTHONHOME unset, user-site disabled, no dependency or network setup required:
+
+- Before repair: **6 failed** original contamination probes, 3 warnings, 1.78s.
+- New response lifecycle matrix: **36 passed**, 3 dependency warnings, 2.48s.
+  Covers reverse GET/POST, same-ID/different-DB, slot copy/reconstruction/replay,
+  late/no replies, wrong fields/results, exact persisted broker/checkpoint facts,
+  concurrent enqueue/parser/close, reentry, Stop, and three repeated reopens.
+- Relevant attachment/Owner Session/pinned/guarded/HTTP/coordination/durable/fake/
+  reconciliation regression: **1225 passed**, 3 warnings, 72.32s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4250 passed**, 2460 dependency warnings, 153.69s. Warnings were not suppressed.
+- Ruff lint and format passed (**155 Python files**); `git diff --check` passed.
+
+Only `http_coordination.py` and new volatile `http_response_slots.py` change in
+production. No schema/codec, marker grammar, timestamp domain or replay algorithm
+change. Supported historical formats replay only persisted evidence, never live
+slots; actual child-process interruption/reopen coverage remains in the tests.
+New allocations are not durable broker proofs, and old journals cannot establish
+which fixture originally allocated a body. Synthetic slot authors are trusted;
+missing account_id does not prove account identity. Immutable payload values may
+author distinct allocations; single-claim is per allocation, not byte uniqueness.
+No account-wide/cross-host fencing or protection against arbitrary private Python
+mutation. No broker, credentials, actual trading databases, push, PR or merge.
+Independent Astra High should challenge the full ownership table and slot state
+graph in OFFLINE_OWNER_SESSION.md, both sides of close/claim, allocation forgery,
+same-ID databases, response-to-journal binding and unchanged Clock/Stop replay.
+
+## PR #29 — complete fake HTTP attachment lifetime repair, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`7d118562e13cc374955c1fdecb1f35fd650581f0`; main/origin/main remain
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. The user reported one remaining High
+attachment-lifetime finding. This entry supersedes the earlier last-host-based
+lease assumption; no new independent audit approval is claimed.
+
+Before production edits, both new original-scenario regression cases failed.
+Legacy X and Y shared FakePaperHTTP; closing Y left callable X, but Session A's
+claim succeeded and changed A's database. With colliding client-order-ID prefixes,
+X's later refresh emitted a GET for A's different account. In the same-account,
+different-database variant, X's dispatch emitted a second POST for A's order.
+Synthetic socket, credential-loader, real-transport and `.env` traps were active.
+
+FakePaperHTTP now owns a registry of every HTTP adapter attachment and in-flight
+initialization, including legacy coordinators. Exact opaque attachment identity,
+adapter, core, immutable account/database/path and current owner/epoch are checked
+at actual send/query. A per-thread validated caller context selects the route;
+the last-host pointer is diagnostic only. Response evidence is attachment-local;
+fake handoff receipts retain their exact database binding across explicit restart.
+Same client IDs cannot select another database's receipts. Exclusive Session claims
+reject while any other attachment or initialization remains, before clock/DB work.
+
+Close unregisters only its exact attachment after writer close succeeds under W.
+It cannot release a different live caller; failed close retains the registration
+until explicit cleanup. Failed initialization fences/removes only its newly created
+attachments. Old/double closes cannot revoke a subsequent Session. No GC/destructor
+or closed-host scan decides release. Metadata never acquires W/T/G or performs I/O;
+actual boundary checks acquire metadata nonblockingly, fencing on contention rather
+than waiting after final authorization/G. Admission and uncertain-result semantics
+are unchanged. Playback transports detach explicitly at the command boundary.
+
+After repair both original Session claims reject before changing A's bytes. X's
+own GET or POST remains correctly attributed, with exactly one POST and no automatic
+retry. Valid legacy sharing remains usable with per-caller responses and repeated
+restart. The new tests also cover both close orders, three stale/forged token forms,
+unsupported raw calls, failed open/reuse, opening before attachment, concurrent
+queries/close, delayed/failed writer close and post-admission metadata contention.
+The contention test preserves a replayable interrupted prefix and three successful
+reopens, reservations intact, Kill Switch ON and consumed permit unusable.
+
+Actual verification uses the existing locked Python 3.12 environment with
+PYTHONPATH/PYTHONHOME unset and user-site imports disabled:
+
+- New lifecycle regressions: **21 passed**, 3 dependency warnings, 1.51s.
+- Owner Session, guarded Stop/markers/traces, pinned, HTTP, coordination, durable,
+  fake and reconciliation regression: **1189 passed**, 3 warnings, 69.92s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4214 passed**, 2460 dependency warnings, 151.06s. Warnings were not suppressed.
+- Ruff lint and format passed (**153 Python files**); `git diff --check` passed.
+  Existing tests were not edited or weakened.
+
+Production changes are confined to `http_coordination.py`. No new schema/codec,
+Clock/Stop samples, marker grammar, permit path, risk/ledger or reservation rules.
+Session core-clock fencing, pinned writer, G Stop arbitration, legacy replay,
+SYNTHETIC/SIP/Funds and historical admission gates, and disabled real HTTP remain.
+The registry is process/object-local, not account-wide or cross-host fencing.
+Independent legacy clients can still explicitly authorize their own synthetic
+attempts; preventing those globally is outside this contract. No Alpaca calls,
+credentials, actual account databases, push or PR creation. Independent Astra High
+should challenge all live attachments, failed factory cleanup, same-ID receipt
+isolation, both close interleavings, metadata contention after G and unchanged
+Clock/Stop/replay corruption rejection before approving the new commit.
+
+## PR #29 — exclusive fake transport and clock interruption repair, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`0080297979030666b4d3c5dc724cbcd5437bc647`. The user reported independent Astra High
+FAIL with two High findings. No new independent approval is claimed here.
+
+Before production edits, four new regression cases failed on that commit. A
+standalone two-account reproduction accepted B's open with A's FakePaperHTTP,
+changed B's database and rebound the host. B's attempt succeeded; A's later attempt
+raised an error but generated another HTTP request for B's account. Separate
+one-shot UTC failure and monotonic rollback probes each persisted dispatch
+START/DONE with two clocks and no Stops, then failed three reopens with StorageError.
+Failed reopens left bytes unchanged and generated no further requests; they could
+not inspect the quarantined order through successful recovery.
+
+Added an opt-in, identity-based volatile attachment lease to FakePaperHTTP. Session
+claims it before clock/SQLite work; competing claims reject before candidate
+acceptance or foreign database mutation. Coordinator entry points cannot rebind a
+Session-owned transport without its private opening token. Exact host/account/
+database/path and post-restart owner identity are pinned. Context checks and actual
+fake handoff/query checks share this contract. Failed initialization and close
+release only the exact held token; a stale close cannot revoke a later owner. A
+closed writer permits fixture restart/reuse, while a merely fenced live core does
+not. The short metadata lock never acquires W/T/G or performs I/O/callbacks.
+
+Session's core-clock callback now fences the actual bound core before propagating
+UTC, monotonic, ordering, expiry or attachment failure, including opening failures.
+Inherited cleanup may catch an error, but the existing failed-core gate prevents
+incomplete traces from being committed as DONE. The last valid committed prefix
+remains authoritative. No synthetic replacement timestamps, new markers, schema,
+codec, replay grammar or trace consumption exceptions. Cleanup exceptions cannot
+restore a consumed permit or certify durable Stop. Guarded HTTP changes are limited
+to the facade's transport-access hooks; its replay and G arbitration are unchanged.
+
+The standalone after-fix probes rejected B with StorageError before any byte change,
+retained A's host and completed one correctly attributed A request. Both one-shot
+clock probes left START-only interrupted tails, then opened successfully three
+times: stable order/idempotency identity, cash 200 and fees 1 reserved, Kill Switch
+ON and zero submissions. Later failure points with admitted/unknown outcomes retain
+POTENTIALLY_SENT; supported committed BROKER evidence still validates on recovery.
+Rehashed invalid DONE/Clock/Stop histories continue to reject without recovery writes.
+Existing invalid journals are not silently repaired or migrated.
+
+Actual verification in the existing locked Python 3.12 environment, no PYTHONPATH
+override:
+
+- **60 new safety cases passed**, 3 dependency warnings, 16.24s: concurrent claims,
+  two accounts/databases, same client IDs, A/B/A reuse and stale close, failed open,
+  supported rebind attempts, five identity corruptions at actual handoff, six real
+  dispatch sampling points with five clock faults, interleaved Stop, result/cleanup
+  exceptions, I/O failures before/after five barriers, repeated restart and invalid
+  trace rejection. Every new test retains network/credential/.env/real-transport traps.
+- Relevant Owner Session/pinned/guarded/durable/HTTP/coordination/fake/paper/inventory
+  regression: **1373 passed**, 3 dependency warnings, 76.99s. Existing tests unchanged.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4193 passed**, 2455 dependency warnings, 147.32s.
+- Ruff lint/format passed (**152 Python files**); `git diff --check` passed.
+
+Only owner_session, FakePaperHTTP attachment hooks and the guarded facade changed
+in production. One canonical risk/reservation authority, pinned writer, irreversible
+permit consumption, legacy formats, SYNTHETIC/SIP/Funds/historical gates and real
+HTTP-disabled state remain intact. Tests use disposable synthetic databases; no
+Alpaca requests, credentials/.env, actual trading databases, push or PR creation.
+The lease is per object/process, not account-wide or cross-host fencing. Trusted
+Python, local clocks, filesystem and canonical database assumptions remain. Fault
+injection is deterministic, not a power-loss proof. Astra High should independently
+retest attachment lifetime/cleanup, the six clock sites, Stop interleavings, valid
+and corrupt prefix replay, and absence of real transport authority.
+
+## PR #29 — bounded offline Owner Session and one-time permit, 2026-11-09
+
+Verified clean main, origin/main and HEAD at
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`, PR #28 merged, and its main CI success
+(GitHub Actions run 42744732679). Created `feature/b3e5-offline-owner-session`.
+
+Added only three production modules: owner_session, owner_session_models and
+one_time_permit. One Session exclusively owns one existing open_pinned HTTP-v2
+coordinator and writer lease. Recovery precedes validation of empty canonical
+inventory and explicit SYNTHETIC evidence. Separate rearm, full-scope detached
+challenge, exact synthetic confirmation and private identity-only registry issue
+one noncopyable/nonserializable outer permit. The earliest evidence/financial/
+owner/session/order bound or 15 seconds limits its UTC/monotonic lifetime.
+
+run_once irreversibly consumes the permit before calling existing prepare,
+authorize and dispatch under the original writer lock. Each precise command,
+journal suffix, checkpoint and materialized state is checked using canonical
+non-writing replay before advancing the private expected revision. No alternate
+intent/key inputs or original-revision shortcut. The core clock checks the active
+outer scope after blocking dispatch locks; original G admission remains the Stop
+linearization boundary. Later Stop cannot revoke an admitted attempt. Durable Stop
+success requires the existing committed Kill Switch ON attestation; untrusted
+volatile snapshots are fenced without persisting them merely for cleanup.
+
+Scope inspection exposed an optional existing FakePaperHTTP pre-handoff pause
+failure outside the supported Session path: a FakePause timeout before recorded
+gate samples produced zero fake requests but three StorageError reopens. Instead
+of modifying historical replay, Session rejects `before_handoff=FakePause(...)`
+before opening the database and in later context checks. Two permanent regressions
+verify byte-identical pre-open rejection and rejection before dispatch after
+mutation. The same standalone synthetic probe after restriction has zero requests,
+three successful reopens and Kill Switch ON. Transport-lock contention remains
+supported and tested. The underlying optional legacy test mode is not repaired or
+claimed safe by this increment.
+
+Actual verification in the existing locked Python 3.12 environment, without a
+PYTHONPATH override:
+
+- New Owner Session suite: **101 passed**, 3 dependency warnings, 8.36s. Covers
+  scope/Decimal/hash mutations, registry/copy/replay rejection, all nine imported
+  stamp kinds, expiry/rollback/UTC-monotonic disagreement, reentrant callbacks,
+  concurrent runs, Stop before/after G, rearm races and failed Stop persistence.
+- Crash injection before/after prepare/authorize/dispatch START, declarations,
+  admission and BROKER/DONE, plus volatile challenge/issuance/consumption windows:
+  repeated reopening never restores an outer capability or sends automatically.
+  Timeout/malformed outcomes retain canonical cash/fee reservations and uncertainty.
+  These are deterministic in-process interruption tests, not an OS power-loss claim.
+- Relevant pinned/guarded/durable/HTTP/coordination/fake/paper/inventory regression:
+  **1313 passed**, 3 dependency warnings, 64.79s, including legacy replay coverage.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4133 passed**, 2455 dependency warnings, 134.60s. Existing tests unchanged.
+- Ruff lint/format passed (**151 Python files**); `git diff --check` passed.
+
+Socket, HTTPS, credential-loader, .env, wire-exchange and real order transport traps
+guard every new test. Only disposable synthetic databases were used. No existing
+production modules, schema v2, journal grammar/codec, historical replay, canonical
+risk/reservations, SIP, Funds, Contract A/B or historical execution gates changed.
+No authentic broker request/evidence, credential access, real financial/operator
+authority, transport activation, push, PR or merge. Local clock/filesystem/Python
+callbacks and a trusted single Mac/account/database/process remain assumptions;
+no protection against malicious in-process mutation or cross-host clones is claimed.
+See OFFLINE_OWNER_SESSION.md for the exact contract and independent Astra audit
+checklist. Independent review of this new implementation remains pending.
+
 ## PR #28 — complete interrupted-prefix trace validation, 2026-11-09
 
 Continued clean `feature/b3e5-offline-owned-execution` at audited
