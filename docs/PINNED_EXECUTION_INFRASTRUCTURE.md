@@ -155,6 +155,58 @@ broker response remains a supported quarantined outcome; that is distinct from
 an invalid journal marker. Conservative POTENTIALLY_SENT recovery, reservations,
 no-resend behavior, pinned acquisition and the G arbitration mechanism are preserved.
 
+### Complete interrupted-prefix trace verification
+
+Field types, cumulative prefixes and an ordered final timestamp are insufficient:
+an interrupted declaration can otherwise claim Stop observations never made by
+that execution path, or omit/append clock reads without changing the saved state.
+HTTP-v2 therefore verifies the **actual execution prefix** before candidate
+acceptance, recovery writes, durable epoch advancement or public owner return.
+
+The structural pass still validates the entire journal first. Canonical replay
+then processes groups in order. For each marker-bearing interrupted group, a
+separate storeless replica reconstructs the already-verified preceding groups and
+checks their exact state against the pre-command snapshot. It runs the same
+`_invoke`/adapter code using only recorded clocks, Stop observations, admission
+decisions and private HTTP playback. Its clock callback rejects any fresh sample.
+The caller's transport, current thread's live Stop state and live G arbitration
+cannot supply historical evidence.
+
+Each existing barrier compares its complete actual payload/state against the
+recorded marker. At the last committed barrier, **all** clock, Stop, rearm and
+marker queues must be consumed exactly. A private playback-only exception stops
+that disposable replica at this precise boundary, before response validation or
+exception cleanup can obscure the boundary state. Reaching a different branch,
+denying early, exhausting a queue or leaving samples unconsumed rejects the
+history. Only after this proof may the existing canonical interrupted recovery
+restore state and apply its conservative outcome. No sample-count table or second
+financial/lifecycle engine is introduced.
+
+| Persisted prefix | Required proof |
+| --- | --- |
+| START only, any supported command | No Stop/clock arrays are encoded here; invented fields fail the closed grammar. No unrecorded command effects are inferred. Original conservative restart rules apply |
+| prepare PREPARED | Actual readiness/risk/acceptance path must reach that barrier with exact state and consumed samples |
+| dispatch declaration | Actual claim/clock/ownership path must reach the first barrier; Stop samples from later checks cannot be inserted here |
+| dispatch admission | Actual final readiness/authorization checks consume the recorded clock/Stop sequence before the recorded G decision; an impossible Stop observation cannot reach admission |
+| dispatch or refresh BROKER | Actual submit/query playback, acquisition sample, projection and observation barrier must match, including receipt restoration when applicable |
+| INTERRUPTED | Validate the original represented prefix before applying its canonical recovery state; older interrupted groups are checked in order, not trusted solely because later records exist |
+| DONE, all supported commands | Existing complete command replay must consume every recorded queue and reproduce exact outcome/state |
+
+No uniform Stop count is assumed: for example, a legal G-before-C Stop registration
+can deny admission while the last sampled Stop value is false. The recorded G
+decision is replay input, not re-derived from today's control state. This contract
+does not authenticate that input or reconstruct unrecorded Stop registrations.
+Clock order follows actual program consumption, including supported fail-closed
+outcomes; it is not a claim of real broker/local clock synchronization.
+
+The verifier never writes or returns its private owner/handles. Earlier interrupted
+groups need not recursively spawn more verifiers when reconstructing a previously
+validated prefix; the primary ordered replay has already checked them. Additional
+prefix reconstruction costs time/memory as interrupted history grows. Existing
+source-size/acquisition limits remain enforced and are not extended; sufficiently
+long histories may fail closed. Work after the last persisted barrier remains
+unproved, so unknown sends retain reservations and never trigger blind retries.
+
 | Last committed facts | Recovery |
 | --- | --- |
 | No dispatch declaration | Canonical rules; never invent handoff evidence |

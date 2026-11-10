@@ -1,5 +1,6 @@
 """Offline HTTP profile v2: versioned stop/handoff arbitration, canonical reservations."""
 
+from collections import deque
 from dataclasses import replace
 from datetime import datetime
 from threading import local
@@ -15,6 +16,7 @@ from alphaforge.paper.fake_models import (
     Transmission,
     check,
 )
+from alphaforge.paper.fake_transport import FakeFailure
 from alphaforge.paper.http_coordination import (
     FakePaperHTTP,
     HTTPPaperCoordinator,
@@ -60,6 +62,10 @@ def _trace(value, name, kind):
     if kind is datetime:
         for at in items:
             utc(at)
+
+
+class _PrefixComplete(BaseException):
+    """Private playback-only boundary: never a transport or journal outcome."""
 
 
 def _group(start, markers, ending, state_fields):
@@ -183,9 +189,10 @@ class _GuardedHTTPCore(_HTTPCore):
         # Preflight the ENTIRE relevant history before inherited replay consumes
         # even a valid prefix. Pinned startup then performs storeless semantic
         # replay/tail validation before accepting any writable baseline.
-        cursor = 0
+        cursor, groups = 0, []
         fields = set(self._snapshot())
         while cursor < len(entries):
+            began = cursor
             kind, start = entries[cursor]
             check(type(kind) is str and kind == "START")
             cursor += 1
@@ -196,7 +203,57 @@ class _GuardedHTTPCore(_HTTPCore):
             ending = entries[cursor] if cursor < len(entries) else None
             _group(start, markers, ending, fields)
             cursor += ending is not None
-        return super()._replay(entries)
+            groups.append((began, cursor))
+        for began, ended in groups:
+            self._preceding_entries = entries[:began]
+            pending = super()._replay(entries[began:ended])
+            if pending is not None:
+                return pending
+        return None
+
+    def _barrier(self, kind, **fields):
+        super()._barrier(kind, **fields)
+        if getattr(self, "_verify_to_barrier", False) and not self._markers:
+            # Check at the exact recorded boundary, before exception cleanup can
+            # alter the disposable replica. Every sample must have been consumed.
+            check(not self._clock_queue and not self._stop_queue and not self._rearm_queue)
+            self._prefix_complete = True
+            raise _PrefixComplete()
+
+    def _verify_interrupted_prefix(self, start, markers):
+        """Run the actual command to its final committed barrier, in memory only.
+
+        Earlier groups have already passed this check in order. Reconstruct them
+        with the canonical replay, without recursively repeating their verifiers.
+        No live clock, control decision, caller transport, store or owner escapes.
+        """
+
+        def no_clock():
+            raise StorageError()
+
+        replica = type(self).__new__(type(self))
+        replica._initialize_memory(self._binding, no_clock)
+        replica._prefix_playback = True
+        replica._load_history(self._header, self._preceding_entries, self._snapshot())
+        replica._start_trace()
+        last = markers[-1][1]
+        replica._clock_queue = deque(last["clocks"])
+        replica._stop_queue = deque(last["stops"])
+        replica._rearm_queue = deque()
+        replica._markers = markers.copy()
+        broker = [p for k, p in markers if k == "BROKER"]
+        response = _response_value(broker[0]["response"]) if broker else FakeFailure.TIMEOUT
+        replica._adapter._transport = replica._playback_transport(response, broker)
+        replica._verify_to_barrier = True
+        replica._prefix_complete = False
+        try:
+            replica._run(start["command"], start["args"])
+        except _PrefixComplete:
+            check(replica._prefix_complete)
+            return
+        # Returning early, denying at an impossible Stop sample, or exhausting a
+        # queue before reaching the recorded barrier cannot validate that history.
+        check(False)
 
     def _dispatch_scope(self, args, *, declaration=True):
         check(type(args[0]) is str and type(args[1]) is int and args[1] > 0)
@@ -320,6 +377,8 @@ class _GuardedHTTPCore(_HTTPCore):
 
     def _apply_interrupted(self, start, markers):
         _group(start, markers, None, set(self._snapshot()))
+        if markers and not getattr(self, "_prefix_playback", False):
+            self._verify_interrupted_prefix(start, markers)
         dispatch = start["command"] == "dispatch"
         if dispatch:
             # Even a START-only tail must name an actually issued handle/order.

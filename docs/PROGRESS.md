@@ -1,5 +1,68 @@
 # Progress
 
+## PR #28 — complete interrupted-prefix trace validation, 2026-11-09
+
+Continued clean `feature/b3e5-offline-owned-execution` at audited
+`4826a31e45d0cf1f9af2bbd7197cf0ff43a2d54d`. The user reported one remaining Medium
+after independent review; the earlier declaration/marker fixes remain intact.
+
+Before modifying production code, six independent synthetic probes demonstrated
+acceptance of semantically invalid traces: impossible declaration Stop, impossible
+admission Stop, missing admission Stop, missing admission clock, extra declaration
+clock and extra admission Stop. Each rehashed history with a matching external
+anchor passed candidate acceptance, appended INTERRUPTED/START/DONE, advanced epoch
+1 to 2 and changed database bytes. All six new rejection tests failed on the old
+commit. Root cause: manual interrupted restoration checked types/prefixes/last time
+without executing the command to prove exact trace consumption.
+
+HTTP-v2 now performs non-mutating execution-prefix verification before canonical
+interrupted recovery. Structural grammar checks remain first; canonical replay
+processes groups in order. A private storeless replica reconstructs the already-
+verified preceding history and runs the same command/adapter using recorded clocks,
+Stops, admission decisions and private HTTP playback. At the final committed
+barrier, exact payload/state and complete queue consumption are required. A private
+playback-only exception captures that boundary before cleanup can obscure it.
+Earlier branch exit, impossible Stop, missing samples or unused samples rejects
+the history before pinned candidate acceptance, recovery writes or owner return.
+
+No new persistence format, sample-count table, financial ledger or lifecycle rules.
+START-only tails have no persisted trace arrays; only their existing closed framing
+and conservative restart semantics apply. DONE uses canonical complete replay.
+Older INTERRUPTED groups are validated in order; a later restart cannot mask them.
+Already-validated groups are reconstructed without recursively spawning duplicate
+verifiers. The verifier cannot read a fresh clock or use live G decisions to justify
+history. Its private playback handles/owners are never published or persisted.
+
+After repair, the same six standalone probes all returned StorageError with zero
+candidate promotions, zero recovery appends and byte-identical source databases.
+Permanent rejection tests also preserve complete database/sidecar manifests and
+caller request history. Earlier malformed declaration regressions still pass.
+
+Actual verification in the existing locked Python 3.12 environment, no PYTHONPATH
+override:
+
+- **95 new cases** in test_guarded_traces: all 10 supported commands' DONE traces,
+  START-only boundaries, prepare/dispatch-declaration/admission/BROKER/query prefixes,
+  missing/extra/impossible and correlated trace mutations, earlier INTERRUPTED groups,
+  repeated recovery, multiple interrupted queries, advancing/reordered clocks,
+  denied admission with a false sampled Stop, distinct startup clock, preserved
+  journal prefixes, no caller transport use and conservative reservations.
+- Relevant paper/fake/durable/coordination/HTTP/pinned/inventory regression:
+  **1212 passed**, 3 dependency warnings, 55.23s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4032 passed**, 2453 dependency warnings, 125.97s. Existing tests unchanged.
+- Ruff lint/format passed (**146 Python files**); `git diff --check` passed.
+
+Only guarded_http production code changed. Pinned lease/anchor acquisition, shared
+G arbitration, schema/codec, legacy profiles, canonical risk/reservations and
+execution/Kill Switch gates are unchanged. No broker requests, credentials/.env,
+actual trading databases, network enablement, push, PR or merge. Unknown outcomes
+retain reservations without blind resubmission. Additional prefix reconstruction
+cost grows with interrupted history; existing bounded startup limits still apply
+and may reject long histories. Source authenticity, unrecorded work after the last
+barrier and real broker clock/fencing guarantees remain unproved. Independent Astra
+High review of the exact new commit remains required; no re-approval is claimed.
+
 ## PR #28 — strict HTTP-v2 recovery marker remediation, 2026-11-09
 
 Continued `feature/b3e5-offline-owned-execution` from audited
