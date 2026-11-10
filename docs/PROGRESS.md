@@ -1,5 +1,94 @@
 # Progress
 
+## PR #31 — default-deny Paper GET provenance admission, 2026-11-10
+
+Verified local main, origin/main and GitHub main at
+`f33f2864eeb8e7e6e92c92faa41470806a0af5b9`, clean worktree and merged PR #30 with
+exact head `9065cd2a85d405d6fbbc331d24021e358e90f74b`. Created independent branch
+`feature/pr31-paper-get-provenance` from that baseline. This increment has developer
+verification only; no independent Astra PASS is claimed for the new implementation.
+
+Added two isolated modules: get_provenance_models.py and get_provenance.py.
+DeclaredGETRegistration v1 is explicitly caller-controlled. It reuses the complete
+existing RecoveryLookupContext for exact Paper account, credential label/generation,
+session/time limits, request/order and local owner/database/journal binding.
+The new assessment reuses PR #30's strict report validation and original collector's
+private-response reconstruction/currentness, never a new parser or collection.
+
+Valid imported data or data without the original collector remains UNVERIFIED.
+A successful original synthetic collector recheck yields AUTHORITY_UNAVAILABLE:
+there is no protected issuer, credential/session authority, independent revocation
+source or authenticated-provenance success path. All diagnostics permanently expose
+authenticated/trading_authorized/retry_authorized/durably_confirmed=false. No READY,
+MATCHED, financial report or existing controlled bundle can be promoted by this API.
+Its scope is one client-order-ID lookup, never complete account inventory.
+
+Malformed models/endpoint/types, context substitutions, stale/rollback evidence,
+unknown/revoked declarations and a changed process reject fail-closed. A final OS
+PID check follows assessment construction. Original fork-safe collector behavior
+remains intact. Copies remain data; without the original collector, hashes do not
+prove issuance. Replaying stale ACTIVE claims cannot establish real revocation:
+even a matching offline receipt still stops at unavailable authority. No result
+is a reusable currentness/authentication certificate or execution capability.
+
+Added 102 synthetic adversarial tests without modifying existing tests. They cover
+fabricated issuer/source labels, authority/credential/transport injection attempts,
+changed credential/session/account/order/owner/journal context, local/declared
+revocation, exact expiry, clock rollback, nested type substitutions, changed raw
+bytes/account with recomputed digest, report copies/new collectors, 404/timeout,
+malformed/incomplete responses, interruption, actual parent/child reuse and a fork
+during assessment. Tests trap network, credential loading/.env, SQLite/durable open,
+real wire/POST, Owner Session/rearm/permit creation and core submission. No broker,
+credential, real trading database or actual order was accessed.
+
+Documented the three separate trust levels and future protected runtime dependency
+in PAPER_GET_PROVENANCE.md and linked it from PAPER_EXECUTION_DESIGN.md. The scope
+stops at this safe default-deny interface. No authority registry/service, IPC/signing
+scheme, credential deployment, new collector, durable recovery, journal/schema,
+reservation/risk/financial/authorization changes or real GET/POST activation.
+Contract A/B, SYNTHETIC, SIP, Kill Switch, Owner Session, One-Time Permit, pinned
+writer, Stop/Handoff, disabled HTTP and historical execution gates are unchanged.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, using
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency or PYTHONPATH workaround.
+Pytest uses this exact environment prefix and flags:
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_get_provenance.py
+```
+
+- Focused (also `-x`): **102 passed**, 1 dependency warning, 1.75s.
+- Related: **2142 passed**, 338 dependency warnings, 75.91s; same interpreter,
+  environment and flags with these exact paths:
+
+```text
+tests/test_get_provenance.py tests/test_recovery_get.py tests/test_recovery_get_process.py
+tests/test_controlled_get.py tests/test_alpaca_readonly.py tests/test_get_compatibility.py
+tests/test_market_evidence.py tests/test_evidence_bridge.py tests/test_readiness.py
+tests/test_financial_evidence.py tests/test_financial_trust.py tests/test_owner_session.py
+tests/test_owner_session_safety.py tests/test_http_coordination.py tests/test_guarded_traces.py
+tests/test_durable_execution.py tests/test_coordination.py tests/test_paper_spending_cap.py
+```
+
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4554 passed**, 2460 dependency warnings, 165.23s. No warnings were suppressed.
+- `ruff check .` and `ruff format --check .` passed; **165 files already formatted**.
+  `git diff --check` passed. Existing tests were not deleted, skipped or weakened;
+  only actual fork-specific tests have the existing platform-availability skip.
+
+Independent Astra High review should challenge false authority, raw/nested report
+mutations, copied/replayed declarations and stale revocation claims, actual fork
+boundaries and whether diagnostic serialization could be mistaken for permission.
+Protected credential/source binding, authoritative revocation and real authenticated
+acquisition remain external prerequisites, not proven by offline test counts.
+Local commit only; no push, PR creation, merge or real Paper execution authorization.
+
 ## PR #30 — fork-safe recovery GET currentness repair, 2026-11-10
 
 Verified clean branch `feature/pr30-offline-recovery-get` at audited

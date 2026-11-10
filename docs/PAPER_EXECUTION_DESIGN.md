@@ -1,5 +1,17 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## PR #31 default-deny GET provenance boundary
+
+The isolated [GET provenance admission contract](PAPER_GET_PROVENANCE.md) separates
+caller declarations, collector-originated synthetic receipts and authenticated
+Broker provenance. It reuses PR #30's exact lookup report and same-collector
+reconstruction only. A successful offline recheck ends at AUTHORITY_UNAVAILABLE;
+imported/caller evidence stays UNVERIFIED. No protected credential/session issuer,
+authenticated acquisition, production activation or new receipt collector exists.
+Existing GET, financial, readiness and reconciliation reports gain no authority.
+Future protected runtime/source/revocation requirements are documented separately
+from implemented offline checks. All execution and durable recovery gates remain.
+
 ## PR #29 offline orchestration boundary
 
 The bounded offline Owner Session/challenge/outer permit layer now reuses PR #28's
