@@ -1,5 +1,18 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## PR #27 controlled GET binding boundary
+
+The offline collector reuses existing GET clients/parsers and Evidence Bridge,
+with internal scripted responses only. Versioned context and retained receipt
+facts establish synthetic acquisition consistency, never authenticated origin or
+credential authority. There is no protected production session/credential issuer,
+new GET opt-in, financial admission or execution capability. Report currentness
+requires the same volatile collector instance and actual unmodified content;
+missing financial/local/activity coverage remains missing. Real evidence admission
+and owner handoff remain separate work. See the
+[controlled GET contract](CONTROLLED_GET_EVIDENCE.md). Existing execution,
+settlement, SIP, SYNTHETIC and disabled transport boundaries are unchanged.
+
 ## B3-E5 Paper simulated spending boundary
 
 Contract B (`paper_simulated_spending_cap_v1`) is implemented only as an offline

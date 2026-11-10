@@ -1,5 +1,67 @@
 # Progress
 
+## PR #27 — controlled offline Paper GET binding, 2026-11-09
+
+Verified clean main/origin/main and GitHub main at
+`4bd750087b0a3779baa9f08cccac77cc6425d0fe`, merged PR #26, and successful main CI
+[42622047827](https://github.com/liltonyli/AlphaForge/actions/runs/42622047827).
+Created local `feature/b3e5-controlled-get-evidence` from that baseline.
+
+Added controlled_get and controlled_get_models, without modifying existing clients,
+financial/readiness/risk contracts, inventory, transport or execution code. Frozen
+schema-v1 context binds account/Paper origin, opaque credential-context identity
+and epoch/expiry claims, session, exact intent/ReadinessPolicy, contract versions,
+six GET scopes, feed/clock basis and pagination. Only authored scripted responses
+are accepted; owned existing read-only/market clients use a concrete internal
+script transport and synthetic parser placeholders, never a credential loader or
+wire backend. No public network activation, URL/transport injection or CLI exists.
+
+Receipts preserve exact actual synthetic GET requests, context identities,
+acquisition times/statuses/faults and raw hashes. Existing parsers preserve broker
+IDs, Decimal values, lifecycle and original market nanosecond strings. Orders use
+unfiltered OPEN cursor traversal; page/response ID conflicts, truncation, later
+failures, scope/session substitutions, extra responses and inconsistent account
+brackets cannot publish a complete bundle. Supported existing positions/orders
+remain observed but block existing Readiness. Empty pages do not establish activity
+coverage, settlement or account-wide consistency. Market account association is a
+configured context claim, not broker-signed identity.
+
+The Bridge always receives IMPORTED_UNVERIFIED plus missing fees/funds/local;
+activity/liability coverage remains explicitly missing. No Contract A/B conversion,
+policy approval, operator permit, SQLite operation or Kill Switch change. Successful
+bounded capture is COLLECTED_UNVERIFIED, not execution readiness or reconciliation.
+Same-instance currentness validates the actual runtime graph and retained issued
+digest/instance namespace, checks expiry and monotonic evaluation, and rejects
+mutations/recomputed caller hashes/replaced collectors. Single-use collection and
+local revocation are volatile simulations, not an external authority or durable
+replay/fencing service. Caller-created labels or complete fake contexts remain
+unauthenticated. Trusted clock callbacks are not sandboxed Python.
+
+Actual verification in the existing locked Python 3.12 environment without a
+PYTHONPATH override:
+
+- **97 new adversarial cases**, with socket/DNS/HTTP/credential/storage/execution
+  traps: offline defaults, exact requests, pagination, identity/context confusion,
+  API errors, missing activity coverage, unsupported holdings, source/feed/clock
+  ambiguity, raw nanoseconds, expiry/rollback/duration boundaries, delayed mapping/
+  validation/hash publication, nested mutations, forged contexts, collector replay,
+  revocation, concurrency, redaction and no permit/network activation.
+- Relevant GET/market/Bridge/Readiness/financial/spending regression:
+  **1320 passed**, 332 dependency warnings, 10.99s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3714 passed**, 2451 dependency warnings, 108.17s. Existing tests unchanged.
+- Ruff lint/format passed (**138 files**); diff checks passed.
+- A separate in-memory probe with network/credential/SQLite traps observed OFFLINE
+  default, 10 coherent synthetic GET receipts without authority, rejection of an old
+  report by a replacement collector, rejection of report mutation, and INVALID for
+  a mixed-session response. No broker request or authentic account data was used.
+
+No push, PR, merge, credentials/.env access, actual trading DB access or Alpaca call.
+Independent Astra High review of the exact local revision remains required.
+Protected production acquisition/credential/revocation authority, authentic GET
+compatibility, financial source/coverage authority and local owner handoff remain
+unimplemented prerequisites. Passing this offline contract grants no real GET/POST.
+
 ## PR #26 — explicit activity coverage and local span remediation, 2026-11-09
 
 Started from clean audited commit `9692a6e21d5b54c8640e6c1a6182f0c260756775`
