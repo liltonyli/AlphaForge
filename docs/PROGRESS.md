@@ -1,5 +1,94 @@
 # Progress
 
+## PR #29 — detached response-allocation snapshots, 2026-11-09
+
+Started clean `feature/b3e5-offline-owner-session` at audited
+`8f82b47831f40b13da8114f647c251e748862d26`; main, origin/main and merge base remain
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. The user reports that independent
+revalidation passed the previous cross-attachment High and found this Medium alias
+defect. No new independent implementation approval is claimed.
+
+Before production edits, new POST and GET regressions both failed: after successful
+allocation, object.__setattr__ replaced the caller's original reply.body. Broker ID
+77777777-7777-4777-8777-777777777777 and the replacement raw hash appeared in parsed
+HTTP evidence, the BROKER journal state and checkpoint. Both failed assertions
+expected the allocation-time body. Synthetic temporary databases and existing
+socket/credential/.env/real-HTTP traps were active. Before log:
+`/private/tmp/alphaforge-pr29-snapshot-before.log` (**2 failed**, 0.95s).
+
+Only `http_coordination.py` changes in production. A small _response_snapshot
+function reconstructs exact HTTPReply(status, body) or HTTPFault(code,
+potentially_sent) values before script_for acquires M. Immutable atoms may be
+shared, but no caller wrapper/dictionary is retained. Fault construction reuses
+its original validator. HTTPReply's malformed immutable built-in scalar fixtures
+remain unchanged for the existing parser; no JSON parsing, normalization, coercion,
+generic copy/serialization hooks or extra body copy. Unsupported containers,
+subclasses, arbitrary field objects and incomplete models reject before publication.
+The existing parser still enforces response size and semantic limits.
+
+Under M, script_for rechecks the exact registered slot, current attachment/owner
+generation, ACTIVE lifecycle and RESERVED allocation before publishing snapshot
+plus QUEUED state. Close, claim and another producer winning during construction
+cannot be overwritten. Failures leave no partial QUEUED state. Snapshot construction
+and fault validation are tested outside both M and G. Capability identities,
+registration, claim/delivery/replay paths and all financial rules remain unchanged.
+
+The same two original probes now pass without re-enqueue: consumed broker ID
+33333333-3333-4333-8333-333333333333, raw hash, typed evidence, BROKER history and
+checkpoint all refer to the allocation-time body. The caller remains modified
+exactly as the test left it; the implementation never rewrites it. Another account's
+slot, database bytes and cash/fee reservations remain unaffected.
+
+Actual environment: Python **3.12.16**, Ruff **0.17.4**, existing locked environment
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency setup or network required.
+All pytest commands run with PYTHONPATH/PYTHONHOME unset, PYTHONDONTWRITEBYTECODE=1,
+PYTHONNOUSERSITE=1, MPLBACKEND=Agg, MPLCONFIGDIR=/tmp/alphaforge-matplotlib and TZ=UTC.
+Focused command (the original before/after probes use the same command with `-s`):
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_http_response_snapshots.py
+```
+
+- Original after-fix probes: **2 passed**, 3 dependency warnings, 1.18s.
+- New snapshot tests: **41 passed**, 3 dependency warnings, 2.64s. Includes status
+  and all valid fault code/sent combinations, exact malformed/oversize payloads,
+  repeated use of one caller input, unsupported mutable/nested objects and poison
+  hooks, missing/invalid models, constructor failure, close/claim/producer races,
+  and another thread acquiring M/G during construction/validation.
+- Related regression: **1444 passed**, 3 dependency warnings, 73.95s. Same interpreter
+  and pytest flags, with the exact paths:
+
+```text
+tests/test_http_response_snapshots.py tests/test_http_response_slots.py
+tests/test_transport_attachment_lifecycle.py tests/test_owner_session.py
+tests/test_owner_session_safety.py tests/test_guarded_handoff.py
+tests/test_guarded_markers.py tests/test_guarded_traces.py tests/test_pinned_execution.py
+tests/test_http_coordination.py tests/test_coordination.py tests/test_durable_execution.py
+tests/test_fake_execution.py tests/test_reconciliation.py tests/test_order_http.py
+```
+
+- Full command: same environment prefix, plus
+  UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR and
+  UV_CACHE_DIR=/tmp/alphaforge-uv-cache, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`.
+- Full regression: **4291 passed**, 2460 dependency warnings, 154.44s. Warnings
+  were not suppressed; log `/private/tmp/alphaforge-pr29-snapshot-full.log`.
+- `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff check .`,
+  `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff format --check .`, and
+  `git diff --check` passed; **156 Python files** formatted. No existing tests or
+  assertions were edited, skipped or weakened.
+
+Guarantee: caller-side changes after successful allocation do not affect the
+snapshot. No general atomic snapshot under concurrent reflective input mutation,
+protection against private-state mutation, authentication or new execution authority.
+No schema/codec/grammar, Slot/Attachment isolation, permit, pinned writer, G decision,
+reservation/risk, Contract A/B, SYNTHETIC/SIP or real HTTP activation changes.
+No broker requests, credentials, real account databases, push, PR or merge.
+The new commit must return to the independent Astra High review for acceptance.
+
 ## PR #29 — attachment-scoped synthetic response lifecycle, 2026-11-09
 
 Verified clean `feature/b3e5-offline-owner-session` at

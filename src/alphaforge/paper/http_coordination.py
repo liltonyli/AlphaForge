@@ -75,6 +75,29 @@ def _exchange_value(record):
     return record.exchange if type(record) in _ATTEMPT_TYPES else record
 
 
+def _response_snapshot(reply: HTTPReply | HTTPFault) -> HTTPReply | HTTPFault:
+    """Detach caller-owned wrappers without parsing or copying capabilities.
+
+    Model fields contain immutable atoms only. Keep malformed built-in scalar
+    fixtures unchanged for the existing parser; containers, subclasses and
+    arbitrary objects have no snapshot contract. No deepcopy/serialization hooks.
+    This does not promise atomic reads during concurrent reflective mutation.
+    """
+    check(type(reply) is HTTPReply or type(reply) is HTTPFault)
+    try:
+        if type(reply) is HTTPReply:
+            status, body = reply.status, reply.body
+            atoms = (type(None), bool, int, float, str, bytes)
+            check(
+                any(type(status) is kind for kind in atoms)
+                and any(type(body) is kind for kind in atoms)
+            )
+            return HTTPReply(status, body)
+        return HTTPFault(reply.code, reply.potentially_sent)
+    except AttributeError:
+        check(False)  # Incomplete model: fixed safe rejection, no partial publication.
+
+
 class FakePaperHTTP(FakeExecutionTransport):
     """Controlled test seam: exact scripted replies, no callable/URL/credential input.
 
@@ -468,15 +491,15 @@ class FakePaperHTTP(FakeExecutionTransport):
         return allocation
 
     def script_for(self, slot: ResponseSlot, reply: HTTPReply | HTTPFault) -> None:
-        """Assign one authored value to one existing allocation, never a pool."""
-        check(type(reply) in (HTTPReply, HTTPFault))
+        """Publish a detached value snapshot to one still-unassigned allocation."""
+        snapshot = _response_snapshot(reply)  # Construct/validate outside M and G.
         with self._session_guard:
             check(type(slot) is ResponseSlot and slot in self._slots, FakeCode.OWNERSHIP)
             adapter = self._slots[slot].binding.adapter
             self._attachment(adapter._http_attachment, adapter)  # ACTIVE only for enqueue.
             allocation = self._slot(slot, adapter)
             check(allocation.state is ResponseState.RESERVED, FakeCode.CONFLICT)
-            allocation.reply, allocation.state = reply, ResponseState.QUEUED
+            allocation.reply, allocation.state = snapshot, ResponseState.QUEUED
 
     @property
     def response_slots(self) -> tuple[ResponseSlotView, ...]:

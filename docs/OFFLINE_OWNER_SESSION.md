@@ -82,6 +82,31 @@ transport.script_for(slot, synthetic_reply)
 # Existing readiness, permit, authorization and dispatch gates still apply.
 ```
 
+`script_for` constructs a transport-private response value **before acquiring M**.
+HTTPReply snapshots both status and the exact raw body; HTTPFault snapshots code
+and potentially_sent using the existing fault validator. A fresh wrapper breaks
+the caller's mutable object alias. Exact immutable bytes/scalars/HTTPCode members
+may be reused; no Slot, Attachment, Owner, Permit or Transport is copied. Parsing,
+raw-response hashing, broker evidence and journal results all use this one snapshot.
+The caller's original object is never modified or read again at consumption.
+
+HTTPReply's existing malformed built-in scalar fixtures (None/bool/int/float/str/
+bytes) remain uncoerced for the original parser to reject where appropriate.
+Raw JSON is not parsed, normalized or reserialized at allocation. Existing parser
+size/semantic limits remain in force, including oversized-byte negative fixtures.
+Containers, bytearray/memoryview, subclasses and arbitrary field objects have no
+snapshot contract and reject before publication without invoking copying or
+serialization hooks. Invalid HTTPFault fields fail the existing constructor's
+validation; incomplete/unsupported models reject with the fixed snapshot error.
+
+Only after snapshot construction succeeds does M revalidate exact slot membership,
+current attachment generation/ACTIVE state, owner binding and RESERVED state, then
+publish the snapshot and QUEUED state together. Close, claim or another producer
+winning during construction prevents publication; no overwrite or requeue. Failed
+construction leaves the allocation unchanged. This guarantees independence after
+successful return; it does not promise an atomic view under concurrent reflective
+input mutation, or protection against arbitrary access to private transport state.
+
 The concrete response model lives in `http_response_slots.py`; it is volatile and
 has no journal codec tag. Each identity-registered ResponseSlot has one immutable
 binding: transport object, opaque attachment, exact adapter/core, full canonical
@@ -110,9 +135,9 @@ it cannot skip to a later QUEUED reply. If no slot exists, a new empty slot is
 reserved for that attempt. A denied attempt retires its selected allocation without
 HTTP submission. Repeating dispatch uses the existing stable result, never another
 POST. Sequential identical GETs require distinct slots and result identities.
-An immutable authored HTTPReply value may be used to author multiple slots; those
-are distinct allocations. Single-claim applies to allocation identity, not byte
-uniqueness or Python identity of the authored payload value.
+The same authored HTTPReply input may be used for multiple slots; each call fixes
+its own values at allocation. Single-claim applies to allocation identity, not byte
+uniqueness or Python identity of the caller's input.
 
 Before retaining broker facts, the adapter verifies live registration, bound
 request fields/digest, slot record identity and the exact issued result object.
