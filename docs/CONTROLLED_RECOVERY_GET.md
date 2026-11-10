@@ -145,8 +145,8 @@ A caller lying about all current inputs can create a consistent unverified simul
 this API does not authenticate journal tips, reviewer/credential provenance or revocation
 freshness. Equal copies of a legitimate report are data, not identity capabilities.
 
-A collector is **process/thread confined**, rejects reentrant GET collection and
-introduces no shared ownership locks. Its constructor captures `os.getpid()` directly,
+A collector is **process/thread-instance confined**, rejects reentrant GET collection
+and introduces no shared ownership locks. Its constructor captures `os.getpid()` directly,
 before input validation. There is no caller-provided process identity or automatic
 PID adoption. An inherited collector rejects collection as INVALID and currentness
 as false in a forked child, before parsing or clock callbacks; inherited local
@@ -164,6 +164,26 @@ and serialization are explicitly rejected; reports remain transferable unverifie
 data, not transferable currentness capabilities. This is not distributed ownership,
 cross-process revocation, PID-namespace coordination or protection against arbitrary
 private-state mutation by in-process Python code.
+
+The constructor also retains a strong reference to the actual originating
+`threading.current_thread()` object. Ownership requires that exact object to be
+the current thread and still alive; a recycled numeric thread identifier is never
+sufficient. Only the real main-thread singleton and exact standard `Thread`
+instances are supported. Dummy/foreign threads and custom Thread subclasses reject
+before copying supplied context or sampling clocks; overridden/unreliable lifecycle
+methods are not accepted as ownership evidence.
+
+Process and thread-instance/liveness checks cover construction completion,
+collect/currentness/revoke entry, clock samples, response reconstruction and the
+terminal publication/currentness gate. Only the original live owner clears its
+in-flight bookkeeping in exception/finally cleanup. A foreign context cannot clear
+that state or revoke the collector. Same-owner clock errors/interruption preserve
+the existing failure and irreversible single-attempt behavior. Owner loss during
+an operation leaves no new usable proof; inherited/forked state cannot be adopted.
+After the creating thread exits, retain the report only as unverified data and use
+a new collector for a later thread's explicit collection. No continuing ownership
+or validity lease is promised after return. These checks rely on the supported
+stdlib threading runtime, not protection against arbitrary in-process monkeypatching.
 
 A restart/new collector has no prior volatile
 proof. Even after an explicit fresh collection, its different issuer namespace
@@ -211,3 +231,8 @@ not an independent Astra approval or permission for real Paper execution.
 Fork probes execute in fresh single-threaded subprocesses with bounded child
 cleanup and network/credential/SQLite/POST traps. Only fork-specific cases skip
 on platforms without `os.fork()`; ordinary collector and serialization tests run.
+Thread probes use bounded real workers with a controlled equal-numeric-ID seam,
+including exited and active owners, sequential lifetimes and publication failures.
+A real `_thread`/DummyThread probe runs in a fresh bounded subprocess so its dummy
+registration cannot pollute the parent test process. No new thread-authority token,
+global registry or authenticated collector is introduced.

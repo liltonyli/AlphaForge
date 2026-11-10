@@ -1,5 +1,88 @@
 # Progress
 
+## PR #32 — recovery GET thread-instance lifecycle repair, 2026-11-10
+
+Verified clean main, local HEAD, origin/main and merge base at
+`a70c164a80eb8cdb5ccd852bd8658734842aec4e`; created independent branch
+`feature/pr32-recovery-get-thread-lifecycle`. This is a bounded local repair for
+the PR #31 Low tracked by Issue #32, pending independent Astra re-review. No new
+independent audit approval or authenticated Broker evidence is claimed.
+
+Before editing production code, two real-worker probes reproduced the weakness
+with distinct Thread objects and an equal numeric-ID seam in recovery_get only
+(threading internals remained unchanged). Both OBSERVED_UNVERIFIED and NOT_FOUND
+reports returned currentness=True from a later thread after the owner exited.
+Actual OS/Python identifiers also reused in that run: 6153646080 for both workers.
+The two regression tests failed before repair (0.60s). After repair the same probes
+returned False for both reports (0.33s), with distinct objects and actual reused
+identifier 6178729984. Tests do not depend on obtaining real identifier reuse.
+
+Only recovery_get.py changes production behavior. The collector retains the actual
+originating Thread object, not a numeric ident. Ownership requires object identity,
+supported runtime type and is_alive(), with PID checks first at operational gates.
+Exact standard Thread instances and the real main-thread singleton are supported;
+dummy/foreign threads and custom subclasses reject before context copying/clocks.
+Constructor completion, collect/is_current/revoke, injected clock returns,
+reconstruction, final publication and cleanup all check the same ownership rule.
+Foreign contexts never clear the original owner's in-flight state. Ordinary
+same-owner failure cleanup, single-use consumption and existing failure outcomes
+remain unchanged. No new locks, thread token, registry, authority or journal format.
+
+Added 27 permanent tests in test_recovery_get_threads.py without modifying existing
+tests: original successful/404 reproductions; active cross-thread use with equal
+numeric IDs; exited/uncollected owners; four sequential later lifetimes; explicit
+new-thread collection; same-object-but-dead liveness rejection; main/worker use,
+revocation and expiry; custom/unsupported contexts; an actual foreign DummyThread
+in an isolated process; caller-token rejection; owner changes at construction,
+sampling, validation/publication and cleanup; clock/publication exceptions and
+interruptions; and attempted revocation from a clock callback's other worker.
+Queue/Event synchronization and bounded joins/subprocess cleanup avoid ID-reuse
+timing dependence and unbounded workers. Existing real-fork, fresh-child, collector
+copy/deepcopy/pickle, evidence tampering and non-authority regressions remain intact.
+
+No source change to provenance models/admission, request/response parsing, source
+trust, account/order binding, durable execution, SQLite, reservations, risk, permits,
+Kill Switch, real transport or historical gates. AUTHORITY_UNAVAILABLE, UNVERIFIED
+and all permanently false authentication/authorization flags remain. New lifecycle
+tests use synthetic fixtures with network/credential/.env/SQLite/permit/submission
+traps. Existing regression suites also use synthetic temporary databases. No broker
+credentials, real GET/POST or actual transaction database was accessed.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4** and
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency changes or PYTHONPATH workaround.
+All pytest commands use this environment prefix and flags:
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider
+```
+
+- Original two probes also used `-s`, with only the initial two cases in
+  tests/test_recovery_get_threads.py: **2 failed** before, **2 passed** after.
+- Focused also used `-x`, with tests/test_recovery_get_threads.py,
+  tests/test_recovery_get.py, tests/test_recovery_get_process.py and
+  tests/test_get_provenance.py: **290 passed**, 3 dependency warnings, 11.83s.
+- Relevant: **2169 passed**, 338 dependency warnings, 76.38s; the same exact
+  18-path relevant regression from the PR #31 entry below, prefixed with
+  tests/test_recovery_get_threads.py.
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4581 passed**, 2460 dependency warnings, 166.98s. Warnings were not suppressed.
+- `ruff check .`, `ruff format --check .` and `git diff --check` passed;
+  **166 files already formatted**. Existing assertions and tests are unchanged.
+
+The strong Thread reference retains identity until collector disposal; it is not
+an external authority, cross-process ownership/revocation service or defense against
+malicious private-state/threading-runtime mutation. Thread subclasses and foreign
+runtime contexts remain unsupported. The repair does not authenticate Alpaca and
+does not implement the future protected collector. Independent review should focus
+on equal-ID different-object rejection, creator-thread liveness, dummy contexts,
+publication/cleanup ordering and preservation of fork/non-authority boundaries.
+Local commit only; no push, PR creation, merge or GitHub issue closure.
+
 ## PR #31 — default-deny Paper GET provenance admission, 2026-11-10
 
 Verified local main, origin/main and GitHub main at

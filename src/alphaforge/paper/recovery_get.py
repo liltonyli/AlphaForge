@@ -5,7 +5,7 @@ import os
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
-from threading import get_ident
+from threading import Thread, current_thread, main_thread
 from uuid import uuid4
 
 from alphaforge.backtesting.models import OrderRequest
@@ -114,12 +114,12 @@ class ControlledRecoveryGET:
         monotonic: Callable[[], int] | None = None,
     ):
         self._process_id = os.getpid()  # Actual OS origin; never supplied/adopted by callers.
-        self._thread, self._instance_id = get_ident(), uuid4().hex
+        self._thread, self._instance_id = current_thread(), uuid4().hex
         self._clock, self._mono = clock, monotonic
-        self._offline, self._invalid = context is None, False
+        self._offline, self._invalid = context is None, not self._same_thread()
         self._used = self._busy = self._revoked = self._clock_fault = False
         self._context = self._response = self._proof = self._started = self._last = None
-        if not self._offline:
+        if not self._offline and not self._invalid:
             try:
                 self._context = _context_copy(context)
                 check(type(responses) is tuple and len(responses) <= 1)
@@ -134,6 +134,9 @@ class ControlledRecoveryGET:
             except Exception:
                 self._invalid = True
                 self._context = self._response = None
+        if not self._same_process() or not self._same_thread():
+            self._invalid = True
+            self._context = self._response = None
 
     def __copy__(self):
         raise TypeError("recovery GET collectors require explicit local initialization")
@@ -154,19 +157,33 @@ class ControlledRecoveryGET:
         if not self._same_process():
             raise _ProcessChanged()
 
+    def _same_thread(self) -> bool:
+        owner = self._thread
+        # Dummy/foreign threads and custom Thread subclasses have no supported
+        # lifecycle contract here. A recycled numeric ident is never ownership.
+        return (
+            (type(owner) is Thread or owner is main_thread())
+            and current_thread() is owner
+            and owner.is_alive()
+        )
+
+    def _require_owner(self) -> None:
+        self._require_process()  # Check PID before touching inherited thread state.
+        check(self._same_thread(), ReadErrorCode.CONFIGURATION)
+
     def _request(self):
         c = self._context
         return OrderHTTPRequest(Operation.LOOKUP, c.order, c.paper_origin)
 
     def _sample(self):
-        self._require_process()
+        self._require_owner()
         try:
             before = self._mono()
-            self._require_process()
+            self._require_owner()
             at = date(self._clock())
-            self._require_process()
+            self._require_owner()
             after = self._mono()
-            self._require_process()
+            self._require_owner()
             check(type(before) is int and type(after) is int)
             check(0 <= before <= after <= 2**63 - 1)
             if self._last is not None:
@@ -176,12 +193,12 @@ class ControlledRecoveryGET:
         except _ProcessChanged:
             raise
         except Exception:
-            self._require_process()
+            self._require_owner()
             self._clock_fault = True
             raise ReadOnlyError(ReadErrorCode.CLOCK) from None
 
     def _live(self, at, mono, *, collecting):
-        self._require_process()
+        self._require_owner()
         check(not self._revoked, ReadErrorCode.CONFIGURATION)
         c = self._context
         check(c.registered_at <= at, ReadErrorCode.CLOCK)
@@ -224,7 +241,7 @@ class ControlledRecoveryGET:
         A fresh one-response parser re-evaluates the captured interval. This is
         deterministic in-memory validation, not another collection/recovery GET.
         """
-        self._require_process()
+        self._require_owner()
         start, completed, start_ns, end_ns = proof
         c, step = self._context, self._response
         # The placeholders satisfy the existing audited parser/secret guard;
@@ -293,16 +310,11 @@ class ControlledRecoveryGET:
         )
 
     def collect(self) -> RecoveryLookupReport:
-        if not self._same_process():
+        if not self._same_process() or not self._same_thread():
             return self._failure(O.INVALID, F.INVALID)
         if self._revoked:
             return self._failure(O.REVOKED, F.REVOKED)
-        if (
-            type(self) is not ControlledRecoveryGET
-            or get_ident() != self._thread
-            or self._busy
-            or self._invalid
-        ):
+        if type(self) is not ControlledRecoveryGET or self._busy or self._invalid:
             return self._failure(O.INVALID, F.INVALID)
         if self._offline:
             return self._failure(O.OFFLINE, F.MISSING_REPLY)
@@ -323,7 +335,7 @@ class ControlledRecoveryGET:
             self._live(at, mono, collecting=True)
             if at >= candidate.expires_at or mono - before >= _ns(candidate.expires_at - start):
                 raise _Expired()
-            self._require_process()  # Terminal publication gate; no adoption/recollection.
+            self._require_owner()  # Terminal publication gate; no adoption/recollection.
             if candidate.outcome in (O.OBSERVED_UNVERIFIED, O.NOT_FOUND):
                 self._proof = proof
             return candidate
@@ -349,7 +361,8 @@ class ControlledRecoveryGET:
         except BaseException:
             return self._failure(O.INCOMPLETE, F.WIRE)
         finally:
-            self._busy = False
+            if self._same_process() and self._same_thread():
+                self._busy = False
 
     def is_current(
         self, report: RecoveryLookupReport, current_context: RecoveryLookupContext
@@ -358,7 +371,7 @@ class ControlledRecoveryGET:
         if (
             type(self) is not ControlledRecoveryGET
             or not self._same_process()
-            or get_ident() != self._thread
+            or not self._same_thread()
             or self._busy
             or self._revoked
             or self._clock_fault
@@ -372,22 +385,22 @@ class ControlledRecoveryGET:
             current = _context_copy(current_context)
             check(current == self._context)
             validate_report(report)
-            self._require_process()
+            self._require_owner()
             expected = self._build(self._proof)
             check(report == expected)
             at, _, mono = self._sample()
             self._live(at, mono, collecting=False)
             check(not self._clock_fault and report.completed_at <= at < expected.expires_at)
             check(mono - self._proof[2] < _ns(expected.expires_at - expected.started_at))
-            self._require_process()
+            self._require_owner()
             return True
         except BaseException:
             return False
         finally:
-            self._busy = False
+            if self._same_process() and self._same_thread():
+                self._busy = False
 
     def revoke(self) -> None:
         """Local collector revocation only. No durable/broker state or authority."""
-        self._require_process()
-        check(get_ident() == self._thread, ReadErrorCode.CONFIGURATION)
+        self._require_owner()
         self._revoked = True
