@@ -1,5 +1,73 @@
 # Progress
 
+## PR #34 — targeted receipt-interval cross-check repair, 2026-11-10
+
+Verified clean branch `feature/single-mac-paper-get-session` at independently
+audited baseline `7b2386b354c765a19d4293bc1a95dffb67da5361`. This targets only the
+reported non-blocking Low: receipt UTC/monotonic fields were retained but not
+cross-checked by replay. New independent approval is pending targeted Astra review.
+
+Before editing production code, four synthetic probes changed started_at,
+completed_at, started_ns and completed_ns within otherwise plausible bounds.
+Every old consumption returned an INDETERMINATE report instead of rejecting the
+modified record: **4 failed** regression cases, 0.70s. After repair the same four
+cases rejected with ReadOnlyError: **4 passed**, 0.64s. No actual Broker or credential
+was accessed; acquisition uses deterministic 10 ms synthetic response intervals.
+
+Minimal source change stays in live_get_session.py. Existing _ticks retains the
+parser's UTC clock sequence, not each GET's monotonic endpoints. The session now
+also retains the already captured immutable start/end sample triples and a detached
+original request snapshot, independently of _Receipt's projected fields. Replay
+requires equal record counts, exact supported record/request/time/integer types,
+bounded nonnegative monotonic samples, valid UTC/monotonic ordering and exact
+receipt interval equality against those original capture values. The actual replay
+request, receipt request and original capture request must agree at the same cursor.
+All checks precede returning response bytes to the reused parser; _verify still
+requires complete receipt/clock consumption before Bridge invocation or handle
+publication. Revocation/failure/close discard the additional transient facts too.
+
+This is no new Collector, registry, persistent authority, digest/signature scheme,
+public model or credential mechanism. All request parsing, account checks, OPEN
+pagination, lifecycle and terminal timing behavior remain. No changes to CLI,
+Readiness, financial/risk controls, reservations, Owner Session, Permit, Kill Switch,
+SQLite, POST admission, trust kinds or historical execution gates. Existing tests
+and assertions were not modified. Public reports remain non-authorizing/unverified.
+
+Added 38 targeted tests in test_live_get_intervals.py: original four validly bounded
+mutations; string/tuple/bool/None/naive/negative/future/overflow substitutions;
+coordinated interval shifts; missing/extra/swapped/malformed original capture records;
+impossible sample order and changed request association; detached request snapshots;
+valid increasing intervals; cleanup; and rejection before Bridge or publication.
+All use the existing synthetic session fixtures and side-effect traps.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, with no
+dependency/PYTHONPATH changes. Same pytest environment prefix as the session entry
+below, interpreter `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python`, pytest
+`-q -p no:cacheprovider`:
+
+- Before/after original probes additionally used -s and the initial four cases only.
+- Focused also used -x, with tests/test_live_get_intervals.py,
+  tests/test_live_get_session.py and tests/test_get_compatibility.py:
+  **158 passed**, 1 dependency warning, 1.22s.
+- Related uses the exact 19-path regression listed in the session entry below,
+  prefixed with tests/test_live_get_intervals.py:
+  **2097 passed**, 232 dependency warnings, 75.34s.
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4679 passed**, 2460 dependency warnings, 166.56s. Warnings were not suppressed.
+- Ruff lint and format checks passed (**169 files already formatted**), as did
+  `git diff --check`.
+
+Remaining limits are unchanged: independently retained in-process facts are not
+external Broker authentication and do not defend against malicious Python rewriting
+both the receipt and its private originals. No real GET or credential access was
+needed. Astra High retest should focus on exact interval/type/bounds/request
+association, complete replay consumption, pre-Bridge/publication rejection and
+unchanged positive acquisition/lifecycle semantics. Local commit only; no push,
+PR creation or trading activation.
+
 ## Single-Mac live-scoped Paper GET session, 2026-11-10
 
 Verified clean local main/HEAD/origin/main at

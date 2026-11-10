@@ -75,13 +75,38 @@ class _Capture:
 class _Replay:
     """Private pure parser replay of session-owned bytes, never another GET."""
 
-    def __init__(self, receipts):
-        self.receipts, self.cursor = receipts, 0
+    def __init__(self, receipts, acquisitions):
+        check(len(receipts) == len(acquisitions), ReadErrorCode.DATA)
+        self.receipts, self.acquisitions, self.cursor = receipts, acquisitions, 0
 
     def get(self, request, config):
         check(self.cursor < len(self.receipts), ReadErrorCode.PAGINATION)
         receipt = self.receipts[self.cursor]
-        check(request == receipt.request, ReadErrorCode.FORBIDDEN)
+        _shape(receipt, _Receipt)
+        capture = self.acquisitions[self.cursor]
+        check(type(capture) is tuple and len(capture) == 3)
+        original_request, start, end = capture
+        for sample in (start, end):
+            check(type(sample) is tuple and len(sample) == 3)
+            date(sample[0])
+            check(all(type(ns) is int and 0 <= ns < 2**63 for ns in sample[1:]))
+        date(receipt.started_at)
+        date(receipt.completed_at)
+        check(
+            all(
+                type(ns) is int and 0 <= ns < 2**63
+                for ns in (receipt.started_ns, receipt.completed_ns)
+            )
+        )
+        check(start[0] <= end[0] and start[1] <= start[2] <= end[1] <= end[2], ReadErrorCode.CLOCK)
+        validate_contract(original_request, ReadRequest)
+        validate_contract(receipt.request, ReadRequest)
+        check(request == receipt.request == original_request, ReadErrorCode.FORBIDDEN)
+        check(
+            (receipt.started_at, receipt.completed_at, receipt.started_ns, receipt.completed_ns)
+            == (start[0], end[0], start[1], end[2]),
+            ReadErrorCode.CLOCK,
+        )
         self.cursor += 1
         return receipt.status, receipt.body
 
@@ -112,6 +137,7 @@ class SingleMacPaperGETSession:
             self._last
         ) = None
         self._receipts, self._ticks = [], []
+        self._acquisitions = []
         self._clock, self._mono = _utc_now, monotonic_ns
         if not allow_paper_get:
             return
@@ -238,6 +264,9 @@ class SingleMacPaperGETSession:
         saved = replace(
             request, query=replace(request.query) if request.query is not None else None
         )
+        original_request = replace(
+            saved, query=replace(saved.query) if saved.query is not None else None
+        )
         start = self._sample()
         self._live(start)
         status, body = self._http.get(saved, self._config)
@@ -252,6 +281,9 @@ class SingleMacPaperGETSession:
         check(len(self._receipts) < self._config.max_pages + 6, ReadErrorCode.PAGINATION)
         check(sum(len(r.body) for r in self._receipts) + len(body) <= 8 * 1024 * 1024)
         self._receipts.append(_Receipt(saved, start[0], end[0], start[1], end[2], status, body))
+        # Independent immutable samples/request snapshot: receipt fields are not
+        # the oracle for their own later verification. No new authority is minted.
+        self._acquisitions.append((original_request, start, end))
         return status, body
 
     @staticmethod
@@ -266,7 +298,10 @@ class SingleMacPaperGETSession:
     def _verify(self):
         self._live(self._sample())
         check(self._remote is not None and self._receipts)
-        replay, ticks = _Replay(tuple(self._receipts)), iter(tuple(self._ticks))
+        replay, ticks = (
+            _Replay(tuple(self._receipts), tuple(self._acquisitions)),
+            iter(tuple(self._ticks)),
+        )
         expected = self._read(
             AlpacaPaperReadOnly(self._config, transport=replay, clock=lambda: next(ticks))
         )
@@ -291,6 +326,7 @@ class SingleMacPaperGETSession:
         self._revoked = True
         self._handle = self._remote = None
         self._receipts.clear()
+        self._acquisitions.clear()
         self._ticks.clear()
 
     def collect(self) -> object:
