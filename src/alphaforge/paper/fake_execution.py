@@ -427,6 +427,9 @@ class FakeExecutionAdapter:
         self._ready(now)
         return now
 
+    def _admit_handoff(self, entry: _Entry, request: FakeRequest) -> None:
+        """Versioned profiles may arbitrate here; legacy behavior is unchanged."""
+
     def dispatch(self, order: PreparedOrder, permit: FakePermit) -> DispatchResult:
         with self._gate:
             entry = self._entry(order)
@@ -465,17 +468,18 @@ class FakeExecutionAdapter:
                         and grant.approval.session_id == self._session.session_id,
                         FakeCode.AUTHORIZATION,
                     )
-                    # _send re-enters the transport RLock without blocking. Its
-                    # sent-list append is the fake handoff/linearization point.
+                    # _send re-enters the transport RLock without blocking.
+                    # Legacy profiles linearize at its sent-list append; the
+                    # explicit v2 hook arbitrates admission earlier under G.
+                    request = FakeRequest(self._owner.account_id, order, now)
+                    self._admit_handoff(entry, request)
                     entry.handoff_at = now
                     handed_off = True
-                    response = self._transport._send(
-                        FakeRequest(self._owner.account_id, order, now)
-                    )
+                    response = self._transport._send(request)
             except FakeError as error:
                 return (
                     self._unknown(entry, FakeCode.UNCERTAIN)
-                    if handed_off
+                    if handed_off or entry.handoff_at is not None
                     else self._denied(entry, error.code)
                 )
             except BaseException as error:

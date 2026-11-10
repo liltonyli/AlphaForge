@@ -1,5 +1,20 @@
 # Paper observation and offline order core
 
+## PR #28: pinned writer and shared fake handoff infrastructure
+
+`ExecutionOpenAnchor` and staged writer acquisition validate independent pins and
+full canonical replay before baseline promotion/recovery writes. The observer
+releases its own lease; the writer independently retains one exclusive lease.
+`GuardedHTTPPaperCoordinator` opts into fake-only HTTP-v2 Stop/admission arbitration,
+versioned replay decisions and durable-stop checks. Restart stays killed with old
+permits invalid. Schema v2, legacy profiles and canonical risk accounting remain.
+See [pinned execution infrastructure](PINNED_EXECUTION_INFRASTRUCTURE.md) for lock
+order, admission versus emission, crash semantics and trusted-filesystem limits.
+
+No full Owner Session, new outer permit, real evidence admission, GET/POST
+activation, retry or cross-host fencing is added. IMPORTED_UNVERIFIED remains
+unverified; READY/MATCHED and an anchor are not dispatch permission.
+
 ## PR #27: controlled offline GET evidence binding
 
 `ControlledPaperGET` owns the existing read-only and market clients with an exact

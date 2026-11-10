@@ -1,5 +1,65 @@
 # Progress
 
+## PR #28 — pinned writer and shared fake handoff infrastructure, 2026-11-09
+
+Verified existing `feature/b3e5-offline-owned-execution` at clean main/origin/main
+`3ebf037ed1f70648d695d448facd2e44932abb7c`, GitHub main/merged PR #27 and successful
+main CI [42724885435](https://github.com/liltonyli/AlphaForge/actions/runs/42724885435).
+Continued that branch; no second branch was created.
+
+Before editing, disposable independent probes showed that ordinary legacy reopen
+could adopt a changed journal across the observation/writer gap (sequence 0 → 2),
+and that Stop registered immediately before the legacy fake `_send` boundary could
+still be followed by one fake send. The new pinned startup rejects that old anchor
+without changing source bytes; Stop before v2 admission produces NOT_SENT/zero sends.
+Ordinary legacy open was not previously an externally pinned startup guarantee.
+
+Added ExecutionOpenAnchor/staged pinned storage and DispatchControl/explicit
+offline-single-order-http-v2 coordinator. Writer independently acquires and retains
+the stable exclusive lease; it never adopts an observer lease. FD-derived memory
+SQLite preflight checks independent pins, chain/checkpoint/materialized reservations
+and complete canonical replay before writable connection/baseline acceptance.
+Pinned read/revision checks cannot refresh external expectations. Existing observer
+supports the new profile without changing its acquisition/nonmutation mechanism.
+
+Stop registration and fake handoff admission share short G; dispatch nesting is
+W → T → A → O → G. No I/O/callback/clock/serialization/wait runs under G. Versioned
+decision barriers outside G precede fake emission, replay uses recorded decisions,
+and unknown formats fail closed. Later Stop cannot undo an earlier admission.
+Tickets remain pending until canonical Kill Switch ON completion; failed persistence
+returns ERROR/fenced. Existing journal/schema/risk/HTTPAttemptV2/lifecycle validators
+are reused; legacy profile semantics and journal encodings remain unchanged.
+
+Actual verification using the locked Python 3.12 environment, no PYTHONPATH override:
+
+- **94 new cases** across pinned acquisition and guarded handoff tests. Same/cross-
+  process contention, gap/inode/symlink/hardlink/sidecar/identity/revision failures,
+  byte-preserving rejected preflight, corrupt/rehash-invalid histories, expiry/
+  rollback, independent candidate identity, reentrant commands, both race winners,
+  concurrent Stop/rearm, pending visibility, failed durable Stop, lock contention,
+  unknown outcomes and no resend. Real subprocess exits exercise pre-acceptance
+  and committed decision/BROKER/DONE; interruption during recovery/restart and
+  repeated opens preserve reservations/identity and invalidate old permits.
+- Relevant paper/fake/durable/coordination/HTTP/inventory regression:
+  **988 passed**, 3 dependency warnings, 40.67s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3808 passed**, 2453 dependency warnings, 113.25s. Existing tests unchanged.
+- Ruff lint/format passed (**144 Python files**); `git diff --check` passed.
+
+No credentials/.env or real account records were accessed; no broker/network call,
+execution activation, push, PR or merge. Updated execution/trading documentation and
+[exact infrastructure contract](PINNED_EXECUTION_INFRASTRUCTURE.md).
+
+Limitations: advisory locking assumes one trusted local Mac, canonical database and
+cooperating filesystem users; no hostile same-user or cross-host fencing. External
+anchor protection/refresh is not implemented. Failure after accepted recovery writes
+may advance the journal and needs independently retained updated pins; no auto-refresh.
+G admission is not proof of actual POST and is not atomic with SQLite/transport.
+No full Owner Session, new operator challenge/outer permit, authentic evidence
+admission, real GET/POST or automatic uncertain reservation release. Imported evidence
+remains unverified. SYNTHETIC/SIP/Funds and historical gates are unchanged. Independent
+Astra High review of the exact new revision remains required; no approval is claimed.
+
 ## PR #27 — controlled offline Paper GET binding, 2026-11-09
 
 Verified clean main/origin/main and GitHub main at

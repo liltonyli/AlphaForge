@@ -1,0 +1,215 @@
+"""Offline HTTP profile v2: versioned stop/handoff arbitration, canonical reservations."""
+
+from dataclasses import replace
+from threading import local
+
+from alphaforge.paper.codec import dumps, loads
+from alphaforge.paper.dispatch_control import DispatchControl
+from alphaforge.paper.fake_models import (
+    DispatchOutcome,
+    DispatchResult,
+    FakeCode,
+    Transmission,
+    check,
+)
+from alphaforge.paper.http_coordination import (
+    FakePaperHTTP,
+    HTTPPaperCoordinator,
+    _HTTPAdapter,
+    _HTTPCore,
+)
+from alphaforge.paper.models import utc
+from alphaforge.paper.storage import StorageError
+
+
+def _decision(value, order_id):
+    check(type(value) is tuple and len(value) == 4)
+    version, order, generation, admitted = value
+    check(type(version) is int and version == 1 and order == order_id)
+    check(type(generation) is int and generation >= 0 and type(admitted) is bool)
+    return value
+
+
+class _GuardedAdapter(_HTTPAdapter):
+    def _denied(self, entry, code):
+        if not self.coordinator._handoff_decisions:
+            return super()._denied(entry, code)
+        # A v2 admission denial is certain NOT_SENT, but does not perform the
+        # separate accounting/release workflow. Keep the canonical reservation.
+        result = DispatchResult(
+            DispatchOutcome.DENIED, Transmission.NOT_SENT, code, None, self._reservation(entry)
+        )
+        entry.result = result
+        self._audit.append((self._last_at, code))
+        return result
+
+    def _admit_handoff(self, entry, request):
+        host = self.coordinator
+        if host._replaying:
+            check(host._markers and host._markers[0][0] == "PREPARED")
+            record = _decision(host._markers[0][1]["decision"], request.order.order_id)
+        else:
+            # W/T/A/O remain held by the inherited adapter. No callbacks, clock,
+            # SQLite, serialization or transport operation happens under G.
+            record = host._dispatch_control.admit(request.order.order_id)
+        check(not host._handoff_decisions)
+        host._handoff_decisions += (record,)
+        if record[3]:
+            entry.handoff_at = request.at  # Admission is already potentially sent.
+        host._barrier("PREPARED", decision=record)  # Outside G, before fake emission.
+        check(record[3], FakeCode.STOPPED)
+
+
+class _GuardedHTTPCore(_HTTPCore):
+    _profile = "offline-single-order-http-v2"
+    _adapter_class = _GuardedAdapter
+
+    def _construct(self, transport):
+        self._dispatch_control = DispatchControl()
+        self._tickets = local()
+        self._handoff_decisions = ()
+        self._first_declaration = None
+        self._operating = False
+        super()._construct(transport)
+
+    def _snapshot(self):
+        return {**super()._snapshot(), "handoff_decisions": self._handoff_decisions}
+
+    def _operate(self, command, args):
+        with self._lock:
+            if self._operating:
+                self._fence()
+                raise StorageError()
+            self._operating = True
+            try:
+                result = super()._operate(command, args)
+                if getattr(self._tickets, "stack", []) and (
+                    (command == "kill" and args == (True,))
+                    or command in ("context", "revoke", "fence_owner")
+                ):
+                    self._tickets.persisted = True
+                return result
+            finally:
+                self._operating = False
+
+    def _fence(self):
+        super()._fence()
+        if hasattr(self, "_dispatch_control"):
+            self._dispatch_control.fence()
+
+    def _request_stop(self):
+        ticket = self._dispatch_control.register_stop()
+        stack = getattr(self._tickets, "stack", [])
+        stack.append(ticket)
+        self._tickets.stack = stack
+        self._tickets.persisted = False
+        super()._request_stop()
+
+    def _finish_stop(self):
+        ticket = self._tickets.stack.pop()
+        try:
+            # The checkpoint was committed by the one canonical store. A stop
+            # ticket never substitutes for this durable completion evidence.
+            persisted = (
+                self._tickets.persisted
+                and not self._failed
+                and loads(self._store._expected[1])["killed"] is True
+            )
+        except Exception:
+            persisted = False
+        self._dispatch_control._complete_stop(ticket, persisted=persisted)
+        super()._finish_stop()
+
+    def _invoke(self, command, args):
+        generation = self._dispatch_control.status[0]
+        value = super()._invoke(command, args)
+        if command == "context":
+            self._adapter.set_kill_switch(True)
+        if command == "kill" and args == (False,):
+            if self._replaying:
+                check(self._rearm_queue)
+                allowed = self._rearm_queue.popleft()
+            else:
+                allowed = self._dispatch_control.rearm(generation)
+            self._rearms.append(allowed)
+            if not allowed:
+                # A stop may register in G during the legacy rearm validations.
+                # Restore killed state before DONE, without holding G over I/O.
+                self._adapter.set_kill_switch(True)
+                self._stop.set()
+            check(allowed, FakeCode.STOPPED)
+        return value
+
+    def _restore_dispatch_declaration(self, first, args):
+        if "decision" not in first:
+            return super()._restore_dispatch_declaration(first, args)
+        check(self._first_declaration is not None)
+        entry = super()._restore_dispatch_declaration(self._first_declaration, args)
+        check(set(first) == {"state", "clocks", "stops", "decision"})
+        record = _decision(first["decision"], args[0])
+        check(not self._handoff_decisions)
+        old = self._first_declaration
+        check(first["clocks"][: len(old["clocks"])] == old["clocks"])
+        check(first["stops"][: len(old["stops"])] == old["stops"])
+        prior = entry.prepared.prepared_at
+        for at in first["clocks"]:
+            utc(at)
+            check(at >= prior)
+            prior = at
+        check(first["clocks"][-1] == first["state"]["last_at"])
+        self._adapter._last_at = first["state"]["last_at"]
+        self._handoff_decisions += (record,)
+        if record[3]:
+            entry.handoff_at = self._adapter._last_at
+        check(dumps(self._snapshot()) == dumps(first["state"]))
+        return entry
+
+    def _apply_interrupted(self, start, markers):
+        dispatch = start["command"] == "dispatch"
+        decision = dispatch and len(markers) > 1
+        if decision:
+            check(len(markers) <= 3 and markers[1][0] == "PREPARED")
+            self._first_declaration = markers[0][1]
+        try:
+            super()._apply_interrupted(start, markers[1:] if decision else markers)
+        finally:
+            self._first_declaration = None
+        if decision and not self._handoff_decisions[-1][3]:
+            check(len(markers) == 2)  # Denied handoff cannot have broker evidence.
+            entry = self._adapter._entry(self._order(start["args"][0]))
+            # Preserve full reservations after interruption; the durable denial
+            # establishes no fake handoff, not that accounting was completed.
+            entry.result = replace(
+                entry.result,
+                outcome=DispatchOutcome.DENIED,
+                transmission=Transmission.NOT_SENT,
+                code=FakeCode.STOPPED,
+            )
+
+
+class GuardedHTTPPaperCoordinator(HTTPPaperCoordinator):
+    """New opt-in fake-only profile. No Owner Session or new operator permit API."""
+
+    @classmethod
+    def create(cls, path, *, transport, **kwargs):
+        check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
+        return cls(_GuardedHTTPCore.create(path, transport=transport, **kwargs))
+
+    @classmethod
+    def open(cls, *args, **kwargs):
+        # New profile has no unpinned startup shortcut.
+        check(False, FakeCode.OWNERSHIP)
+
+    @classmethod
+    def open_pinned(cls, anchor, *, transport, **kwargs):
+        check(type(transport) is FakePaperHTTP, FakeCode.UNSUPPORTED)
+        return cls(_GuardedHTTPCore.open_pinned(anchor, transport=transport, **kwargs))
+
+    def __init__(self, core):
+        check(type(core) is _GuardedHTTPCore)
+        self._core = core
+
+    @property
+    def control_status(self):
+        """Generation, stopped, pending-ticket count, fenced; does not wait for W."""
+        return self._core._dispatch_control.status

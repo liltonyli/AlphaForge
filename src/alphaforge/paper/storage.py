@@ -138,6 +138,42 @@ class StateStore:
             and (lock.st_dev, lock.st_ino) == (lease.st_dev, lease.st_ino)
         )
 
+    @classmethod
+    def acquire_pinned(cls, anchor, *, clock, timeout=0.1):
+        from alphaforge.paper.pinned_storage import _PinnedAcquisition
+
+        store = cls.__new__(cls)
+        store._connection = store._lease = None
+        store._closed, store._version = False, 2
+        store._pinned = _PinnedAcquisition.__new__(_PinnedAcquisition)
+        store._pinned.fd = None
+        try:
+            store._pinned.__init__(store, anchor, clock, timeout)
+            return store
+        except BaseException as error:
+            store.close()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def read_candidate(self):
+        try:
+            return self._pinned.read()
+        except Exception:
+            raise StorageError() from None
+
+    def _accept_candidate(self, candidate):
+        try:
+            self._pinned.accept(candidate)
+        except Exception:
+            raise StorageError() from None
+
+    def assert_revision(self, expected=None):
+        try:
+            require(self._rows() == (self._expected if expected is None else expected))
+        except Exception:
+            raise StorageError() from None
+
     def initialize(self, header: dict, state: dict) -> None:
         try:
             self._check_path()
@@ -165,6 +201,8 @@ class StateStore:
             require(self._connection.execute("PRAGMA quick_check").fetchall() == [("ok",)])
             rows = self._rows()
             header, decoded, state, previous = validate_rows(rows)
+            if hasattr(self, "_pinned"):
+                require(self._pinned.accepted and rows == self._expected)
             self._expected, self._head = rows, previous
             return header, decoded, state
         except Exception:
@@ -210,6 +248,8 @@ class StateStore:
             if self._connection is not None:
                 self._connection.close()
         finally:
+            if hasattr(self, "_pinned"):
+                self._pinned.close()
             if self._lease is not None:
                 os.close(self._lease)  # Do not unlink a shared lease path.
                 self._lease = None
