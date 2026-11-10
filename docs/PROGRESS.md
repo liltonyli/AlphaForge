@@ -1,5 +1,166 @@
 # Progress
 
+## PR #30 — fork-safe recovery GET currentness repair, 2026-11-10
+
+Verified clean branch `feature/pr30-offline-recovery-get` at audited
+`91f26e31e3b5faf5a3d4ee9e28ddba632857e60e`; local main/origin/main and merge base
+remain `805aa1f2a7ce678c02dd44de728286e9fcef267d`. This is a targeted developer
+repair of the reported process-boundary Medium, pending independent Astra re-review.
+No new independent PASS or execution authorization is claimed.
+
+Before editing production code, two independent real-fork probes reproduced child
+currentness=True for both OBSERVED_UNVERIFIED and NOT_FOUND reports. Parent/child
+PIDs were 98473/98474 and 98475/98484, with equal inherited thread identities.
+The same probes after repair returned child currentness=False and parent
+currentness=True (98518/98519 and 98520/98533). Both original tests failed before
+repair and passed afterward; no broker request or actual trading database was used.
+
+Only recovery_get.py changes production behavior: capture the actual OS PID at
+construction, reject inherited process use before collection/currentness, check
+process identity around clocks and before reconstruction/final publication, and
+reject collector cloning/serialization. An observed process change produces
+INVALID/no retained collection proof or currentness=False, never implicit
+recollection or a newly adopted PID. Local revoke also rejects an inherited
+collector. Reports remain transferable unverified data; a fresh child collector
+cannot revive a parent's report. Parent state is unaffected by child exits/revoke
+attempts. No new input/report fields, journal format, durable registry or authority.
+
+Added 28 permanent tests in test_recovery_get_process.py without changing existing
+tests: both original outcomes; fork before collection; fresh child initialization;
+three successive forks; expiry/revocation/context/tampering; actual forks in clock,
+context-validation and report-construction paths; collector copy/pickle rejection;
+and rejection of caller-supplied process identity. The 22 fork-specific cases run
+in isolated single-threaded subprocesses with bounded pipe/exit cleanup; only those
+cases skip where os.fork is unavailable. Network/credential/.env/SQLite/POST traps
+remain active. No schema, reservation, risk, Stop/Handoff, permit, Kill Switch,
+SIP/SYNTHETIC, broker transport or historical admission changes.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, using
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency changes. Pytest commands use
+the environment and flags documented in the original PR #30 entry below.
+
+- Original probes: `python -m pytest -q -s -p no:cacheprovider
+  tests/test_recovery_get_process.py` before adding the remaining cases:
+  **2 failed** before (1.04s), **2 passed** after (1.06s).
+- Focused: `python -m pytest -xq -p no:cacheprovider
+  tests/test_recovery_get_process.py tests/test_recovery_get.py`:
+  **161 passed**, 3 dependency warnings, 9.49s.
+- Relevant: same exact 22-path regression listed below plus
+  `tests/test_recovery_get_process.py`: **2276 passed**, 231 dependency warnings,
+  90.91s. No warnings were suppressed.
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4452 passed**, 2460 dependency warnings, 164.00s.
+- Ruff lint: `ruff check .` passed; format: `ruff format --check .` passed,
+  **161 files already formatted**. `git diff --check` passed.
+
+The local PID gate is not a process supervisor, cross-process execution ownership,
+cross-process revocation service or protection against malicious private Python
+mutation. It checks the originating process at publication/currentness; it does
+not grant continuing freshness after return. Real GET/POST, provenance, durable
+admission and execution remain outside this offline repair. Local commit only;
+no push, PR creation or merge.
+
+## PR #30 — offline controlled order-recovery GET, 2026-11-10
+
+Verified clean local main/origin/main and GitHub main at
+`805aa1f2a7ce678c02dd44de728286e9fcef267d`. GitHub PR #29 is merged at that commit
+(2026-11-10T07:51:47Z), with audited head
+`b179b49de0f633ed5e4875b0c89af819f5b587e1`. Created independent branch
+`feature/pr30-offline-recovery-get` from the verified main. No new independent
+audit approval is claimed for this implementation.
+
+Added recovery_get_models and recovery_get only. Versioned, strict, immutable
+RecoveryLookupContext/RecoveryGETResponse/RecoveryLookupReport bind one explicit
+synthetic lookup to account, canonical PaperOrder/client ID, optional broker ID,
+credential-context/session epochs and time bounds, full database/path, local order,
+owner epoch, journal head/sequence, checkpoint revision/hash and account revision.
+The path is lexical metadata only, never resolved/read to reconstruct facts.
+
+ControlledRecoveryGET defaults to OFFLINE and is single-thread/one-attempt, with
+local irreversible revoke and no shared locks. It owns detached input snapshots
+and uses only an internally constructed one-response SyntheticOrderHTTP and the
+existing PaperOrderHTTPClient.lookup parser/protocol. No new endpoint/order parser,
+ledger, persistence, financial admission or durable recovery state machine.
+An additional mandatory response account_id check prevents inference from requested
+client ID or dummy credential context. Matching fields produce only
+OBSERVED_UNVERIFIED; 404 is NOT_FOUND for that GET only, never proof of NOT_SENT.
+Failures are INCOMPLETE/INVALID/EXPIRED/REVOKED, with no fabricated successful facts.
+
+Reports retain raw synthetic response/fault, exact digest, parsed OrderView when
+supported, independent acquisition timestamps/monotonic bounds and local context.
+authenticated, durably_confirmed, trading_authorized and retry_authorized remain
+false. Sanitized JSON contains no identifiers/raw data/prices and labels currentness
+NOT_ASSESSED, previous POST UNKNOWN and durable recovery completion false.
+
+Currentness requires independently supplied current context, strict actual graph
+validation and reconstruction of the complete expected report from private captured
+inputs/timing. Candidate values/digests never build the oracle. Same-collector data
+consistency is not provenance. UTC and monotonic expiry/rollback checks follow all
+parsing/copying/construction work at publication and currentness. Recreated collectors
+have no old proof and cannot automatically attest old reports. Explicit observation
+is required after interruption; no retry, permit or Kill Switch rearm occurs.
+
+New synthetic tests cover full field/request/account/broker binding; missing
+account_id and response; malformed JSON/numbers/status and unsupported order fields;
+404/429/5xx/authentication/fault results; partial/terminal states; exact nanosecond,
+future/stale/invalid timestamps; every local context revision/epoch; forged report
+types/content/recomputed hashes; detached aliases; UTC/monotonic/expiry boundaries;
+delayed constructors and currentness; thread/reentry/injection rejection; and hard
+child-process exit. A disposable canonical fixture verifies byte-identical database,
+journal/checkpoint, order/fee/cash reservations and Kill Switch, including rejection
+of a report used as a dispatch permit. Network, credential loader, SQLite/recovery,
+real backend and POST traps remain active during observation.
+
+Actual environment: existing locked Python **3.12.16** environment
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`, Ruff **0.17.4**. No dependency setup,
+credentials, .env or broker access. All pytest runs used:
+
+```sh
+env -u PYTHONPATH -u PYTHONHOME PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  MPLBACKEND=Agg MPLCONFIGDIR=/tmp/alphaforge-matplotlib TZ=UTC \
+  /private/tmp/alphaforge-pr25-ci.iRdKSR/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_recovery_get.py
+```
+
+- Focused: **133 passed**, 3 dependency warnings, 1.72s.
+- Relevant regression: **2248 passed**, 231 dependency warnings, 80.81s. Same
+  interpreter/environment/pytest flags with the following exact paths:
+
+```text
+tests/test_recovery_get.py tests/test_order_http.py tests/test_http_coordination.py
+tests/test_http_response_slots.py tests/test_http_response_snapshots.py
+tests/test_transport_attachment_lifecycle.py tests/test_owner_session.py
+tests/test_owner_session_safety.py tests/test_guarded_handoff.py tests/test_guarded_markers.py
+tests/test_guarded_traces.py tests/test_pinned_execution.py tests/test_durable_execution.py
+tests/test_coordination.py tests/test_fake_execution.py tests/test_reconciliation.py
+tests/test_controlled_get.py tests/test_financial_evidence.py tests/test_financial_content.py
+tests/test_financial_audit.py tests/test_readiness.py tests/test_evidence_bridge.py
+```
+
+- Full: same environment prefix, plus
+  UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR and
+  UV_CACHE_DIR=/tmp/alphaforge-uv-cache, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4424 passed**, 2460 dependency warnings, 154.89s. Warnings were not suppressed.
+- `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff check .`,
+  `/private/tmp/alphaforge-pr25-ci.iRdKSR/bin/ruff format --check .` and
+  `git diff --check` passed; **160 Python files** formatted. Existing source and
+  tests unchanged; only the new modules/test and this milestone/contract doc change.
+
+Limits are explicit in CONTROLLED_RECOVERY_GET.md. This validates caller-supplied
+synthetic assertions, not authenticated credentials/account/owner/journal facts or
+real broker clock synchronization. No account-wide fencing, authenticated replay/
+revocation service or cross-process currentness. Currentness does not continuously
+hold a lease after returning. No SQLite/schema/journal/codec, reservation/risk,
+Contract A/B, SIP/SYNTHETIC, permit, Stop/Handoff, pinned writer or historical gate
+changes. No real GET/POST activation, CLI, Dashboard, push, PR or merge. Independent
+Astra High should challenge context binding, account presence, input/report alias
+isolation, content/type-forgery resistance, final time gates, 404/fault meaning,
+restart/revocation and complete absence of durable/execution side effects.
+
 ## PR #29 — detached response-allocation snapshots, 2026-11-09
 
 Started clean `feature/b3e5-offline-owner-session` at audited
