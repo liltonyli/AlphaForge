@@ -60,12 +60,16 @@ def _summary(mode: str) -> dict:
     }
 
 
-def _owned_compatibility(config, request, policy) -> dict:
+def _owned_compatibility(config, request, policy, market_feed: QuoteFeed | None = None) -> dict:
     """Actual session-owned consumer. No imported report/client/source argument."""
     result = _summary("PAPER_GET_ONLY")
+    if market_feed is not None:
+        result["market_checks"] = {name: "NOT_RUN" for name in ("asset", "quotation", "session")}
     session = None
     try:
-        session = SingleMacPaperGETSession(config, request, policy, allow_paper_get=True)
+        session = SingleMacPaperGETSession(
+            config, request, policy, allow_paper_get=True, market_feed=market_feed
+        )
         report = session.consume(session.collect())
         result.update(
             account_identity="PASS",
@@ -77,9 +81,11 @@ def _owned_compatibility(config, request, policy) -> dict:
             status="COMPATIBILITY_CHECKED",
             readiness=report.outcome.value,
         )
+        if market_feed is not None:
+            result["market_checks"] = {name: "PASS" for name in result["market_checks"]}
         result["findings"] = sorted({f.code.value for f in report.readiness.findings})
         result["missing_evidence"] = sorted(
-            set(MISSING)
+            (set(MISSING) if market_feed is None else {"fees", "funds", "local"})
             | {
                 f.subject
                 for f in report.readiness.findings
@@ -282,9 +288,6 @@ def main(argv: list[str] | None = None) -> int:
         check(args.paper_host == PAPER_HOST, ReadErrorCode.CONFIGURATION)
         check(args.assessment_file is not None, ReadErrorCode.CONFIGURATION)
         check(
-            not (args.owned_session and args.include_market_evidence), ReadErrorCode.CONFIGURATION
-        )
-        check(
             not args.include_market_evidence or args.quote_feed is not None,
             ReadErrorCode.CONFIGURATION,
         )
@@ -301,7 +304,12 @@ def main(argv: list[str] | None = None) -> int:
             enabled=True, credentials=load_credentials(), account_id=account_id
         )
         if args.owned_session:
-            result = _owned_compatibility(config, request, policy)
+            result = _owned_compatibility(
+                config,
+                request,
+                policy,
+                QuoteFeed(args.quote_feed) if args.include_market_evidence else None,
+            )
             _emit(result)
             return 0 if result["status"] == "COMPATIBILITY_CHECKED" else 1
         client = AlpacaPaperReadOnly(config)

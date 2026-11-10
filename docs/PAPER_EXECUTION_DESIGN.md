@@ -10,6 +10,11 @@ consumption. Production entry is an explicit optional compatibility CLI selectio
 default is offline and real GET requires separate operator consent. No new TLS
 stack, protected issuer, coordinator or execution authority is introduced. Financial
 completeness and all existing risk/permit/SYNTHETIC/POST gates remain separate.
+The optional combined selection acquires the assessment symbol's Asset, explicitly
+selected-feed Quote and Paper Clock with the same owned handle. It replays those
+receipts through the existing MarketEvidenceClient before Bridge consumption.
+Unverified clock domains, imported provenance, SIP policy and missing financial/local
+evidence continue to block execution readiness where applicable.
 
 ## PR #31 default-deny GET provenance boundary
 

@@ -24,12 +24,22 @@ from alphaforge.paper.evidence_bridge import (
     observation_fingerprint,
 )
 from alphaforge.paper.financial_admission import validate_contract
+from alphaforge.paper.market_evidence import (
+    MarketCapture,
+    MarketDataHTTP,
+    MarketEndpoint,
+    MarketEvidenceClient,
+    MarketRequest,
+    PaperEvidenceHTTP,
+    QuoteFeed,
+)
 from alphaforge.paper.readiness_models import (
     EvidenceKind,
     EvidenceStamp,
     ReadinessOutcome,
     ReadinessPolicy,
     ReadinessRequest,
+    SessionClockBasis,
 )
 from alphaforge.paper.readonly_models import (
     Endpoint,
@@ -64,6 +74,17 @@ class _Receipt:
     body: bytes
 
 
+@dataclass(frozen=True, repr=False)
+class _MarketReceipt:
+    request: MarketRequest
+    started_at: datetime
+    completed_at: datetime
+    started_ns: int
+    completed_ns: int
+    status: int
+    body: bytes
+
+
 class _Capture:
     def __init__(self, owner):
         self.owner = owner
@@ -72,17 +93,26 @@ class _Capture:
         return self.owner._get(request, config)
 
 
+class _MarketCapture:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def get(self, request, config):
+        return self.owner._get_market(request, config)
+
+
 class _Replay:
     """Private pure parser replay of session-owned bytes, never another GET."""
 
-    def __init__(self, receipts, acquisitions):
+    def __init__(self, receipts, acquisitions, *, market=False):
         check(len(receipts) == len(acquisitions), ReadErrorCode.DATA)
         self.receipts, self.acquisitions, self.cursor = receipts, acquisitions, 0
+        self.market = market
 
     def get(self, request, config):
         check(self.cursor < len(self.receipts), ReadErrorCode.PAGINATION)
         receipt = self.receipts[self.cursor]
-        _shape(receipt, _Receipt)
+        _shape(receipt, _MarketReceipt if self.market else _Receipt)
         capture = self.acquisitions[self.cursor]
         check(type(capture) is tuple and len(capture) == 3)
         original_request, start, end = capture
@@ -99,8 +129,13 @@ class _Replay:
             )
         )
         check(start[0] <= end[0] and start[1] <= start[2] <= end[1] <= end[2], ReadErrorCode.CLOCK)
-        validate_contract(original_request, ReadRequest)
-        validate_contract(receipt.request, ReadRequest)
+        if self.market:
+            for value in (request, original_request, receipt.request):
+                _shape(value, MarketRequest)
+                value.__post_init__()
+        else:
+            validate_contract(original_request, ReadRequest)
+            validate_contract(receipt.request, ReadRequest)
         check(request == receipt.request == original_request, ReadErrorCode.FORBIDDEN)
         check(
             (receipt.started_at, receipt.completed_at, receipt.started_ns, receipt.completed_ns)
@@ -126,8 +161,10 @@ class SingleMacPaperGETSession:
         policy: ReadinessPolicy | None = None,
         *,
         allow_paper_get: bool = False,
+        market_feed: QuoteFeed | None = None,
     ):
         check(type(allow_paper_get) is bool, ReadErrorCode.CONFIGURATION)
+        check(market_feed is None or type(market_feed) is QuoteFeed, ReadErrorCode.CONFIGURATION)
         self._process_id, self._thread = os.getpid(), current_thread()
         self._enabled = allow_paper_get
         self._used = self._busy = self._consumed = self._revoked = False
@@ -138,6 +175,9 @@ class SingleMacPaperGETSession:
         ) = None
         self._receipts, self._ticks = [], []
         self._acquisitions = []
+        self._market_feed = market_feed
+        self._market_captures = None
+        self._market_receipts, self._market_ticks, self._market_acquisitions = [], [], []
         self._clock, self._mono = _utc_now, monotonic_ns
         if not allow_paper_get:
             return
@@ -161,6 +201,9 @@ class SingleMacPaperGETSession:
         self._context = (self._config.account_id, self._credentials.key, self._credentials.secret)
         self._binding = _hash((self._request, self._policy))
         self._http = PaperHTTPTransport()
+        if market_feed is not None:
+            self._paper_market_http = PaperEvidenceHTTP()
+            self._quote_http = MarketDataHTTP()
         self._began = self._sample()
         self._expiry = min(self._request.deadline, self._began[0] + self._policy.readiness_ttl)
         self._live(self._began)
@@ -251,6 +294,12 @@ class SingleMacPaperGETSession:
         self._ticks.append(sample[0])
         return sample[0]
 
+    def _market_tick(self):
+        sample = self._sample()
+        self._live(sample)
+        self._market_ticks.append(sample[0])
+        return sample[0]
+
     def _get(self, request, config):
         self._owner()
         check(self._busy and config is self._config)
@@ -285,6 +334,59 @@ class SingleMacPaperGETSession:
         # the oracle for their own later verification. No new authority is minted.
         self._acquisitions.append((original_request, start, end))
         return status, body
+
+    def _get_market(self, request, config):
+        self._owner()
+        check(self._busy and config is self._config and self._market_feed is not None)
+        _shape(request, MarketRequest)
+        request.__post_init__()
+        check(request.symbol == self._request.intent.request.symbol, ReadErrorCode.IDENTITY)
+        check(
+            request.feed is self._market_feed
+            if request.endpoint is MarketEndpoint.QUOTATION
+            else request.feed is None,
+            ReadErrorCode.FORBIDDEN,
+        )
+        saved, original_request = replace(request), replace(request)
+        start = self._sample()
+        self._live(start)
+        transport = (
+            self._quote_http
+            if request.endpoint is MarketEndpoint.QUOTATION
+            else self._paper_market_http
+        )
+        status, body = transport.get(saved, self._config)
+        end = self._sample()
+        self._live(end)
+        check(type(status) is int and 100 <= status <= 599)
+        check(type(body) is bytes and len(body) <= MAX_RESPONSE_BYTES)
+        body = body if status == 200 else b""
+        self._credentials.guard_artifact(body)
+        check(len(self._market_receipts) < 3, ReadErrorCode.DATA)
+        check(
+            sum(len(r.body) for r in (*self._receipts, *self._market_receipts)) + len(body)
+            <= 8 * 1024 * 1024
+        )
+        self._market_receipts.append(
+            _MarketReceipt(saved, start[0], end[0], start[1], end[2], status, body)
+        )
+        self._market_acquisitions.append((original_request, start, end))
+        return status, body
+
+    def _market_client(self, transport, clock):
+        return MarketEvidenceClient(
+            self._request.intent.request.symbol,
+            self._market_feed,
+            self._config,
+            clock_basis=SessionClockBasis.UNVERIFIED,
+            paper_transport=transport,
+            quote_transport=transport,
+            clock=clock,
+        )
+
+    @staticmethod
+    def _read_market(client):
+        return (client.read_asset(), client.read_quotation(), client.read_session())
 
     @staticmethod
     def _read(client):
@@ -321,6 +423,48 @@ class SingleMacPaperGETSession:
             == bracket,
             ReadErrorCode.IDENTITY,
         )
+        if self._market_feed is None:
+            check(
+                self._market_captures is None
+                and not (self._market_receipts or self._market_ticks or self._market_acquisitions),
+                ReadErrorCode.DATA,
+            )
+        else:
+            check(
+                type(self._market_captures) is tuple
+                and len(self._market_captures) == 3
+                and len(self._market_receipts) == 3,
+                ReadErrorCode.DATA,
+            )
+            check(
+                self._acquisitions[-1][2][0] <= self._market_acquisitions[0][1][0]
+                and self._acquisitions[-1][2][2] <= self._market_acquisitions[0][1][1],
+                ReadErrorCode.CLOCK,
+            )
+            for previous, current in zip(
+                self._market_acquisitions, self._market_acquisitions[1:], strict=False
+            ):
+                check(
+                    previous[2][0] <= current[1][0] and previous[2][2] <= current[1][1],
+                    ReadErrorCode.CLOCK,
+                )
+            market_replay = _Replay(
+                tuple(self._market_receipts), tuple(self._market_acquisitions), market=True
+            )
+            market_ticks = iter(tuple(self._market_ticks))
+            expected_market = self._read_market(
+                self._market_client(market_replay, lambda: next(market_ticks))
+            )
+            check(
+                market_replay.cursor == len(self._market_receipts)
+                and next(market_ticks, None) is None,
+                ReadErrorCode.DATA,
+            )
+            for capture in self._market_captures:
+                _shape(capture, MarketCapture)
+                capture.request.__post_init__()
+                capture.evidence.__post_init__()
+            check(expected_market == self._market_captures, ReadErrorCode.DATA)
 
     def _discard(self):
         self._revoked = True
@@ -328,6 +472,10 @@ class SingleMacPaperGETSession:
         self._receipts.clear()
         self._acquisitions.clear()
         self._ticks.clear()
+        self._market_captures = None
+        self._market_receipts.clear()
+        self._market_acquisitions.clear()
+        self._market_ticks.clear()
 
     def collect(self) -> object:
         self._owner()
@@ -340,6 +488,10 @@ class SingleMacPaperGETSession:
             self._remote = self._read(
                 AlpacaPaperReadOnly(self._config, transport=_Capture(self), clock=self._tick)
             )
+            if self._market_feed is not None:
+                self._market_captures = self._read_market(
+                    self._market_client(_MarketCapture(self), self._market_tick)
+                )
             self._verify()
             handle = object()  # Identity only; no report/hash/source can recreate it.
             self._final()
@@ -374,7 +526,12 @@ class SingleMacPaperGETSession:
                 max(o.completed_at for o in observations),
                 observation_fingerprint(self._remote),
             )
-            inputs = PaperEvidenceInputs(self._remote, source, None, None, None, None, None, None)
+            market = (
+                tuple(capture.evidence for capture in self._market_captures)
+                if self._market_captures is not None
+                else (None, None, None)
+            )
+            inputs = PaperEvidenceInputs(self._remote, source, *market, None, None, None)
             report = bridge_paper_observations(
                 self._request, inputs, self._policy, evaluated_at=self._sample()[0]
             )
