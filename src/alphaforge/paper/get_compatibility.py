@@ -12,6 +12,7 @@ from alphaforge.paper.evidence_bridge import (
     bridge_paper_observations,
     observation_fingerprint,
 )
+from alphaforge.paper.live_get_session import SingleMacPaperGETSession
 from alphaforge.paper.market_evidence import MarketEvidenceClient, QuoteFeed
 from alphaforge.paper.models import OrderIntent
 from alphaforge.paper.paper_identity import load_identity
@@ -57,6 +58,46 @@ def _summary(mode: str) -> dict:
         "reconciled": False,
         "atomic": False,
     }
+
+
+def _owned_compatibility(config, request, policy) -> dict:
+    """Actual session-owned consumer. No imported report/client/source argument."""
+    result = _summary("PAPER_GET_ONLY")
+    session = None
+    try:
+        session = SingleMacPaperGETSession(config, request, policy, allow_paper_get=True)
+        report = session.consume(session.collect())
+        result.update(
+            account_identity="PASS",
+            account_request="PASS",
+            orders_scope="PASS",
+            orders_pagination="PASS",
+            positions_request="PASS",
+            bridge_mapping="PASS",
+            status="COMPATIBILITY_CHECKED",
+            readiness=report.outcome.value,
+        )
+        result["findings"] = sorted({f.code.value for f in report.readiness.findings})
+        result["missing_evidence"] = sorted(
+            set(MISSING)
+            | {
+                f.subject
+                for f in report.readiness.findings
+                if f.code
+                in (ReadinessCode.MISSING, ReadinessCode.PROVENANCE, ReadinessCode.SESSION_TIME)
+            }
+        )
+    except BaseException as error:
+        result.update(bridge_mapping="FAIL", readiness="ERROR")
+        result["failure_category"] = (
+            error.code.value if type(error) is ReadOnlyError else "owned_session_failed"
+        )
+        if type(error) is ReadOnlyError and error.code is ReadErrorCode.IDENTITY:
+            result["account_identity"] = "FAIL"
+    finally:
+        if session is not None:
+            session.close()
+    return result
 
 
 def check_compatibility(
@@ -221,6 +262,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paper-host")
     parser.add_argument("--assessment-file", help="Canonical existing intent/deadline/policy JSON")
     parser.add_argument("--include-market-evidence", action="store_true")
+    parser.add_argument(
+        "--owned-session",
+        action="store_true",
+        help="Use live-scoped account/OPEN orders/positions ownership; no market inputs",
+    )
     parser.add_argument("--quote-feed", choices=[v.value for v in QuoteFeed])
     parser.add_argument(
         "--market-clock-basis",
@@ -235,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         check(args.paper_host == PAPER_HOST, ReadErrorCode.CONFIGURATION)
         check(args.assessment_file is not None, ReadErrorCode.CONFIGURATION)
+        check(
+            not (args.owned_session and args.include_market_evidence), ReadErrorCode.CONFIGURATION
+        )
         check(
             not args.include_market_evidence or args.quote_feed is not None,
             ReadErrorCode.CONFIGURATION,
@@ -251,6 +300,10 @@ def main(argv: list[str] | None = None) -> int:
         config = PaperReadConfig(
             enabled=True, credentials=load_credentials(), account_id=account_id
         )
+        if args.owned_session:
+            result = _owned_compatibility(config, request, policy)
+            _emit(result)
+            return 0 if result["status"] == "COMPATIBILITY_CHECKED" else 1
         client = AlpacaPaperReadOnly(config)
         market = (
             MarketEvidenceClient(

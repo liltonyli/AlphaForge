@@ -1,5 +1,16 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## Single-Mac owned GET acquisition and direct consumption
+
+The [owned GET session](PAPER_TRADING.md#single-mac-owned-get-session) implements the
+bounded in-process decision for Tony, one trusted Mac/account and one active
+execution process. It reuses the real read-only GET stack and Bridge, preserving
+private raw response association, exact scope, lifecycle checks and one-time handle
+consumption. Production entry is an explicit optional compatibility CLI selection;
+default is offline and real GET requires separate operator consent. No new TLS
+stack, protected issuer, coordinator or execution authority is introduced. Financial
+completeness and all existing risk/permit/SYNTHETIC/POST gates remain separate.
+
 ## PR #31 default-deny GET provenance boundary
 
 The isolated [GET provenance admission contract](PAPER_GET_PROVENANCE.md) separates

@@ -1,0 +1,365 @@
+"""Tony's live-scoped GET acquisition and direct Bridge consumer; never a permit.
+
+Production owns its exact real GET transport. Tests may monkeypatch trusted Python,
+but no public transport/client/report/source substitution interface exists.
+"""
+
+import os
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from threading import current_thread
+from time import monotonic_ns
+
+from alphaforge.paper.alpaca_readonly import (
+    MAX_RESPONSE_BYTES,
+    PAPER_HOST,
+    AlpacaPaperReadOnly,
+    PaperHTTPTransport,
+)
+from alphaforge.paper.evidence_bridge import (
+    PaperEvidenceInputs,
+    PaperEvidenceReport,
+    bridge_paper_observations,
+    observation_fingerprint,
+)
+from alphaforge.paper.financial_admission import validate_contract
+from alphaforge.paper.readiness_models import (
+    EvidenceKind,
+    EvidenceStamp,
+    ReadinessOutcome,
+    ReadinessPolicy,
+    ReadinessRequest,
+)
+from alphaforge.paper.readonly_models import (
+    Endpoint,
+    Observation,
+    OrderSelection,
+    OrdersQuery,
+    PaperReadConfig,
+    ReadErrorCode,
+    ReadOnlyError,
+    ReadRequest,
+    check,
+)
+from alphaforge.paper.reconciliation import _hash
+from alphaforge.paper.reconciliation_models import RemoteSnapshot
+from alphaforge.paper.recovery_get import ControlledRecoveryGET, _ns
+from alphaforge.paper.recovery_get_models import _shape, date
+from alphaforge.verification.alpaca import Credentials
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, repr=False)
+class _Receipt:
+    request: ReadRequest
+    started_at: datetime
+    completed_at: datetime
+    started_ns: int
+    completed_ns: int
+    status: int
+    body: bytes
+
+
+class _Capture:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def get(self, request, config):
+        return self.owner._get(request, config)
+
+
+class _Replay:
+    """Private pure parser replay of session-owned bytes, never another GET."""
+
+    def __init__(self, receipts):
+        self.receipts, self.cursor = receipts, 0
+
+    def get(self, request, config):
+        check(self.cursor < len(self.receipts), ReadErrorCode.PAGINATION)
+        receipt = self.receipts[self.cursor]
+        check(request == receipt.request, ReadErrorCode.FORBIDDEN)
+        self.cursor += 1
+        return receipt.status, receipt.body
+
+
+class SingleMacPaperGETSession:
+    """One process/thread, one collection and one identity-handle consumption.
+
+    Default is OFFLINE and never inspects config, clocks or credentials. Explicit
+    opt-in is GET consent only; supplied Credentials must come from the existing
+    approved local loader. No registry or authenticated EvidenceKind is introduced.
+    """
+
+    def __init__(
+        self,
+        config: PaperReadConfig | None = None,
+        request: ReadinessRequest | None = None,
+        policy: ReadinessPolicy | None = None,
+        *,
+        allow_paper_get: bool = False,
+    ):
+        check(type(allow_paper_get) is bool, ReadErrorCode.CONFIGURATION)
+        self._process_id, self._thread = os.getpid(), current_thread()
+        self._enabled = allow_paper_get
+        self._used = self._busy = self._consumed = self._revoked = False
+        self._collecting = False
+        self._handle = self._remote = self._config = self._request = self._policy = None
+        self._credentials = self._context = self._binding = self._began = self._start = (
+            self._last
+        ) = None
+        self._receipts, self._ticks = [], []
+        self._clock, self._mono = _utc_now, monotonic_ns
+        if not allow_paper_get:
+            return
+        self._owner()
+        _shape(config, PaperReadConfig)
+        _shape(config.credentials, Credentials)
+        check(type(config.credentials.key) is str and type(config.credentials.secret) is str)
+        config.__post_init__()
+        check(config.enabled and config.account_id is not None, ReadErrorCode.CONFIGURATION)
+        check(config.max_pages <= 10, ReadErrorCode.CONFIGURATION)
+        validate_contract(request, ReadinessRequest)
+        validate_contract(policy, ReadinessPolicy)
+        date(request.deadline)
+        check(request.expected_account_id == config.account_id, ReadErrorCode.IDENTITY)
+        check(policy.limits.max_state_age <= timedelta(minutes=5), ReadErrorCode.CONFIGURATION)
+        self._config = replace(
+            config, credentials=Credentials(config.credentials.key, config.credentials.secret)
+        )
+        self._request, self._policy = deepcopy(request), deepcopy(policy)
+        self._credentials = self._config.credentials
+        self._context = (self._config.account_id, self._credentials.key, self._credentials.secret)
+        self._binding = _hash((self._request, self._policy))
+        self._http = PaperHTTPTransport()
+        self._began = self._sample()
+        self._expiry = min(self._request.deadline, self._began[0] + self._policy.readiness_ttl)
+        self._live(self._began)
+
+    def __copy__(self):
+        raise TypeError("GET sessions require explicit local initialization")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("GET sessions require explicit local initialization")
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("GET sessions cannot be serialized")
+
+    def __reduce__(self):
+        raise TypeError("GET sessions cannot be serialized")
+
+    def _owned(self) -> bool:
+        # Reuse PR #33's PID and exact supported Thread-instance/liveness rules.
+        return (
+            type(self) is SingleMacPaperGETSession
+            and ControlledRecoveryGET._same_process(self)
+            and ControlledRecoveryGET._same_thread(self)
+        )
+
+    def _owner(self) -> None:
+        check(self._owned(), ReadErrorCode.CONFIGURATION)
+
+    def _sample(self):
+        self._owner()
+        before = self._mono()
+        self._owner()
+        at = date(self._clock())
+        self._owner()
+        after = self._mono()
+        self._owner()
+        check(
+            type(before) is int and type(after) is int and 0 <= before <= after < 2**63,
+            ReadErrorCode.CLOCK,
+        )
+        check(
+            self._last is None or (at >= self._last[0] and before >= self._last[1]),
+            ReadErrorCode.CLOCK,
+        )
+        self._last = at, after
+        return at, before, after
+
+    def _context_live(self):
+        self._owner()
+        check(self._enabled and not self._revoked, ReadErrorCode.CONFIGURATION)
+        self._config.__post_init__()
+        check(
+            self._config.credentials is self._credentials
+            and (self._config.account_id, self._credentials.key, self._credentials.secret)
+            == self._context,
+            ReadErrorCode.IDENTITY,
+        )
+        check(_hash((self._request, self._policy)) == self._binding, ReadErrorCode.CONFIGURATION)
+
+    def _time_live(self, sample):
+        self._owner()
+        check(self._enabled and not self._revoked, ReadErrorCode.CONFIGURATION)
+        at, _, ns = sample
+        check(
+            self._began[0] <= at < self._expiry
+            and ns - self._began[1] < _ns(self._expiry - self._began[0]),
+            ReadErrorCode.CLOCK,
+        )
+        if self._collecting and self._start is not None:
+            check(
+                at - self._start[0] <= self._policy.max_collection_span
+                and ns - self._start[1] <= _ns(self._policy.max_collection_span),
+                ReadErrorCode.CLOCK,
+            )
+
+    def _live(self, sample):
+        self._context_live()
+        self._time_live(sample)
+
+    def _final(self):
+        # Context validation/hashing precedes the terminal clock/lifecycle gate.
+        self._context_live()
+        self._time_live(self._sample())
+        self._owner()
+
+    def _tick(self):
+        sample = self._sample()
+        self._live(sample)
+        self._ticks.append(sample[0])
+        return sample[0]
+
+    def _get(self, request, config):
+        self._owner()
+        check(self._busy and config is self._config)
+        validate_contract(request, ReadRequest)
+        check(request.endpoint in (Endpoint.ACCOUNT, Endpoint.ORDERS, Endpoint.POSITIONS))
+        if request.endpoint is Endpoint.ORDERS:
+            check(
+                request.query == OrdersQuery(status=OrderSelection.OPEN), ReadErrorCode.PAGINATION
+            )
+            check(request.limit == self._config.page_size, ReadErrorCode.PAGINATION)
+        saved = replace(
+            request, query=replace(request.query) if request.query is not None else None
+        )
+        start = self._sample()
+        self._live(start)
+        status, body = self._http.get(saved, self._config)
+        end = self._sample()
+        self._live(end)
+        check(type(status) is int and 100 <= status <= 599)
+        check(type(body) is bytes and len(body) <= MAX_RESPONSE_BYTES)
+        body = (
+            body if status == 200 else b""
+        )  # Preserve redaction even with hostile test responses.
+        self._credentials.guard_artifact(body)
+        check(len(self._receipts) < self._config.max_pages + 6, ReadErrorCode.PAGINATION)
+        check(sum(len(r.body) for r in self._receipts) + len(body) <= 8 * 1024 * 1024)
+        self._receipts.append(_Receipt(saved, start[0], end[0], start[1], end[2], status, body))
+        return status, body
+
+    @staticmethod
+    def _read(client):
+        return RemoteSnapshot(
+            client.read_account(),
+            client.read_orders(OrdersQuery(status=OrderSelection.OPEN)),
+            client.read_positions(),
+            True,
+        )
+
+    def _verify(self):
+        self._live(self._sample())
+        check(self._remote is not None and self._receipts)
+        replay, ticks = _Replay(tuple(self._receipts)), iter(tuple(self._ticks))
+        expected = self._read(
+            AlpacaPaperReadOnly(self._config, transport=replay, clock=lambda: next(ticks))
+        )
+        check(
+            replay.cursor == len(self._receipts) and next(ticks, None) is None,
+            ReadErrorCode.PAGINATION,
+        )
+        _shape(self._remote, RemoteSnapshot)
+        self._remote.__post_init__()
+        for observation in (self._remote.account, self._remote.orders, self._remote.positions):
+            validate_contract(observation, Observation)
+        check(expected == self._remote, ReadErrorCode.DATA)
+        bracket = (self._remote.account.page_hashes[0],) * 2
+        check(
+            self._remote.orders.identity_hashes
+            == self._remote.positions.identity_hashes
+            == bracket,
+            ReadErrorCode.IDENTITY,
+        )
+
+    def _discard(self):
+        self._revoked = True
+        self._handle = self._remote = None
+        self._receipts.clear()
+        self._ticks.clear()
+
+    def collect(self) -> object:
+        self._owner()
+        check(self._enabled, ReadErrorCode.OFFLINE)
+        check(not (self._used or self._busy or self._revoked), ReadErrorCode.CONFIGURATION)
+        self._used = self._busy = self._collecting = True
+        try:
+            self._start = self._sample()
+            self._live(self._start)
+            self._remote = self._read(
+                AlpacaPaperReadOnly(self._config, transport=_Capture(self), clock=self._tick)
+            )
+            self._verify()
+            handle = object()  # Identity only; no report/hash/source can recreate it.
+            self._final()
+            self._handle = handle
+            return handle
+        except BaseException as error:
+            self._discard()
+            code = error.code if type(error) is ReadOnlyError else ReadErrorCode.DATA
+            raise ReadOnlyError(code) from None
+        finally:
+            if self._owned():
+                self._busy = self._collecting = False
+
+    def consume(self, handle: object) -> PaperEvidenceReport:
+        self._owner()
+        check(self._enabled, ReadErrorCode.OFFLINE)
+        check(
+            handle is self._handle
+            and self._handle is not None
+            and not (self._busy or self._consumed or self._revoked),
+            ReadErrorCode.CONFIGURATION,
+        )
+        self._consumed = self._busy = True
+        try:
+            self._verify()
+            observations = (self._remote.account, self._remote.orders, self._remote.positions)
+            source = EvidenceStamp(
+                EvidenceKind.IMPORTED_UNVERIFIED,
+                "alpaca-paper",
+                "https://" + PAPER_HOST,
+                min(o.started_at for o in observations),
+                max(o.completed_at for o in observations),
+                observation_fingerprint(self._remote),
+            )
+            inputs = PaperEvidenceInputs(self._remote, source, None, None, None, None, None, None)
+            report = bridge_paper_observations(
+                self._request, inputs, self._policy, evaluated_at=self._sample()[0]
+            )
+            check(
+                report.outcome in (ReadinessOutcome.BLOCKED, ReadinessOutcome.INDETERMINATE),
+                ReadErrorCode.DATA,
+            )
+            self._final()
+            return report
+        except BaseException as error:
+            self._discard()
+            code = error.code if type(error) is ReadOnlyError else ReadErrorCode.DATA
+            raise ReadOnlyError(code) from None
+        finally:
+            if self._owned():
+                self._busy = False
+
+    def revoke(self) -> None:
+        self._owner()
+        self._discard()
+
+    def close(self) -> None:
+        self.revoke()
+        self._config = self._credentials = self._context = self._request = self._policy = None
