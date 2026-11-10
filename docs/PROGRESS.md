@@ -1,5 +1,68 @@
 # Progress
 
+## PR #30 — fork-safe recovery GET currentness repair, 2026-11-10
+
+Verified clean branch `feature/pr30-offline-recovery-get` at audited
+`91f26e31e3b5faf5a3d4ee9e28ddba632857e60e`; local main/origin/main and merge base
+remain `805aa1f2a7ce678c02dd44de728286e9fcef267d`. This is a targeted developer
+repair of the reported process-boundary Medium, pending independent Astra re-review.
+No new independent PASS or execution authorization is claimed.
+
+Before editing production code, two independent real-fork probes reproduced child
+currentness=True for both OBSERVED_UNVERIFIED and NOT_FOUND reports. Parent/child
+PIDs were 98473/98474 and 98475/98484, with equal inherited thread identities.
+The same probes after repair returned child currentness=False and parent
+currentness=True (98518/98519 and 98520/98533). Both original tests failed before
+repair and passed afterward; no broker request or actual trading database was used.
+
+Only recovery_get.py changes production behavior: capture the actual OS PID at
+construction, reject inherited process use before collection/currentness, check
+process identity around clocks and before reconstruction/final publication, and
+reject collector cloning/serialization. An observed process change produces
+INVALID/no retained collection proof or currentness=False, never implicit
+recollection or a newly adopted PID. Local revoke also rejects an inherited
+collector. Reports remain transferable unverified data; a fresh child collector
+cannot revive a parent's report. Parent state is unaffected by child exits/revoke
+attempts. No new input/report fields, journal format, durable registry or authority.
+
+Added 28 permanent tests in test_recovery_get_process.py without changing existing
+tests: both original outcomes; fork before collection; fresh child initialization;
+three successive forks; expiry/revocation/context/tampering; actual forks in clock,
+context-validation and report-construction paths; collector copy/pickle rejection;
+and rejection of caller-supplied process identity. The 22 fork-specific cases run
+in isolated single-threaded subprocesses with bounded pipe/exit cleanup; only those
+cases skip where os.fork is unavailable. Network/credential/.env/SQLite/POST traps
+remain active. No schema, reservation, risk, Stop/Handoff, permit, Kill Switch,
+SIP/SYNTHETIC, broker transport or historical admission changes.
+
+Actual environment: existing locked Python **3.12.16**, Ruff **0.17.4**, using
+`/private/tmp/alphaforge-pr25-ci.iRdKSR`; no dependency changes. Pytest commands use
+the environment and flags documented in the original PR #30 entry below.
+
+- Original probes: `python -m pytest -q -s -p no:cacheprovider
+  tests/test_recovery_get_process.py` before adding the remaining cases:
+  **2 failed** before (1.04s), **2 passed** after (1.06s).
+- Focused: `python -m pytest -xq -p no:cacheprovider
+  tests/test_recovery_get_process.py tests/test_recovery_get.py`:
+  **161 passed**, 3 dependency warnings, 9.49s.
+- Relevant: same exact 22-path regression listed below plus
+  `tests/test_recovery_get_process.py`: **2276 passed**, 231 dependency warnings,
+  90.91s. No warnings were suppressed.
+- Full: same environment prefix plus
+  `UV_PROJECT_ENVIRONMENT=/private/tmp/alphaforge-pr25-ci.iRdKSR`
+  and `UV_CACHE_DIR=/tmp/alphaforge-uv-cache`, then
+  `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4452 passed**, 2460 dependency warnings, 164.00s.
+- Ruff lint: `ruff check .` passed; format: `ruff format --check .` passed,
+  **161 files already formatted**. `git diff --check` passed.
+
+The local PID gate is not a process supervisor, cross-process execution ownership,
+cross-process revocation service or protection against malicious private Python
+mutation. It checks the originating process at publication/currentness; it does
+not grant continuing freshness after return. Real GET/POST, provenance, durable
+admission and execution remain outside this offline repair. Local commit only;
+no push, PR creation or merge.
+
 ## PR #30 — offline controlled order-recovery GET, 2026-11-10
 
 Verified clean local main/origin/main and GitHub main at

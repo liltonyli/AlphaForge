@@ -145,8 +145,27 @@ A caller lying about all current inputs can create a consistent unverified simul
 this API does not authenticate journal tips, reviewer/credential provenance or revocation
 freshness. Equal copies of a legitimate report are data, not identity capabilities.
 
-A collector is **single-thread confined**, rejects reentrant GET collection and
-introduces no shared ownership locks. A restart/new collector has no prior volatile
+A collector is **process/thread confined**, rejects reentrant GET collection and
+introduces no shared ownership locks. Its constructor captures `os.getpid()` directly,
+before input validation. There is no caller-provided process identity or automatic
+PID adoption. An inherited collector rejects collection as INVALID and currentness
+as false in a forked child, before parsing or clock callbacks; inherited local
+revocation is also rejected. A child must explicitly initialize its own collector
+and explicitly collect its own synthetic observation. The new issuer cannot attest
+a parent's report, including a report transferred through serialization.
+
+The process identity is checked at collection/currentness entry, around injected
+clock sampling, before response reconstruction, and at the terminal publication or
+currentness gate. A process change observed during construction, validation or clock
+callbacks prevents successful publication. No callbacks, response parsing or report
+transformation follow the terminal process check. The gate describes a local check
+immediately before return, not a continuing lease after return. Collector copying
+and serialization are explicitly rejected; reports remain transferable unverified
+data, not transferable currentness capabilities. This is not distributed ownership,
+cross-process revocation, PID-namespace coordination or protection against arbitrary
+private-state mutation by in-process Python code.
+
+A restart/new collector has no prior volatile
 proof. Even after an explicit fresh collection, its different issuer namespace
 rejects the old report. Replayed scripts across changed declared sessions/epochs
 reject; duplicate scripts in one attempt reject. Detecting a deliberately replayed
@@ -183,6 +202,12 @@ request/response binding, missing identities, HTTP errors and malformed data,
 partial/terminal observations, nanosecond/future/stale timestamps, context changes,
 report/type/hash mutations, input alias detachment, expiry, monotonic/UTC rollback,
 delayed constructors and currentness work, local revocation, reentry/thread rejection,
-hard process exit, no real backend/POST, and canonical SQLite bytes/journal/checkpoint/
+hard process exit, actual fork before/during/after collection and currentness,
+new child initialization, repeated child exits, collector serialization rejection,
+no real backend/POST, and canonical SQLite bytes/journal/checkpoint/
 reservations/Kill Switch non-mutation under access traps. This is developer evidence,
 not an independent Astra approval or permission for real Paper execution.
+
+Fork probes execute in fresh single-threaded subprocesses with bounded child
+cleanup and network/credential/SQLite/POST traps. Only fork-specific cases skip
+on platforms without `os.fork()`; ordinary collector and serialization tests run.
