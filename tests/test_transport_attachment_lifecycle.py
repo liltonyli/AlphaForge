@@ -44,7 +44,7 @@ def scenario(tmp_path, mode):
     xb, xp = x.ready()
     shared = x.transport
     if mode == "get":
-        shared.script(submissions=(x.reply(xb),))
+        x.script(submissions=(x.reply(xb),))
         x.core.dispatch(xb, xp)
     y.core.close()
     y.core = HTTPPaperCoordinator.open(
@@ -74,7 +74,7 @@ def test_closed_last_host_does_not_hide_live_legacy_attachment(tmp_path, monkeyp
                 a.session.run_once(permit)
             ab = a.session._coordinator.binding
             assert ab.order.client_order_id == xb.order.client_order_id
-            shared.script(submissions=(a.reply(ab),), lookups=(a.reply(ab),))
+            a.script(submissions=(a.reply(ab),), lookups=(a.reply(ab),))
             n = len(shared.http_requests)
             if mode == "get":
                 x.core.refresh(xb)
@@ -89,7 +89,7 @@ def test_closed_last_host_does_not_hide_live_legacy_attachment(tmp_path, monkeyp
             )
         assert opened is None, "live X must exclude Session A before any write"
         assert a.path.read_bytes() == before
-        shared.script(submissions=(x.reply(xb),), lookups=(x.reply(xb),))
+        x.script(submissions=(x.reply(xb),), lookups=(x.reply(xb),))
         if mode == "get":
             x.core.refresh(xb)
         else:
@@ -138,13 +138,13 @@ def test_live_legacy_routes_and_response_evidence_are_caller_bound(
             (x, xb, xp, "11111111-1111-4111-8111-111111111111"),
             (y, yb, yp, "55555555-5555-4555-8555-555555555555"),
         ):
-            shared.script(submissions=(s.reply(b, id=broker),))
+            s.script(submissions=(s.reply(b, id=broker),))
             assert s.core.dispatch(b, p).outcome is O.COMPLETED
             assert s.core.http_evidence[-1].order.account_id == s.registration.account_id
             assert s.core.http_evidence[-1].result.evidence.order.order_id == broker
         for s, b in ((x, xb), (y, yb), (x, xb)):
             broker = s.core.http_evidence[-1].result.evidence.order.order_id
-            shared.script(lookups=(s.reply(b, id=broker),))
+            s.script(lookups=(s.reply(b, id=broker),))
             assert s.core.refresh(b).outcome is O.COMPLETED
             assert s.core.http_evidence[-1].order.account_id == s.registration.account_id
         assert [r.order.account_id for r in shared.http_requests] == [
@@ -169,7 +169,7 @@ def test_raw_transport_cannot_use_last_host_without_caller_context(tmp_path, ope
     s = http.Setup(tmp_path / "raw.sqlite3")
     try:
         binding, permit = s.ready()
-        s.transport.script(submissions=(s.reply(binding),))
+        s.script(submissions=(s.reply(binding),))
         s.core.dispatch(binding, permit)
         before = s.transport.http_requests
         with pytest.raises(FakeError):
@@ -220,7 +220,7 @@ def test_closing_one_legacy_attachment_preserves_other_and_excludes_session(
             opening(a, expected, x.transport)
         assert a.path.read_bytes() == before
         b, p = survivor.ready()
-        x.transport.script(submissions=(survivor.reply(b),))
+        survivor.script(submissions=(survivor.reply(b),))
         assert survivor.core.dispatch(b, p).outcome is O.COMPLETED
         survivor.core.close()
         active = opening(a, expected, x.transport)
@@ -253,7 +253,7 @@ def test_failed_legacy_initialization_removes_only_new_attachment(tmp_path, monk
                 y.reopen(x.transport)
         assert len(x.transport._attachments) == 1
         xb, xp = x.ready()
-        x.transport.script(submissions=(x.reply(xb),))
+        x.script(submissions=(x.reply(xb),))
         assert x.core.dispatch(xb, xp).outcome is O.COMPLETED
         y.reopen(x.transport)
         assert len(x.transport._attachments) == 2
@@ -297,7 +297,7 @@ def test_inflight_legacy_open_excludes_session_even_before_attachment(tmp_path, 
 def test_concurrent_close_waits_for_own_query_not_other_attachment(tmp_path, monkeypatch):
     x, y = shared_pair(tmp_path, monkeypatch)
     xb, xp = x.ready()
-    x.transport.script(submissions=(x.reply(xb),), lookups=(x.reply(xb),))
+    x.script(submissions=(x.reply(xb),), lookups=(x.reply(xb),))
     x.core.dispatch(xb, xp)
     entered, resume = Event(), Event()
     original = FakePaperHTTP._query
@@ -335,10 +335,12 @@ def test_concurrent_queries_serialize_and_retain_separate_evidence(tmp_path, mon
     x, y = shared_pair(tmp_path, monkeypatch)
     xb, xp = x.ready()
     yb, yp = y.ready()
-    x.transport.script(submissions=(x.reply(xb), y.reply(yb)))
+    x.script(submissions=(x.reply(xb),))
+    y.script(submissions=(y.reply(yb),))
     x.core.dispatch(xb, xp)
     y.core.dispatch(yb, yp)
-    x.transport.script(lookups=(x.reply(xb), y.reply(yb)))
+    x.script(lookups=(x.reply(xb),))
+    y.script(lookups=(y.reply(yb),))
     entered, resume = Event(), Event()
     original = _HTTPAdapter._observe
 
@@ -446,7 +448,8 @@ def test_shared_legacy_restart_preserves_only_exact_database_receipts(tmp_path, 
         xb, xp = x.ready()
         yb, yp = y.ready()
         assert xb.order.client_order_id == yb.order.client_order_id
-        x.transport.script(submissions=(x.reply(xb), y.reply(yb)))
+        x.script(submissions=(x.reply(xb),))
+        y.script(submissions=(y.reply(yb),))
         assert x.core.dispatch(xb, xp).outcome is O.COMPLETED
         assert y.core.dispatch(yb, yp).outcome is O.COMPLETED
         for _ in range(3):
@@ -454,7 +457,7 @@ def test_shared_legacy_restart_preserves_only_exact_database_receipts(tmp_path, 
             y.reopen(x.transport)
             assert len(x.transport._attachments) == 2
             for s, b, p in ((x, xb, xp), (y, yb, yp)):
-                x.transport.script(lookups=(s.reply(b),))
+                s.script(lookups=(s.reply(b),))
                 report = s.core.refresh(b)
                 # A GET does not satisfy restart's separate fresh-account gate.
                 assert report.outcome is O.INDETERMINATE

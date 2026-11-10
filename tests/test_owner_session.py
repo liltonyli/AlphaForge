@@ -56,6 +56,9 @@ class OwnerSetup(Setup):
             monotonic=lambda: int(self.at.timestamp() * 1_000_000) * 1000,
         )
 
+    def script(self, *, submissions=(), lookups=()):
+        return http.script(self.session._coordinator, submissions=submissions, lookups=lookups)
+
     def ready_owner(self):
         self.session.validate_current(self.plan, self.account(revision=2))
         self.session.rearm()
@@ -80,7 +83,7 @@ def test_complete_synthetic_session_reuses_one_core(tmp_path):
 
     def prepared(self, *args):
         result = original(self, *args)
-        s.transport.script(submissions=(s.reply(result.binding),))
+        s.script(submissions=(s.reply(result.binding),))
         return result
 
     with patch.object(GuardedHTTPPaperCoordinator, "prepare", prepared):
@@ -108,9 +111,9 @@ def successful(monkeypatch, s):
 
     def prepared(self, *args):
         result = original(self, *args)
-        if result.binding:
+        if result.binding and self is s.session._coordinator:
             order = result.binding.order.intent
-            s.transport.script(
+            s.script(
                 submissions=(
                     s.reply(
                         result.binding,
@@ -722,7 +725,7 @@ def test_uncertainty_is_durable_without_outer_permits(tmp_path, monkeypatch, fai
     def prepared(self, *args):
         result = original(self, *args)
         value = HTTPFault(HTTPCode.TIMEOUT, True) if failure == "timeout" else HTTPReply(200, b"{}")
-        s.transport.script(submissions=(value,))
+        s.script(submissions=(value,))
         return result
 
     monkeypatch.setattr(GuardedHTTPPaperCoordinator, "prepare", prepared)

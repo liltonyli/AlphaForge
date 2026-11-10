@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from threading import RLock, local
@@ -29,6 +29,15 @@ from alphaforge.paper.http_coordination_models import (
     HTTPAttemptV2,
     HTTPExchange,
     HTTPFailureStage,
+)
+from alphaforge.paper.http_response_slots import (
+    AttachmentState,
+    HTTPAttachment,
+    ResponseAllocation,
+    ResponseBinding,
+    ResponseSlot,
+    ResponseSlotView,
+    ResponseState,
 )
 from alphaforge.paper.order_http import PaperOrderHTTPClient, SyntheticOrderHTTP
 from alphaforge.paper.order_http_models import (
@@ -60,17 +69,6 @@ class _SessionTransportLease:
     owner: object | None = None
 
 
-@dataclass(eq=False, repr=False)
-class _HTTPAttachment:
-    """Registry-owned route; its opaque key is retained by exactly one adapter."""
-
-    adapter: object
-    host: object
-    binding: ExecutionBinding
-    exchange: object | None = None
-    sent: list[FakeRequest] = field(default_factory=list)
-
-
 def _exchange_value(record):
     check(type(record) in (HTTPExchange, *_ATTEMPT_TYPES))
     record.__post_init__()
@@ -96,15 +94,16 @@ class FakePaperHTTP(FakeExecutionTransport):
         super().__init__(before_handoff=before_handoff, during_emission=during_emission)
         check(type(clock_domain) is FakeClockDomain)
         self._clock_domain = clock_domain
-        # The concrete D4 seam validates types; no injected HTTP callbacks.
-        self._http_submissions = SyntheticOrderHTTP(submissions)
-        self._http_lookups = SyntheticOrderHTTP(lookups)
+        # No unowned response pool, including before the first attachment.
+        check(type(submissions) is tuple and type(lookups) is tuple)
+        check(not submissions and not lookups, FakeCode.UNSUPPORTED)
         self._session_lease = None
         self._session_guard = RLock()
         self._session_opening = local()
         self._openings = set()
         self._attachments = {}
         self._receipts = {}  # Exact database/account/path binding, retained for fake restart.
+        self._slots: dict[ResponseSlot, ResponseAllocation] = {}
         self._caller = local()
         # Diagnostic compatibility only. Never selects a request's route.
         self._host_value = None
@@ -142,6 +141,13 @@ class FakePaperHTTP(FakeExecutionTransport):
             self._openings.add(scope[0])
         try:
             yield
+            with self._session_guard:
+                for token, adapter in scope[2]:
+                    record = self._attachments.get(token)
+                    if record is not None and record.adapter is adapter:
+                        check(record.state is AttachmentState.OPENING, FakeCode.OWNERSHIP)
+                        check(record.host._ready and not record.host._failed, FakeCode.OWNERSHIP)
+                        record.state = AttachmentState.ACTIVE
         except BaseException:
             # Only attachments allocated by this failed initialization are
             # revoked. A surviving legacy caller's route is never touched.
@@ -201,10 +207,14 @@ class FakePaperHTTP(FakeExecutionTransport):
                 FakeCode.OWNERSHIP,
             )
             token = object()
-            self._attachments[token] = _HTTPAttachment(
-                adapter, host, host._binding, sent=self._receipts.setdefault(host._binding, [])
-            )
             scope = getattr(self._session_opening, "scope", None)
+            self._attachments[token] = HTTPAttachment(
+                adapter,
+                host,
+                host._binding,
+                AttachmentState.OPENING if scope is not None else AttachmentState.ACTIVE,
+                self._receipts.setdefault(host._binding, []),
+            )
             if scope is not None:
                 scope[2].append((token, adapter))
             if self._session_lease is not None:
@@ -216,18 +226,46 @@ class FakePaperHTTP(FakeExecutionTransport):
         with self._session_guard:
             record = self._attachments.get(token)
             if record is not None and record.adapter is adapter:
+                record.state = AttachmentState.RETIRED
+                self._retire_slots(token)
                 del self._attachments[token]
                 if self._session_lease is not None and self._session_lease.host is record.host:
                     if record.host._closed:
                         self._release_session(self._session_lease)
 
-    def _attachment(self, token, adapter):
+    def _begin_close(self, token, adapter):
+        with self._session_guard:
+            record = self._attachments.get(token)
+            if record is not None and record.adapter is adapter:
+                record.state = AttachmentState.CLOSING
+                # W serializes actual operations with writer close. An attempt
+                # already selected before CLOSING may finish for this SAME
+                # owner; close cannot transfer it or enqueue a late response.
+                self._retire_slots(token, keep=record.inflight)
+
+    def _retire_slots(self, token, keep=None):
+        # M is held. Never parse, serialize, call callbacks or acquire W/T here.
+        for slot, allocation in self._slots.items():
+            if allocation.binding.attachment is token and slot is not keep:
+                allocation.reply = None
+                allocation.state = ResponseState.RETIRED
+
+    def _attachment(self, token, adapter, *, closing=False):
         with self._session_guard:
             record = self._attachments.get(token)
             check(record is not None and record.adapter is adapter, FakeCode.OWNERSHIP)
             host, owner = record.host, adapter._owner
             check(
-                adapter.coordinator is host
+                (
+                    record.state is AttachmentState.ACTIVE
+                    or (
+                        closing
+                        and record.state is AttachmentState.CLOSING
+                        and record.inflight is not None
+                        and getattr(self._caller, "slot", None) is record.inflight
+                    )
+                )
+                and adapter.coordinator is host
                 and host._adapter is adapter
                 and adapter._transport is self
                 and adapter._http_attachment is token
@@ -278,7 +316,7 @@ class FakePaperHTTP(FakeExecutionTransport):
             # admission. Contention fences this caller; it does not retry send.
             check(self._session_guard.acquire(blocking=False), FakeCode.OWNERSHIP)
             try:
-                record = self._attachment(token, adapter)
+                record = self._attachment(token, adapter, closing=True)
                 if request is not None:
                     binding = record.host._coordination["binding"]
                     check(
@@ -309,9 +347,26 @@ class FakePaperHTTP(FakeExecutionTransport):
 
     @_last_exchange.setter
     def _last_exchange(self, value):
+        # Legacy test authors may select a supported persisted envelope. They
+        # cannot replace the allocated result or its request ownership.
+        exchange = _exchange_value(value)
         record = self._diagnostic_attachment()
         check(record is not None, FakeCode.OWNERSHIP)
-        record.exchange = value
+        if self._playback is None:
+            slot = getattr(self._caller, "slot", None)
+            current = self._slots.get(slot)
+            check(current is not None and current.record is not None)
+            original = _exchange_value(current.record)
+            with self._session_guard:
+                allocation = self._slot(slot, record.adapter)
+                check(allocation is current)
+                check(exchange is original, FakeCode.OWNERSHIP)
+                allocation.record = value
+                record.exchange = value
+        else:
+            with self._session_guard:
+                self._attachment(record.adapter._http_attachment, record.adapter, closing=True)
+                record.exchange = value
 
     def _bind_session_owner(self, lease, host):
         with self._session_guard:
@@ -367,11 +422,192 @@ class FakePaperHTTP(FakeExecutionTransport):
         submissions: tuple[HTTPReply | HTTPFault, ...] = (),
         lookups: tuple[HTTPReply | HTTPFault, ...] = (),
     ) -> None:
-        """Append authored test replies after the stable client ID is prepared."""
-        send, query = SyntheticOrderHTTP(submissions), SyntheticOrderHTTP(lookups)
-        with self._lock:
-            self._http_submissions._replies.extend(send._replies)
-            self._http_lookups._replies.extend(query._replies)
+        """Empty legacy calls only. Nonempty unowned replies are unsupported."""
+        check(type(submissions) is tuple and type(lookups) is tuple)
+        check(not submissions and not lookups, FakeCode.UNSUPPORTED)
+
+    def _reserve_response(self, adapter, request):
+        # Materialize all wire fields BEFORE M; body/target may serialize.
+        method, target, body = request.method, request.target, request.body
+        with self._session_guard:
+            attachment = self._attachment(adapter._http_attachment, adapter)
+            attachment.next_attempt += 1
+            slot = ResponseSlot()
+            binding = ResponseBinding(
+                self,
+                adapter._http_attachment,
+                adapter,
+                attachment.host,
+                attachment.binding,
+                adapter._owner,
+                attachment.host._epoch,
+                request,
+                method,
+                target,
+                body,
+                attachment.next_attempt,
+            )
+            self._slots[slot] = ResponseAllocation(binding)
+            return slot
+
+    def _slot(self, slot, adapter):
+        check(type(slot) is ResponseSlot and slot in self._slots, FakeCode.OWNERSHIP)
+        allocation = self._slots[slot]
+        b = allocation.binding
+        attachment = self._attachment(adapter._http_attachment, adapter, closing=True)
+        check(
+            b.transport is self
+            and b.attachment is adapter._http_attachment
+            and b.adapter is adapter
+            and b.host is attachment.host
+            and b.database == attachment.binding
+            and b.owner is adapter._owner
+            and b.epoch == attachment.host._epoch,
+            FakeCode.OWNERSHIP,
+        )
+        return allocation
+
+    def script_for(self, slot: ResponseSlot, reply: HTTPReply | HTTPFault) -> None:
+        """Assign one authored value to one existing allocation, never a pool."""
+        check(type(reply) in (HTTPReply, HTTPFault))
+        with self._session_guard:
+            check(type(slot) is ResponseSlot and slot in self._slots, FakeCode.OWNERSHIP)
+            adapter = self._slots[slot].binding.adapter
+            self._attachment(adapter._http_attachment, adapter)  # ACTIVE only for enqueue.
+            allocation = self._slot(slot, adapter)
+            check(allocation.state is ResponseState.RESERVED, FakeCode.CONFLICT)
+            allocation.reply, allocation.state = reply, ResponseState.QUEUED
+
+    @property
+    def response_slots(self) -> tuple[ResponseSlotView, ...]:
+        """Synthetic detached diagnostics; never used to choose a response."""
+        with self._session_guard:
+            return tuple(
+                ResponseSlotView(
+                    slot, a.binding, a.state, a.delivered, a.reply is not None, a.record
+                )
+                for slot, a in self._slots.items()
+            )
+
+    @contextmanager
+    def _response_attempt(self, adapter, operation):
+        if self._playback is not None:
+            # Replay consumes only persisted HTTPExchange/Attempt evidence.
+            yield
+            return
+        try:
+            check(getattr(self._caller, "slot", None) is None, FakeCode.OWNERSHIP)
+            with self._session_guard:
+                self._attachment(adapter._http_attachment, adapter)
+                slots = [
+                    s
+                    for s, a in self._slots.items()
+                    if a.binding.attachment is adapter._http_attachment
+                    and a.binding.request.operation is operation
+                    and a.state in (ResponseState.RESERVED, ResponseState.QUEUED)
+                ]
+            # A missing response gets its OWN empty slot. Never borrow a later
+            # or foreign reply, even if IDs, payloads and digests are identical.
+            slot = slots[0] if slots else adapter._reserve_response(operation)
+            with self._session_guard:
+                attachment = self._attachment(adapter._http_attachment, adapter)
+                check(attachment.inflight is None, FakeCode.OWNERSHIP)
+                attachment.inflight = slot
+                self._caller.slot = slot
+        except BaseException:
+            adapter.coordinator._fence()
+            raise
+        try:
+            yield
+        finally:
+            self._caller.slot = None
+            with self._session_guard:
+                attachment = self._attachments.get(adapter._http_attachment)
+                if attachment is not None and attachment.inflight is slot:
+                    attachment.inflight = None
+                a = self._slots[slot]
+                if a.state in (ResponseState.RESERVED, ResponseState.QUEUED):
+                    a.reply, a.state = None, ResponseState.RETIRED
+                elif a.state in (ResponseState.CLAIMED, ResponseState.RESULT_READY):
+                    a.reply, a.state = None, ResponseState.INTERRUPTED
+
+    def _claim_reply(self, operation):
+        # Called at actual handoff under T, AFTER final authorization / G.
+        # M acquisition must not introduce a new blocking dispatch wait.
+        attachment = self._request_attachment()
+        try:
+            check(self._session_guard.acquire(blocking=False), FakeCode.OWNERSHIP)
+            try:
+                slot = getattr(self._caller, "slot", None)
+                allocation = self._slot(slot, attachment.adapter)
+                check(allocation.binding.request.operation is operation, FakeCode.OWNERSHIP)
+                check(allocation.state in (ResponseState.RESERVED, ResponseState.QUEUED))
+                raw, allocation.reply = allocation.reply, None
+                allocation.state = ResponseState.NO_REPLY if raw is None else ResponseState.CLAIMED
+                return allocation, raw
+            finally:
+                self._session_guard.release()
+        except BaseException:
+            attachment.host._fence()
+            raise
+
+    def _finish_result(self, allocation, record):
+        try:
+            with self._session_guard:
+                slot = self._caller.slot
+                check(
+                    self._slot(slot, allocation.binding.adapter) is allocation, FakeCode.OWNERSHIP
+                )
+                check(allocation.state in (ResponseState.CLAIMED, ResponseState.NO_REPLY))
+                allocation.record = record
+                if allocation.state is ResponseState.CLAIMED:
+                    allocation.state = (
+                        ResponseState.INTERRUPTED
+                        if record.failure is not None
+                        else ResponseState.RESULT_READY
+                    )
+        except BaseException:
+            allocation.binding.host._fence()
+            raise
+
+    def _take_result(self, adapter, response):
+        record = self._last_exchange
+        check(record is not None)
+        exchange = _exchange_value(record)  # Full model validation outside M.
+        check(response is exchange.result)
+        if self._playback is None:
+            candidate = self._slots.get(getattr(self._caller, "slot", None))
+            check(candidate is not None, FakeCode.OWNERSHIP)
+            binding = candidate.binding
+            expected_digest = hashlib.sha256(
+                binding.body or binding.target.encode("ascii")
+            ).hexdigest()
+            check(
+                exchange.operation is binding.request.operation
+                and exchange.order == binding.request.order
+                and exchange.request_sha256 == expected_digest,
+                FakeCode.OWNERSHIP,
+            )
+        with self._session_guard:
+            self._attachment(adapter._http_attachment, adapter, closing=True)
+            if self._playback is None:
+                allocation = self._slot(self._caller.slot, adapter)
+                check(
+                    allocation.state
+                    in (
+                        ResponseState.RESULT_READY,
+                        ResponseState.NO_REPLY,
+                        ResponseState.INTERRUPTED,
+                    )
+                    and not allocation.delivered
+                    and allocation.record is record,
+                    FakeCode.OWNERSHIP,
+                )
+                check(exchange.order == allocation.binding.request.order)
+                allocation.delivered = True
+                if allocation.state is ResponseState.RESULT_READY:
+                    allocation.state = ResponseState.DELIVERED
+            return record
 
     def _exchange(self, operation):
         host = self._request_attachment().host
@@ -384,6 +620,21 @@ class FakePaperHTTP(FakeExecutionTransport):
             binding.order.intent,
         )
         request = OrderHTTPRequest(operation, order)
+        allocation, raw = (
+            (None, None) if self._playback is not None else self._claim_reply(operation)
+        )
+        if allocation is not None:
+            try:
+                check(
+                    allocation.binding.request == request
+                    and allocation.binding.method == request.method
+                    and allocation.binding.target == request.target
+                    and allocation.binding.body == request.body,
+                    FakeCode.OWNERSHIP,
+                )
+            except BaseException:
+                host._fence()
+                raise
         self._http_requests.append(request)
         # Sample AFTER fake handoff. Replay consumes exactly this recorded sample;
         # neither replay nor recovery invokes even the caller's scripted HTTP seam.
@@ -404,9 +655,9 @@ class FakePaperHTTP(FakeExecutionTransport):
             stage = HTTPFailureStage.RESPONSE
             try:
                 policy = scope["plan"][2]
-                scripted = (
-                    self._http_submissions if operation is Operation.SUBMIT else self._http_lookups
-                )
+                if raw is None:
+                    raise StorageError()  # NO_REPLY: possible handoff, no broker evidence.
+                scripted = SyntheticOrderHTTP((raw,))
                 # Synthetic constants only; no configuration loader or user secrets.
                 config = OrderHTTPConfig(
                     binding.account_id,
@@ -415,10 +666,8 @@ class FakePaperHTTP(FakeExecutionTransport):
                     Credentials("OFFLINE-D5-DUMMY-KEY", "OFFLINE-D5-DUMMY-SECRET"),
                 )
                 client = PaperOrderHTTPClient(config, clock=lambda: at, transport=scripted)
-                if scripted._replies:
-                    raw = scripted._replies[0]
-                    if type(raw) is HTTPReply and type(raw.body) is bytes:
-                        raw_hash = hashlib.sha256(raw.body).hexdigest()
+                if type(raw) is HTTPReply and type(raw.body) is bytes:
+                    raw_hash = hashlib.sha256(raw.body).hexdigest()
                 # Durable identity/claim, NOT this ephemeral client cache, prevents
                 # another POST across restart. All post-clock handling is covered.
                 result = (
@@ -454,6 +703,7 @@ class FakePaperHTTP(FakeExecutionTransport):
                         hashlib.sha256(request.body or request.target.encode("ascii")).hexdigest(),
                     )
             record = HTTPAttemptV2(exchange, self._clock_domain, failure)
+            self._finish_result(allocation, record)
         self._last_exchange = record
         return exchange.result
 
@@ -500,15 +750,42 @@ class _HTTPAdapter(_ReadinessAdapter):
         transport = self._transport
         if type(transport) is FakePaperHTTP:
             with transport._from_adapter(self):
-                return super().dispatch(order, permit)
+                with transport._response_attempt(self, Operation.SUBMIT):
+                    return super().dispatch(order, permit)
         return super().dispatch(order, permit)
 
     def refresh(self, order):
         transport = self._transport
         if type(transport) is FakePaperHTTP:
             with transport._from_adapter(self):
-                return super().refresh(order)
+                with transport._response_attempt(self, Operation.LOOKUP):
+                    return super().refresh(order)
         return super().refresh(order)
+
+    def _reserve_response(self, operation: Operation) -> ResponseSlot:
+        """Explicit synthetic allocation after canonical prepare, under W."""
+        host = self.coordinator
+        check(type(self._transport) is FakePaperHTTP)
+        # Fail promptly for CLOSING without waiting behind that caller's W.
+        # Release M before acquiring W; the transport repeats the check below.
+        with self._transport._session_guard:
+            self._transport._attachment(self._http_attachment, self)
+        with host._lock:
+            check(type(operation) is Operation)
+            check(type(self._transport) is FakePaperHTTP)
+            scope = host._coordination
+            check(scope is not None, FakeCode.OWNERSHIP)
+            b = scope["binding"]
+            request = OrderHTTPRequest(
+                operation,
+                PaperOrder(
+                    b.account_id,
+                    scope["plan"][1].asset.asset_id,
+                    b.order.client_order_id,
+                    b.order.intent,
+                ),
+            )
+            return self._transport._reserve_response(self, request)
 
     def _check_transport(self, transport):
         self.coordinator._check_transport(transport)
@@ -545,8 +822,11 @@ class _HTTPAdapter(_ReadinessAdapter):
 
     def _observe(self, entry, response):
         host = self.coordinator
-        record = self._transport._last_exchange
-        check(record is not None and response is _exchange_value(record).result)
+        try:
+            record = self._transport._take_result(self, response)
+        except BaseException:
+            host._fence()
+            raise
         projected = host._retain_exchange(record)
         return super()._observe(entry, projected)
 
@@ -600,6 +880,9 @@ class _HTTPCore(_CoordinationCore):
             return super().open_pinned(*args, transport=transport, **kwargs)
 
     def close(self):
+        adapter = getattr(self, "_http_attached_adapter", None)
+        if adapter is not None and type(adapter._transport) is FakePaperHTTP:
+            adapter._transport._begin_close(adapter._http_attachment, adapter)
         with self._lock:
             super().close()
             adapter = getattr(self, "_http_attached_adapter", None)
@@ -607,12 +890,19 @@ class _HTTPCore(_CoordinationCore):
                 adapter._release_http()
 
     def refresh(self, order):
+        # Same-thread callbacks cannot start a nested START frame or take a
+        # second slot while an outer synthetic request owns the caller context.
+        check(getattr(self._adapter._transport._caller, "slot", None) is None, FakeCode.OWNERSHIP)
         with self._lock:
             transport = self._adapter._transport
             with transport._from_adapter(self._adapter):
                 # The inherited handoff search sees only this attachment's
                 # receipts, even if another database generated identical IDs.
                 return super().refresh(order)
+
+    def dispatch(self, order, permit):
+        check(getattr(self._adapter._transport._caller, "slot", None) is None, FakeCode.OWNERSHIP)
+        return super().dispatch(order, permit)
 
     def _check_transport(self, transport):
         check(
@@ -800,6 +1090,10 @@ class HTTPPaperCoordinator(PaperCoordinator):
     def __init__(self, core):
         check(type(core) is _HTTPCore)
         self._core = core
+
+    def reserve_response(self, operation: Operation) -> ResponseSlot:
+        """Test-only reply allocation; never authorizes dispatch or contacts a broker."""
+        return self._core._adapter._reserve_response(operation)
 
     @property
     def http_evidence(self) -> tuple[HTTPExchange, ...]:

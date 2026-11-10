@@ -1,5 +1,86 @@
 # Progress
 
+## PR #29 — attachment-scoped synthetic response lifecycle, 2026-11-09
+
+Verified clean `feature/b3e5-offline-owner-session` at
+`968b72ff1fb5a7d6c00e53f86c5b44e09d1ffe07`; main, origin/main and merge base are
+`47c748ff5d53380ce2e47fe27941e2cb7cba4410`. This implements the user's bounded
+response-slot architecture. No new independent Astra implementation PASS is claimed.
+
+Before production edits, six newly authored reproductions all failed: closed X's
+POST/GET consumed by Session A; live X/Y reverse-order POST; same account/different
+full databases with identical client IDs; missing account_id falsely attributed
+through a shared reply pool; enqueue/close followed by another Session's consumption.
+Distinct synthetic diagnostic fields made raw response hashes distinguishable.
+Recorded actual attachment/database, requesting account, consuming HTTPAttempt and
+response digest; the old global FIFO transferred those bodies despite correct
+request routing. Temporary databases and socket/credential/real-HTTP/.env traps only.
+
+Removed the global submission/lookup reply sources. Nonempty legacy constructor
+and script calls now reject explicitly, including sole-attachment use. Empty
+construction remains supported. `reserve_response(operation)` allocates an opaque
+identity after canonical prepare; `script_for(slot, reply)` assigns one exact
+authored reply/fault. Membership binds transport, attachment, adapter/core, complete
+account/database/path, exact owner/epoch, canonical order/client ID, operation,
+materialized wire fields and attachment-local attempt identity. Copy/digest equality
+cannot convey allocation identity. Each claim uses its own one-response parser.
+
+Slots follow RESERVED -> QUEUED -> CLAIMED -> RESULT_READY -> DELIVERED, with
+NO_REPLY, INTERRUPTED and RETIRED fail-closed states. Only the earliest pending
+slot within that attachment/operation is eligible. An empty earlier slot cannot
+borrow a later reply. Missing replies produce the existing uncertain failure
+envelope; stronger newly allocated GET evidence may resolve ordinary uncertainty,
+never restore a permit or rearm Kill Switch. Result identity/request binding are
+verified before retaining broker evidence and invoking the canonical BROKER barrier.
+
+Attachments follow OPENING -> ACTIVE -> CLOSING -> RETIRED. Close marks CLOSING
+under metadata M before waiting for W: no new allocations/enqueues. One attempt
+selected before close may finish for its unchanged caller while close waits for W;
+other slots retire immediately. Successful writer close retires all remaining
+allocations, clearing raw queued bodies but retaining diagnostic record/delivery
+facts. Failed close stays CLOSING; stale closes cannot retire a newer generation.
+Factories publish ACTIVE only after initialization succeeds. No GC-based release.
+
+M never acquires W/T/A/O/G or holds callbacks, parsing, serialization, SQLite,
+clocks or waits. Actual handoff/claim uses nonblocking M. Post-handoff metadata
+cannot initiate another request. Reentrant GET/POST rejects before a nested START.
+The existing G admission decision, pinned writer, permits, risk/reservations,
+financial evidence, SYNTHETIC/SIP gates and real HTTP-disabled state are unchanged.
+
+Migrated synthetic fixtures to explicit coordinator-owned slots, including process
+interruption scripts. New-generation recovery GET replies are authored after reopen;
+no carry-over queue. A chained test hook is now limited to its exact coordinator.
+AST comparison confirms all **487 preexisting assert statements** in the seven
+migrated test files remain unchanged. No test outcome assertion was removed.
+
+Actual verification in the existing locked Python 3.12 environment, PYTHONPATH and
+PYTHONHOME unset, user-site disabled, no dependency or network setup required:
+
+- Before repair: **6 failed** original contamination probes, 3 warnings, 1.78s.
+- New response lifecycle matrix: **36 passed**, 3 dependency warnings, 2.48s.
+  Covers reverse GET/POST, same-ID/different-DB, slot copy/reconstruction/replay,
+  late/no replies, wrong fields/results, exact persisted broker/checkpoint facts,
+  concurrent enqueue/parser/close, reentry, Stop, and three repeated reopens.
+- Relevant attachment/Owner Session/pinned/guarded/HTTP/coordination/durable/fake/
+  reconciliation regression: **1225 passed**, 3 warnings, 72.32s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4250 passed**, 2460 dependency warnings, 153.69s. Warnings were not suppressed.
+- Ruff lint and format passed (**155 Python files**); `git diff --check` passed.
+
+Only `http_coordination.py` and new volatile `http_response_slots.py` change in
+production. No schema/codec, marker grammar, timestamp domain or replay algorithm
+change. Supported historical formats replay only persisted evidence, never live
+slots; actual child-process interruption/reopen coverage remains in the tests.
+New allocations are not durable broker proofs, and old journals cannot establish
+which fixture originally allocated a body. Synthetic slot authors are trusted;
+missing account_id does not prove account identity. Immutable payload values may
+author distinct allocations; single-claim is per allocation, not byte uniqueness.
+No account-wide/cross-host fencing or protection against arbitrary private Python
+mutation. No broker, credentials, actual trading databases, push, PR or merge.
+Independent Astra High should challenge the full ownership table and slot state
+graph in OFFLINE_OWNER_SESSION.md, both sides of close/claim, allocation forgery,
+same-ID databases, response-to-journal binding and unchanged Clock/Stop replay.
+
 ## PR #29 — complete fake HTTP attachment lifetime repair, 2026-11-09
 
 Started clean `feature/b3e5-offline-owner-session` at audited

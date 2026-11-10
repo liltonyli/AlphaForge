@@ -9,7 +9,7 @@ establish financial or execution authority.
 
 ## Lifecycle and exclusive ownership
 
-`OfflineOwnerSession.open(anchor, clock=..., transport=FakePaperHTTP(...))` is the
+`OfflineOwnerSession.open(anchor, clock=..., transport=FakePaperHTTP())` is the
 only construction path. OBSERVER and PINNED_OWNER are internal opening stages;
 the returned Session is RECOVERY_ONLY. Existing `open_pinned` validates independent
 external pins and complete recovery before returning one coordinator. That same
@@ -53,18 +53,110 @@ actual caller rather than adding a wait after final authorization/G admission.
 An admitted interrupted attempt remains POTENTIALLY_SENT, even with zero fake sends;
 it is never blindly retried. G remains the v2 Stop/handoff linearization point.
 
-Close holds the existing writer lock and unregisters only its own attachment after
-writer close succeeds. It waits for its own in-flight operation, cannot release a
-different live attachment, and is idempotent across subsequent owners. Failed close
-keeps the attachment until explicit successful cleanup. Failed initialization fences
-and removes only attachments created by that attempt. Merely fenced cores retain
-their attachment. No destructor, garbage collection or last-host scan releases
-ownership. Private replay transports detach at their command boundary; existing
-Clock/Stop samples, journal formats and replay decisions are unchanged.
+Close first marks its exact attachment CLOSING under M, then waits for W and
+unregisters after writer close succeeds. It cannot allocate/enqueue more replies
+while CLOSING. The one attempt selected before close may finish for its original
+caller while close waits for W; it cannot transfer its reply. All other allocations
+retire immediately. Failed close keeps a CLOSING registration until explicit cleanup.
+Double/stale close cannot release another caller. Failed initialization fences and
+removes only attachments created by that attempt. Merely fenced cores retain their
+attachment. No destructor, garbage collection or last-host scan releases ownership.
+Private replay transports detach at their command boundary; existing Clock/Stop
+samples, journal formats and replay decisions are unchanged.
 
 This is a bounded in-process synthetic lifecycle contract, not account-wide
 ownership, authenticated provenance, durable broker idempotency or cross-host
 fencing. Trusted Python can mutate internals; attachment objects are not a sandbox.
+
+### Attachment-scoped response slots
+
+Request routing alone does not establish response ownership. Nonempty
+`FakePaperHTTP(submissions=..., lookups=...)` and `transport.script(...)` reject,
+including on a sole attachment. Empty construction/compatibility calls remain
+supported. No unowned queue exists. After canonical prepare, trusted synthetic
+fixtures allocate explicitly:
+
+```python
+slot = coordinator.reserve_response(Operation.SUBMIT)
+transport.script_for(slot, synthetic_reply)
+# Existing readiness, permit, authorization and dispatch gates still apply.
+```
+
+The concrete response model lives in `http_response_slots.py`; it is volatile and
+has no journal codec tag. Each identity-registered ResponseSlot has one immutable
+binding: transport object, opaque attachment, exact adapter/core, full canonical
+account/database/path, owner object/epoch, operation, canonical PaperOrder and
+client ID, materialized HTTP method/target/query/body, and an attachment-local
+allocation/attempt number. Copying, deserializing, reconstructing or matching a
+digest cannot create registry membership. Same client ID or identical payload
+across two databases does not make their slots interchangeable. Response JSON may
+omit account_id under the existing parser contract; ownership comes from the
+explicit synthetic allocation, never from that absence, a source label or a hash.
+
+| Slot state | Meaning and permitted next step |
+| --- | --- |
+| RESERVED | Bound allocation, no reply; one `script_for` moves it to QUEUED |
+| QUEUED | Exactly one authored reply/fault; only its original attempt may claim it |
+| CLAIMED | Reply removed from the allocation; parsed once outside M in a fresh one-response SyntheticOrderHTTP |
+| RESULT_READY | Parsed HTTPAttemptV2 bound to that allocation; exact issued-result identity required for delivery |
+| DELIVERED | Adapter accepted that slot's result; no second claim/delivery; broker validity and durable confirmation still use canonical validators |
+| NO_REPLY | Its own empty allocation reached handoff; uncertain envelope, no broker body, no borrowing or retry |
+| INTERRUPTED | Claim/handling/delivery interrupted; any received facts remain explicitly untrusted under existing envelope rules |
+| RETIRED | No enqueue, claim or reuse; raw queued reply cleared; record/delivery diagnostics may remain |
+
+An attempt selects the earliest unconsumed slot **within its exact attachment and
+operation** before final dispatch checks. A RESERVED earlier slot yields NO_REPLY;
+it cannot skip to a later QUEUED reply. If no slot exists, a new empty slot is
+reserved for that attempt. A denied attempt retires its selected allocation without
+HTTP submission. Repeating dispatch uses the existing stable result, never another
+POST. Sequential identical GETs require distinct slots and result identities.
+An immutable authored HTTPReply value may be used to author multiple slots; those
+are distinct allocations. Single-claim applies to allocation identity, not byte
+uniqueness or Python identity of the authored payload value.
+
+Before retaining broker facts, the adapter verifies live registration, bound
+request fields/digest, slot record identity and the exact issued result object.
+It then reuses the existing lifecycle, quantity, amount and chronology checks and
+BROKER journal barrier. A slot is not a broker identity certificate or a permit.
+DELIVERED means the result reached the adapter, not that SQLite confirmation
+succeeded. Failed persistence retains the canonical fail-closed recovery behavior.
+
+Attachment lifecycle is OPENING -> ACTIVE -> CLOSING -> RETIRED. Opening/closing
+attachments cannot allocate or enqueue slots. Close retires all allocations once
+its in-flight operation finishes. Reopening the same database creates a new
+attachment generation/owner; every recovery query requires a newly authored slot.
+Slots and raw scripted bodies are never persisted. Replay reads only the existing
+HTTPExchange/HTTPAttempt/HTTPAttemptV2 journal evidence, never live slots or scripts.
+Mixed historical formats retain their prior semantics; no schema, marker grammar,
+Clock/Stop trace or recovery decision changes. Imported old journals cannot
+retroactively prove which fixture allocated their responses.
+
+| Mutable state | Owner and synchronization | Lifetime / retirement |
+| --- | --- | --- |
+| Attachment registry and OPENING scopes | Exact transport, M | Explicit factory success/failure and close; no last-host/GC inference |
+| Session lease | Transport, exact anchor/host/owner, M | Exclusive claim before SQLite; exact release after writer close |
+| ResponseSlot -> ResponseAllocation registry | Transport, M; identity membership | One attachment generation; raw reply cleared at claim/retirement |
+| Allocation state, record, delivered bit | Exact bound attempt, M | At most one enqueue, claim and delivery; terminal states never reused |
+| Per-thread caller/selected slot | Exact adapter under W, thread-local; selected attachment pointer under M | Operation context; cleared in finally, including failure |
+| Attachment last exchange | Exact attachment, M; W/T serialize operations | Diagnostics/legacy envelope fixtures; never chooses a reply |
+| Retained fake sent receipts | Exact account/full database/path; W/T, metadata registration under M | May support same-database fake restart; never response ownership |
+| Aggregate HTTP/sent histories | Transport, T | Diagnostics only, no response selection or account-wide idempotency |
+| SyntheticOrderHTTP parser queue/cache | Fresh one-response parser under its own lock | One claimed slot; no shared mutable parser |
+| Playback evidence | Private replay transport, canonical recorded command | Persisted evidence only; detached after command |
+| Orders, reservations, permits, journal/checkpoint | Existing canonical core and W/T/A/O/G contracts | No new ledger, authorization or recovery authority |
+
+Lock order remains W -> T -> A -> O -> G. M never acquires these locks and is not
+held during SQLite, clocks, parsing, serialization, callbacks or waits. Reservation
+materializes wire fields before M. Enqueue needs only M, so it can proceed for Y
+while X holds T parsing its own reply. Actual send/query and reply claim acquire M
+nonblockingly after final checks; contention fences the caller, preserving the
+committed prefix. Post-handoff result metadata may acquire M without starting any
+new send. Same-thread nested GET/POST is rejected before another START append.
+Close releases M before waiting for W. The existing G decision remains authoritative:
+Stop wins first => no submission; admission wins first => at most one submission,
+and later Stop cannot declare it NOT_SENT. Missing/uncertain replies retain the
+existing cash/fee reservations and consumed permits. Definite pre-admission denial
+still follows the existing canonical cancellation/release rule.
 
 The optional FakePaperHTTP `before_handoff=FakePause(...)` mode is excluded from
 this Session before database opening and at subsequent context checks. That pause
