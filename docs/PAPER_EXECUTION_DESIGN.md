@@ -1,5 +1,17 @@
 # Controlled Alpaca Paper execution design — Phase 3B-B3-A
 
+## PR #28 infrastructure implementation boundary
+
+The new explicit fake-only HTTP-v2 profile implements independently pinned writer
+startup and shared Stop/handoff admission arbitration. The exact implemented lock
+order, durable decision/replay rules, candidate acceptance and crash limitations
+are in [pinned execution infrastructure](PINNED_EXECUTION_INFRASTRUCTURE.md).
+Admission precedes decision persistence and actual fake emission; later Stop cannot
+undo that admission. No SQLite/transport atomicity or distributed fencing is claimed.
+Existing legacy profiles are preserved. Full Owner Session, operator challenge/new
+outer permit, protected registration lifecycle and real transport admission remain
+future work. This increment grants no real GET/POST or trading authority.
+
 ## PR #27 controlled GET binding boundary
 
 The offline collector reuses existing GET clients/parsers and Evidence Bridge,

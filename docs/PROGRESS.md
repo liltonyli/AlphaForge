@@ -1,5 +1,185 @@
 # Progress
 
+## PR #28 — complete interrupted-prefix trace validation, 2026-11-09
+
+Continued clean `feature/b3e5-offline-owned-execution` at audited
+`4826a31e45d0cf1f9af2bbd7197cf0ff43a2d54d`. The user reported one remaining Medium
+after independent review; the earlier declaration/marker fixes remain intact.
+
+Before modifying production code, six independent synthetic probes demonstrated
+acceptance of semantically invalid traces: impossible declaration Stop, impossible
+admission Stop, missing admission Stop, missing admission clock, extra declaration
+clock and extra admission Stop. Each rehashed history with a matching external
+anchor passed candidate acceptance, appended INTERRUPTED/START/DONE, advanced epoch
+1 to 2 and changed database bytes. All six new rejection tests failed on the old
+commit. Root cause: manual interrupted restoration checked types/prefixes/last time
+without executing the command to prove exact trace consumption.
+
+HTTP-v2 now performs non-mutating execution-prefix verification before canonical
+interrupted recovery. Structural grammar checks remain first; canonical replay
+processes groups in order. A private storeless replica reconstructs the already-
+verified preceding history and runs the same command/adapter using recorded clocks,
+Stops, admission decisions and private HTTP playback. At the final committed
+barrier, exact payload/state and complete queue consumption are required. A private
+playback-only exception captures that boundary before cleanup can obscure it.
+Earlier branch exit, impossible Stop, missing samples or unused samples rejects
+the history before pinned candidate acceptance, recovery writes or owner return.
+
+No new persistence format, sample-count table, financial ledger or lifecycle rules.
+START-only tails have no persisted trace arrays; only their existing closed framing
+and conservative restart semantics apply. DONE uses canonical complete replay.
+Older INTERRUPTED groups are validated in order; a later restart cannot mask them.
+Already-validated groups are reconstructed without recursively spawning duplicate
+verifiers. The verifier cannot read a fresh clock or use live G decisions to justify
+history. Its private playback handles/owners are never published or persisted.
+
+After repair, the same six standalone probes all returned StorageError with zero
+candidate promotions, zero recovery appends and byte-identical source databases.
+Permanent rejection tests also preserve complete database/sidecar manifests and
+caller request history. Earlier malformed declaration regressions still pass.
+
+Actual verification in the existing locked Python 3.12 environment, no PYTHONPATH
+override:
+
+- **95 new cases** in test_guarded_traces: all 10 supported commands' DONE traces,
+  START-only boundaries, prepare/dispatch-declaration/admission/BROKER/query prefixes,
+  missing/extra/impossible and correlated trace mutations, earlier INTERRUPTED groups,
+  repeated recovery, multiple interrupted queries, advancing/reordered clocks,
+  denied admission with a false sampled Stop, distinct startup clock, preserved
+  journal prefixes, no caller transport use and conservative reservations.
+- Relevant paper/fake/durable/coordination/HTTP/pinned/inventory regression:
+  **1212 passed**, 3 dependency warnings, 55.23s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **4032 passed**, 2453 dependency warnings, 125.97s. Existing tests unchanged.
+- Ruff lint/format passed (**146 Python files**); `git diff --check` passed.
+
+Only guarded_http production code changed. Pinned lease/anchor acquisition, shared
+G arbitration, schema/codec, legacy profiles, canonical risk/reservations and
+execution/Kill Switch gates are unchanged. No broker requests, credentials/.env,
+actual trading databases, network enablement, push, PR or merge. Unknown outcomes
+retain reservations without blind resubmission. Additional prefix reconstruction
+cost grows with interrupted history; existing bounded startup limits still apply
+and may reject long histories. Source authenticity, unrecorded work after the last
+barrier and real broker clock/fencing guarantees remain unproved. Independent Astra
+High review of the exact new commit remains required; no re-approval is claimed.
+
+## PR #28 — strict HTTP-v2 recovery marker remediation, 2026-11-09
+
+Continued `feature/b3e5-offline-owned-execution` from audited
+`91fd25ba94636a82230ad1736e27ac59c68bba5d`, initially clean. The independent audit
+reported one Medium; this entry records developer remediation, not independent
+re-approval. Pinned writer acquisition and shared Stop/handoff arbitration are
+preserved, with no changes to their implementation.
+
+Before editing production code, two new regression cases failed against that
+commit. A separate disposable probe confirmed both: changing the first dispatch
+declaration from PREPARED to BROKER, or adding an unsupported decision field to it,
+while recomputing chain/external tip, was accepted and appended INTERRUPTED, START
+and DONE. Database bytes changed, though fake sends remained zero. Root cause:
+the v2 interrupted path sliced away the declaration kind before checking it, and
+the inherited declaration restorer ignored extra fields.
+
+Only guarded_http production code changed. A profile-specific whole-history grammar
+pass now precedes canonical semantic replay; interrupted-tail framing is checked
+again before any marker slicing/restoration. Exact command-specific ordering,
+field sets, native trace/decision types, version, frame prefixes, SUBMIT versus
+LOOKUP, state shape and terminal envelopes are required. Dispatch restoration binds
+the original issued handle/order/account/database/owner/intent; admission checks
+reuse existing approval/readiness validators at recorded decision time. Canonical
+state/outcome/reservation/observation replay remains authoritative. RECOVERY is
+never emitted by this execution profile and is rejected rather than reinterpreted.
+
+After repair, the same standalone probes both returned StorageError with zero
+append calls, unchanged database bytes and zero fake sends. Permanent negatives
+also assert no pinned candidate promotion, unchanged complete file/sidecar manifest
+and no additional fake HTTP request, even with forged matching journal hashes.
+No malformed record is repaired, discarded or migrated.
+
+Actual verification using the existing locked Python 3.12 environment without a
+PYTHONPATH override:
+
+- **129 new synthetic cases** in test_guarded_markers: kind substitutions,
+  missing/duplicate/reordered records, exact/missing/extra/type-confused fields,
+  duplicate serialized keys, decision versions, command/handle/intent binding,
+  wrong HTTP operation, impossible declaration/handoff states and malformed
+  response envelopes. Valid prepare/query/control/restart prefixes recover across
+  repeated opens; START-only tails reject unknown handles but preserve genuine
+  duplicate attempts. Existing dispatch crash-window and no-resend tests still pass.
+- Relevant paper/fake/durable/coordination/HTTP/pinned/inventory regression:
+  **1117 passed**, 3 dependency warnings, 47.95s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3937 passed**, 2453 dependency warnings, 119.05s. Existing tests unchanged.
+- Ruff lint/format passed (**145 Python files**); `git diff --check` passed.
+
+Legacy profiles, SQLite schema/codec, journal hashes/bytes, canonical risk and
+reservation accounting, Kill Switch, Stop/G locking and external-anchor acquisition
+are unchanged. Uncertain sent state still retains reservations and never blindly
+resends. This is journal-consistency validation, not source authentication or proof
+of a broker event. The existing trusted-local-filesystem/external-anchor limitations
+and offline/non-authorizing gates remain. No credentials/.env, real databases,
+Alpaca GET/POST, execution enablement, push, PR or merge. Independent Astra High
+review of the exact new commit is still required.
+
+## PR #28 — pinned writer and shared fake handoff infrastructure, 2026-11-09
+
+Verified existing `feature/b3e5-offline-owned-execution` at clean main/origin/main
+`3ebf037ed1f70648d695d448facd2e44932abb7c`, GitHub main/merged PR #27 and successful
+main CI [42724885435](https://github.com/liltonyli/AlphaForge/actions/runs/42724885435).
+Continued that branch; no second branch was created.
+
+Before editing, disposable independent probes showed that ordinary legacy reopen
+could adopt a changed journal across the observation/writer gap (sequence 0 → 2),
+and that Stop registered immediately before the legacy fake `_send` boundary could
+still be followed by one fake send. The new pinned startup rejects that old anchor
+without changing source bytes; Stop before v2 admission produces NOT_SENT/zero sends.
+Ordinary legacy open was not previously an externally pinned startup guarantee.
+
+Added ExecutionOpenAnchor/staged pinned storage and DispatchControl/explicit
+offline-single-order-http-v2 coordinator. Writer independently acquires and retains
+the stable exclusive lease; it never adopts an observer lease. FD-derived memory
+SQLite preflight checks independent pins, chain/checkpoint/materialized reservations
+and complete canonical replay before writable connection/baseline acceptance.
+Pinned read/revision checks cannot refresh external expectations. Existing observer
+supports the new profile without changing its acquisition/nonmutation mechanism.
+
+Stop registration and fake handoff admission share short G; dispatch nesting is
+W → T → A → O → G. No I/O/callback/clock/serialization/wait runs under G. Versioned
+decision barriers outside G precede fake emission, replay uses recorded decisions,
+and unknown formats fail closed. Later Stop cannot undo an earlier admission.
+Tickets remain pending until canonical Kill Switch ON completion; failed persistence
+returns ERROR/fenced. Existing journal/schema/risk/HTTPAttemptV2/lifecycle validators
+are reused; legacy profile semantics and journal encodings remain unchanged.
+
+Actual verification using the locked Python 3.12 environment, no PYTHONPATH override:
+
+- **94 new cases** across pinned acquisition and guarded handoff tests. Same/cross-
+  process contention, gap/inode/symlink/hardlink/sidecar/identity/revision failures,
+  byte-preserving rejected preflight, corrupt/rehash-invalid histories, expiry/
+  rollback, independent candidate identity, reentrant commands, both race winners,
+  concurrent Stop/rearm, pending visibility, failed durable Stop, lock contention,
+  unknown outcomes and no resend. Real subprocess exits exercise pre-acceptance
+  and committed decision/BROKER/DONE; interruption during recovery/restart and
+  repeated opens preserve reservations/identity and invalidate old permits.
+- Relevant paper/fake/durable/coordination/HTTP/inventory regression:
+  **988 passed**, 3 dependency warnings, 40.67s.
+- Full `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`:
+  **3808 passed**, 2453 dependency warnings, 113.25s. Existing tests unchanged.
+- Ruff lint/format passed (**144 Python files**); `git diff --check` passed.
+
+No credentials/.env or real account records were accessed; no broker/network call,
+execution activation, push, PR or merge. Updated execution/trading documentation and
+[exact infrastructure contract](PINNED_EXECUTION_INFRASTRUCTURE.md).
+
+Limitations: advisory locking assumes one trusted local Mac, canonical database and
+cooperating filesystem users; no hostile same-user or cross-host fencing. External
+anchor protection/refresh is not implemented. Failure after accepted recovery writes
+may advance the journal and needs independently retained updated pins; no auto-refresh.
+G admission is not proof of actual POST and is not atomic with SQLite/transport.
+No full Owner Session, new operator challenge/outer permit, authentic evidence
+admission, real GET/POST or automatic uncertain reservation release. Imported evidence
+remains unverified. SYNTHETIC/SIP/Funds and historical gates are unchanged. Independent
+Astra High review of the exact new revision remains required; no approval is claimed.
+
 ## PR #27 — controlled offline Paper GET binding, 2026-11-09
 
 Verified clean main/origin/main and GitHub main at

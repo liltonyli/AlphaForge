@@ -204,20 +204,7 @@ class DurableExecutionCore:
         instance = cls(path, binding, clock, create=False, timeout=timeout)
         try:
             header, entries, checkpoint = instance._store.read()
-            check(set(header) == instance._header_fields)
-            check(
-                header["profile"] == instance._profile
-                and header["binding"] == instance._binding_data()
-            )
-            instance._header = header
-            instance._replaying = True
-            instance._start_trace()
-            instance._clock_queue = deque(header["clocks"])
-            instance._construct(FakeExecutionTransport())
-            check(not instance._clock_queue)
-            check(dumps(instance._snapshot()) == dumps(header["initial"]))
-            pending = instance._replay(entries)
-            check(dumps(instance._persisted) == dumps(checkpoint))
+            pending = instance._load_history(header, entries, checkpoint)
             instance._replaying = False
             if pending is not None:
                 instance._recover_interrupted(*pending)
@@ -230,6 +217,67 @@ class DurableExecutionCore:
             return instance
         except BaseException as error:
             instance.close()
+            if not isinstance(error, Exception):
+                raise
+            raise StorageError() from None
+
+    def _load_history(self, header, entries, checkpoint):
+        """Shared deterministic memory restoration; no baseline promotion or writes."""
+        check(set(header) == self._header_fields)
+        check(header["profile"] == self._profile and header["binding"] == self._binding_data())
+        self._header = header
+        self._replaying = True
+        self._start_trace()
+        self._clock_queue = deque(header["clocks"])
+        self._construct(FakeExecutionTransport())
+        check(not self._clock_queue)
+        check(dumps(self._snapshot()) == dumps(header["initial"]))
+        pending = self._replay(entries)
+        check(dumps(self._persisted) == dumps(checkpoint))
+        return pending
+
+    @classmethod
+    def open_pinned(cls, anchor, *, clock, transport=None, timeout=0.1):
+        """Validate external pins and full replay under ONE writer-owned lease.
+
+        No observer lease/owner is adopted. The store has no writable SQLite
+        connection or expected baseline until the independent candidate passes.
+        """
+        from alphaforge.paper.storage import validate_rows
+
+        store = StateStore.acquire_pinned(anchor, clock=clock, timeout=timeout)
+        try:
+            candidate = store.read_candidate()
+            header, entries, checkpoint, _ = validate_rows(candidate.rows)
+            binding = ExecutionBinding(anchor.account_id, anchor.database_id, anchor.path)
+            replica = cls.__new__(cls)
+            replica._initialize_memory(binding, clock)
+            pending = replica._load_history(header, entries, checkpoint)
+            check(replica._epoch == anchor.owner_epoch)
+            check(replica._adapter._owner.owner_id == anchor.owner_id)
+            if pending is not None:
+                replica._apply_interrupted(*pending)  # Validate tail in memory, never write.
+            actual = transport or FakeExecutionTransport()
+            replica._check_transport(actual)
+            store._accept_candidate(candidate)
+            instance = cls.__new__(cls)
+            instance._initialize_memory(binding, clock)
+            instance._store = store
+            pending = instance._load_history(header, entries, checkpoint)
+            instance._replaying = False
+            store.assert_revision()
+            store._pinned._time()
+            if pending is not None:
+                instance._recover_interrupted(*pending)
+            instance._adapter._transport = actual
+            if hasattr(actual, "_host"):
+                actual._host = instance
+            instance._ready = True
+            instance._operate("restart", ())
+            store._pinned._time()
+            return instance
+        except BaseException as error:
+            store.close()
             if not isinstance(error, Exception):
                 raise
             raise StorageError() from None
@@ -272,17 +320,7 @@ class DurableExecutionCore:
 
         instance = cls.__new__(cls)
         instance._initialize_memory(binding, no_clock)
-        check(set(header) == cls._header_fields)
-        check(header["profile"] == cls._profile and header["binding"] == instance._binding_data())
-        instance._header = header
-        instance._replaying = True
-        instance._start_trace()
-        instance._clock_queue = deque(header["clocks"])
-        instance._construct(FakeExecutionTransport())
-        check(not instance._clock_queue)
-        check(dumps(instance._snapshot()) == dumps(header["initial"]))
-        pending = instance._replay(entries)
-        check(dumps(instance._persisted) == dumps(checkpoint))
+        pending = instance._load_history(header, entries, checkpoint)
         return instance, pending is not None
 
     def _binding_data(self):
@@ -647,16 +685,7 @@ class DurableExecutionCore:
             return
         if command == "dispatch":
             check(first_kind == "PREPARED")
-            entry = self._adapter._entry(self._order(args[0]))
-            check(first["clocks"] and first["clocks"][-1] == first["state"]["last_at"])
-            prior = self._adapter._last_at
-            for at in first["clocks"]:
-                utc(at)
-                check(prior is None or at >= prior)
-                prior = at
-            entry.claimed = True
-            self._adapter._last_at = first["state"]["last_at"]
-            check(dumps(self._snapshot()) == dumps(first["state"]))
+            entry = self._restore_dispatch_declaration(first, args)
         else:
             check(command == "refresh" and first_kind == "BROKER")
             entry = self._adapter._entry(self._order(args[0]))
@@ -686,6 +715,19 @@ class DurableExecutionCore:
             check(not self._clock_queue)
         else:
             self._adapter._unknown(entry, FakeCode.UNCERTAIN)
+
+    def _restore_dispatch_declaration(self, first, args):
+        entry = self._adapter._entry(self._order(args[0]))
+        check(first["clocks"] and first["clocks"][-1] == first["state"]["last_at"])
+        prior = self._adapter._last_at
+        for at in first["clocks"]:
+            utc(at)
+            check(prior is None or at >= prior)
+            prior = at
+        entry.claimed = True
+        self._adapter._last_at = first["state"]["last_at"]
+        check(dumps(self._snapshot()) == dumps(first["state"]))
+        return entry
 
     def _recover_interrupted(self, start, markers):
         self._replaying = True

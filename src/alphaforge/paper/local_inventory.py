@@ -26,6 +26,7 @@ from alphaforge.paper.codec import dumps
 from alphaforge.paper.coordination import _CoordinationCore
 from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
 from alphaforge.paper.fake_models import DispatchOutcome, Lifecycle
+from alphaforge.paper.guarded_http import _GuardedHTTPCore
 from alphaforge.paper.http_coordination import _HTTPCore
 from alphaforge.paper.models import OPEN_STATES, OrderState, identifier
 from alphaforge.paper.readiness_models import (
@@ -41,6 +42,7 @@ class InventoryProfile(StrEnum):
     FAKE = "offline-fake-execution-v1"
     COORDINATION = "offline-single-order-coordination-v1"
     HTTP = "offline-single-order-http-v1"
+    HTTP_V2 = "offline-single-order-http-v2"
 
 
 class InventoryCode(StrEnum):
@@ -266,6 +268,7 @@ def _collect_local_inventory(
                 InventoryProfile.FAKE: DurableExecutionCore,
                 InventoryProfile.COORDINATION: _CoordinationCore,
                 InventoryProfile.HTTP: _HTTPCore,
+                InventoryProfile.HTTP_V2: _GuardedHTTPCore,
             }[expected.profile]
             check(header.get("operator") == expected.operator_id)
             replica, interrupted = cls._inspect_history(
