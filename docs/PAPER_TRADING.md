@@ -21,10 +21,13 @@ addition to the existing mandatory `--allow-paper-get`, exact `--paper-host` and
 assessment-file validation. Without GET opt-in it remains OFFLINE and loads no
 identity, credentials or client. The opt-in branch alone uses the existing local
 identity pin and credential loader. Do not run it without separate Tony consent.
-Development and automated tests use synthetic responses only. This entry selects
-account, **unfiltered OPEN orders** and positions; combining it with market evidence
-is rejected before credential loading. Existing compatibility/market behavior is
-preserved when the new selection is absent.
+Development and automated tests use synthetic responses only. The original
+selection collects account, **unfiltered OPEN orders** and positions. The optional
+`--owned-session --include-market-evidence --quote-feed iex|sip|delayed_sip`
+selection also collects the assessment symbol's Paper Asset, latest quotation and
+Paper Clock within that same one-use session. It reuses MarketEvidenceClient,
+PaperEvidenceHTTP, MarketDataHTTP and the existing bounded HTTPS GET primitive;
+there is no new wire transport. The feed is explicit and never substituted.
 
 Call graph: compatibility CLI -> owned session -> existing real GET transport/client
 -> private acquisition records -> pure parser replay -> existing Evidence Bridge
@@ -35,9 +38,13 @@ failed owned collection/consumption exports no usable partial bundle.
 
 Source/account validation and session-local acquisition consistency are distinct
 from financial completeness, Readiness and trading permission. Public schemas are
-unchanged. The Bridge still receives IMPORTED_UNVERIFIED, with missing asset, quote,
-session, fees, funds and local evidence left missing; no authenticated=True or new
-EvidenceKind is added. A valid scoped acquisition can still be BLOCKED or
+unchanged. The Bridge still receives IMPORTED_UNVERIFIED. The original owned mode
+leaves asset, quotation, session, fees, funds and local evidence missing. Combined
+mode supplies the three privately acquired market observations; fees, funds and
+local evidence remain missing. Missing fields within market observations remain
+missing. IEX and delayed SIP do not meet the existing SIP readiness requirement.
+Broker clock basis stays UNVERIFIED. No authenticated=True or new EvidenceKind is
+added. A valid scoped acquisition can still be BLOCKED or
 INDETERMINATE. It cannot import balances, complete reconciliation/recovery, release
 reservations, disable Kill Switch, issue a permit or authorize POST. Contract A/B,
 SIP, SYNTHETIC and historical execution gates remain intact.
@@ -52,7 +59,8 @@ close are owner-thread operations, not an asynchronous network-cancellation API.
 One-active-process deployment is an operator assumption, not cross-host fencing.
 
 Supported resource bounds: existing 2 MiB per response and connect/read timeouts,
-at most 10 order pages, at most max_pages+6 retained requests, 8 MiB total raw bytes,
+at most 10 order pages, at most max_pages+6 retained account/order/position requests
+and three additional market requests, 8 MiB total raw bytes across both,
 and the supplied policy's collection span. Lifetime ends exclusively at the earlier
 of request deadline and opening time plus policy readiness_ttl, with max_state_age
 capped at five minutes. UTC and integer monotonic time both constrain validity.
@@ -60,6 +68,9 @@ Socket timeouts are not a hard total wall-clock cancellation deadline; late data
 discarded rather than published. Account raw hashes must agree across all existing
 brackets; this conservative quiescence check is not an atomic snapshot guarantee.
 OPEN pagination exhaustion is a bounded traversal, not all-time account completeness.
+Combined mode replays the three market receipts through MarketEvidenceClient and
+checks request, feed, symbol, original bytes and UTC/monotonic receipt intervals
+against independent acquisition facts before direct Bridge consumption.
 
 All parsing, replay, Bridge work and final context validation precede the terminal
 clock/lifecycle check for publication or consumption. No injected clock, parser,

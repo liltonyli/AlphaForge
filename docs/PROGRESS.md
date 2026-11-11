@@ -1,5 +1,36 @@
 # Progress
 
+## PR #35 — owned Asset, Quote and Clock evidence integration, 2026-11-10
+
+The existing `SingleMacPaperGETSession` now optionally collects the assessment
+symbol's Asset, explicitly selected-feed latest Quote and Paper Clock after the
+account/OPEN orders/positions capture. It retains original successful bytes,
+request/status and UTC/monotonic intervals under the same one-use handle, replays
+all three through MarketEvidenceClient and passes the resulting evidence directly
+to the existing Evidence Bridge. The old account-only owned mode is preserved.
+The compatibility CLI accepts the explicit combined selection while defaulting to
+OFFLINE. Synthetic tests trap network, credentials, storage and execution effects.
+
+IMPORTED_UNVERIFIED remains unverified; clock basis stays UNVERIFIED and IEX cannot
+satisfy SIP readiness. Fees, funds and local evidence remain missing. No new POST,
+permit, financial or journal behavior is introduced. Independent security review
+and separately authorized real GET validation remain external gates.
+The targeted Astra review found two Medium consistency gaps: a market receipt
+could be changed together with its derived projection, and candidate receipt
+times could be changed together with candidate acquisition times. Before repair,
+both synthetic reproductions were accepted; after repair, both reject consumption.
+The session now retains a separate immutable tuple of acquisition-time request,
+host/path/query, status, original bytes and UTC/monotonic samples, plus independent
+market parser clock samples. Replay checks these facts against receipts, projections
+and their evidence stamps before Bridge consumption. The CLI owned-session help
+now describes both supported modes. This does not protect against arbitrary
+malicious same-process Python code or authenticate the Broker.
+
+Verification after repair: 31 owned-market tests passed; 661 focused
+owned/market/Bridge/Readiness tests passed; full Pytest regression 4,710 passed
+(2,474 dependency warnings); Ruff lint and format checks passed; `git diff --check`
+passed. All tests used synthetic responses and no actual Alpaca request.
+
 ## PR #34 — targeted receipt-interval cross-check repair, 2026-11-10
 
 Verified clean branch `feature/single-mac-paper-get-session` at independently
