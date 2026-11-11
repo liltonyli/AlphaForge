@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException
 from enum import StrEnum
 from uuid import UUID
@@ -90,6 +90,15 @@ def decimal_value(value: object, *, positive: bool = False) -> Decimal:
     return result
 
 
+def signed_decimal_value(value: object) -> Decimal:
+    """Reuse the exact bounded Decimal grammar for signed Broker adjustments."""
+    check(type(value) in (str, Decimal, int))
+    encoded = str(value)
+    if encoded.startswith("-"):
+        return -decimal_value(encoded[1:])
+    return decimal_value(value)
+
+
 def timestamp(value: object) -> datetime:
     check(type(value) is str and len(value) <= 40)
     # Preserve original nanosecond text on orders; datetime is the UTC comparison view.
@@ -131,6 +140,7 @@ def timestamp_ns(value: str | datetime) -> int:
 
 class Endpoint(StrEnum):
     ACCOUNT = "/v2/account"
+    ACTIVITIES = "/v2/account/activities"
     ORDERS = "/v2/orders"
     POSITIONS = "/v2/positions"
 
@@ -270,18 +280,39 @@ class ReadRequest:
     cursor: str | None = field(default=None, repr=False)
     limit: int = 500
     method: str = "GET"
+    activity_after: datetime | None = None
 
     def __post_init__(self) -> None:
         check(type(self.endpoint) is Endpoint and self.method == "GET", ReadErrorCode.FORBIDDEN)
         check(type(self.limit) is int and 1 <= self.limit <= 500, ReadErrorCode.FORBIDDEN)
-        if self.endpoint is Endpoint.ORDERS:
+        if self.endpoint is Endpoint.ACTIVITIES:
+            check(self.query is None and self.activity_after is not None, ReadErrorCode.FORBIDDEN)
+            check(self.limit <= 100, ReadErrorCode.FORBIDDEN)
+            utc_time(self.activity_after)
+            if self.cursor is not None:
+                text(self.cursor, maximum=128)
+                check(re.fullmatch(r"[A-Za-z0-9:_-]+", self.cursor) is not None)
+        elif self.endpoint is Endpoint.ORDERS:
+            check(self.activity_after is None, ReadErrorCode.FORBIDDEN)
             check(type(self.query) is OrdersQuery, ReadErrorCode.FORBIDDEN)
             if self.cursor is not None:
                 identity(self.cursor)
         else:
-            check(self.query is None and self.cursor is None, ReadErrorCode.FORBIDDEN)
+            check(
+                self.query is None and self.cursor is None and self.activity_after is None,
+                ReadErrorCode.FORBIDDEN,
+            )
 
     def parameters(self) -> dict[str, str]:
+        if self.endpoint is Endpoint.ACTIVITIES:
+            result = {
+                "after": utc_time(self.activity_after).isoformat().replace("+00:00", "Z"),
+                "direction": "desc",
+                "page_size": str(self.limit),
+            }
+            if self.cursor is not None:
+                result["page_token"] = self.cursor
+            return result
         if self.endpoint is not Endpoint.ORDERS:
             return {}
         result = {
@@ -311,6 +342,13 @@ class AccountView:
     account_blocked: bool
     trade_suspended_by_user: bool
     retrieved_at: datetime
+    pending_transfer_in: Decimal | None = None
+    pending_transfer_out: Decimal | None = None
+    accrued_fees: Decimal | None = None
+    pending_reg_taf_fees: Decimal | None = None
+    intraday_adjustments: Decimal | None = None
+    non_marginable_buying_power: Decimal | None = None
+    multiplier: Decimal | None = None
 
     def __post_init__(self) -> None:
         identity(self.account_id)
@@ -331,12 +369,62 @@ class AccountView:
             )
         )
         utc_time(self.retrieved_at)
+        for value in (
+            self.pending_transfer_in,
+            self.pending_transfer_out,
+            self.accrued_fees,
+            self.pending_reg_taf_fees,
+            self.non_marginable_buying_power,
+        ):
+            if value is not None:
+                check(type(value) is Decimal)
+                decimal_value(value)
+                check(value >= 0)
+        if self.intraday_adjustments is not None:
+            check(type(self.intraday_adjustments) is Decimal)
+            signed_decimal_value(self.intraday_adjustments)
+        for value in (self.multiplier,):
+            if value is not None:
+                check(type(value) is Decimal)
+                decimal_value(value)
+        if self.multiplier is not None:
+            check(self.multiplier in (Decimal(1), Decimal(2), Decimal(4)))
 
     @property
     def restricted(self) -> bool:
         return self.status != "ACTIVE" or any(
             (self.trading_blocked, self.account_blocked, self.trade_suspended_by_user)
         )
+
+
+@dataclass(frozen=True, repr=False)
+class ActivityView:
+    """A historical activity, never proof of pending-liability completeness."""
+
+    activity_id: str
+    activity_type: str
+    net_amount: Decimal | None
+    transaction_time: datetime | None
+    activity_date: str | None
+    retrieved_at: datetime
+
+    def __post_init__(self) -> None:
+        text(self.activity_id, maximum=128)
+        check(re.fullmatch(r"[A-Za-z0-9:_-]+", self.activity_id) is not None)
+        text(self.activity_type, maximum=32)
+        if self.net_amount is not None:
+            check(type(self.net_amount) is Decimal)
+            signed_decimal_value(self.net_amount)
+        if self.transaction_time is not None:
+            utc_time(self.transaction_time)
+        if self.activity_date is not None:
+            check(type(self.activity_date) is str)
+            if len(self.activity_date) == 10:
+                check(date.fromisoformat(self.activity_date).isoformat() == self.activity_date)
+            else:
+                timestamp(self.activity_date)
+        check((self.transaction_time is None) != (self.activity_date is None))
+        utc_time(self.retrieved_at)
 
 
 @dataclass(frozen=True, repr=False)

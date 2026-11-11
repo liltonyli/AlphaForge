@@ -15,6 +15,7 @@ from alphaforge.paper.readonly_models import (
     ORDER_TIMESTAMPS,
     SYMBOLS,
     AccountView,
+    ActivityView,
     Endpoint,
     Observation,
     OrderSelection,
@@ -31,7 +32,9 @@ from alphaforge.paper.readonly_models import (
     check,
     decimal_value,
     identity,
+    signed_decimal_value,
     text,
+    timestamp,
     timestamp_ns,
     utc_time,
 )
@@ -111,7 +114,8 @@ def _get_https(host: str, path: str, config: PaperReadConfig | PaperDiscoveryCon
     allowed = (
         host == PAPER_HOST
         and (
-            parsed.path in {"/v2/account", "/v2/orders", "/v2/positions", "/v2/clock"}
+            parsed.path
+            in {"/v2/account", "/v2/account/activities", "/v2/orders", "/v2/positions", "/v2/clock"}
             or re.fullmatch("/v2/assets/" + symbols, parsed.path) is not None
         )
     ) or (
@@ -138,6 +142,14 @@ def _get_https(host: str, path: str, config: PaperReadConfig | PaperDiscoveryCon
             )
             canonical = ReadRequest(
                 Endpoint.ORDERS, query, params.get("after_order_id"), int(params["limit"])
+            ).parameters()
+            check(params == canonical, ReadErrorCode.FORBIDDEN)
+        elif parsed.path == "/v2/account/activities":
+            canonical = ReadRequest(
+                Endpoint.ACTIVITIES,
+                cursor=params.get("page_token"),
+                limit=int(params["page_size"]),
+                activity_after=timestamp(params["after"]),
             ).parameters()
             check(params == canonical, ReadErrorCode.FORBIDDEN)
         else:
@@ -261,6 +273,10 @@ def _account(data: object, at: datetime, expected: str) -> AccountView:
         )
     )
     check(all(type(flag) is bool for flag in flags))
+
+    def optional_amount(name: str) -> Decimal | None:
+        return decimal_value(data[name]) if name in data and data[name] is not None else None
+
     return AccountView(
         account_id,
         data["status"],
@@ -268,6 +284,27 @@ def _account(data: object, at: datetime, expected: str) -> AccountView:
         decimal_value(data["cash"]),
         decimal_value(data["buying_power"]),
         *flags,
+        at,
+        optional_amount("pending_transfer_in"),
+        optional_amount("pending_transfer_out"),
+        optional_amount("accrued_fees"),
+        optional_amount("pending_reg_taf_fees"),
+        signed_decimal_value(data["intraday_adjustments"])
+        if data.get("intraday_adjustments") is not None
+        else None,
+        optional_amount("non_marginable_buying_power"),
+        optional_amount("multiplier"),
+    )
+
+
+def _activity(data: object, at: datetime) -> ActivityView:
+    check(type(data) is dict)
+    return ActivityView(
+        data["id"],
+        data["activity_type"],
+        signed_decimal_value(data["net_amount"]) if data.get("net_amount") is not None else None,
+        timestamp(data["transaction_time"]) if data.get("transaction_time") is not None else None,
+        data.get("date"),
         at,
     )
 
@@ -394,6 +431,48 @@ class AlpacaPaperReadOnly:
         return Observation(
             (value,), value.account_id, Endpoint.ACCOUNT, started, self._now(), (digest,)
         )
+
+    def read_activities(self, after: datetime) -> Observation[ActivityView]:
+        """Bounded, unfiltered recent history; never complete pending-liability evidence."""
+        _authorize(self._config)
+        after = utc_time(after)
+        started = self._now()
+        check(after < started, ReadErrorCode.CONFIGURATION)
+        _, before = self._account()
+        records, hashes, seen = [], [], set()
+        cursor = None
+        try:
+            for _ in range(self._config.max_pages):
+                data, at, digest = self._read(
+                    ReadRequest(
+                        Endpoint.ACTIVITIES,
+                        cursor=cursor,
+                        limit=min(self._config.page_size, 100),
+                        activity_after=after,
+                    )
+                )
+                check(type(data) is list and len(data) <= min(self._config.page_size, 100))
+                page = tuple(self._parse(_activity, item, at) for item in data)
+                for activity in page:
+                    check(activity.activity_id not in seen, ReadErrorCode.PAGINATION)
+                    seen.add(activity.activity_id)
+                    records.append(activity)
+                hashes.append(digest)
+                if len(page) < min(self._config.page_size, 100):
+                    _, after_hash = self._account()
+                    return Observation(
+                        tuple(records),
+                        self._config.account_id,
+                        Endpoint.ACTIVITIES,
+                        started,
+                        self._now(),
+                        tuple(hashes),
+                        identity_hashes=(before, after_hash),
+                    )
+                cursor = page[-1].activity_id
+            raise ReadOnlyError(ReadErrorCode.PAGINATION)
+        except ReadOnlyError as error:
+            raise ReadOnlyError(error.code, completed_pages=len(hashes)) from None
 
     def read_positions(self) -> Observation[PositionView]:
         _authorize(self._config)

@@ -1,5 +1,37 @@
 # Progress
 
+## PR #36 — owned Paper financial observation and Contract B consumer, 2026-11-10
+
+Starting from clean merged main `2318ebb0fd43b195cf232d941e286da5a3c51c66`, the
+existing fixed-origin Paper GET client now retains optional exact Decimal account
+fields for pending transfers, accrued and pending regulatory fees, intraday net
+adjustments, non-marginable buying power and margin multiplier. A bounded recent
+`GET /v2/account/activities` traversal uses the existing HTTPS primitive,
+response parser, account identity brackets, page hashes and Owned Session replay.
+The opt-in `activity_after` scope is at most 24 hours old; it adds no default
+network access or automatic retry. Original response bytes, request and UTC/
+monotonic receipt intervals stay private and independently cross-checked.
+
+The same session's single-use handle now has an in-process `consume_financial`
+consumer that passes its existing Bridge captures to the existing Contract B
+assessor. Known positive pending transfers and pending regulatory fees block.
+Historical accrued fees, signed net adjustments, empty activity pages, cash and
+buying power do not establish complete pending liabilities or settled funds.
+Coverage, other liabilities, order obligations, fee policy and local inventory
+remain independently required; missing facts stay INDETERMINATE and no simulated
+headroom is published. The ordinary Bridge still uses IMPORTED_UNVERIFIED; Contract
+A, SIP, SYNTHETIC, Kill Switch, reservations, SQLite and real POST gates are
+unchanged. There is no financial CLI mode in this increment. All tests are
+synthetic; no real Alpaca request or credential load occurred. Independent Astra
+High review and later separately authorized real GET compatibility remain open.
+
+Verification: 29 new synthetic financial-session tests passed; the focused
+financial, existing owned/market GET, read-only adapter, spending-cap and Bridge
+regression selection passed 618 tests (40 warnings). The complete locked-environment
+Pytest run passed 4,740 tests (2,478 dependency warnings) in 175.51 seconds.
+`ruff check .`, `ruff format --check .` and `git diff --check` passed. No real
+network request, credentials, trading database or Broker account was used.
+
 ## PR #35 — owned Asset, Quote and Clock evidence integration, 2026-11-10
 
 The existing `SingleMacPaperGETSession` now optionally collects the assessment

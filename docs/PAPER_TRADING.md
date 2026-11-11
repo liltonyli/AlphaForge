@@ -29,6 +29,31 @@ Paper Clock within that same one-use session. It reuses MarketEvidenceClient,
 PaperEvidenceHTTP, MarketDataHTTP and the existing bounded HTTPS GET primitive;
 there is no new wire transport. The feed is explicit and never substituted.
 
+An optional in-process `activity_after` scope (strictly earlier than acquisition,
+at most 24 hours old) adds bounded, unfiltered Paper Account Activities GET to the
+same owned session. `consume_financial(handle, spending_policy, ...)` consumes its
+single-use handle through the existing Evidence Bridge and Contract B assessor.
+It returns the Bridge report, Contract B report and scoped activity observation;
+there is no financial CLI mode or automatic activity collection. The read-only
+Account parser now retains separately observed pending transfers, accrued and
+pending regulatory fees, intraday adjustments, non-marginable buying power and
+margin multiplier as optional exact Decimals. Missing fields remain `None`.
+Activity pages retain their original bytes, request, status and acquisition
+interval in the session, and replay uses the existing parser. The GET uses the
+fixed Paper origin, `after`, descending order, at most 100 records per page and
+configured page bounds; failure or incomplete traversal publishes no handle.
+
+Account Activities is a historical transaction view, not a pending-liability or
+settlement oracle. The session projects observed nonzero pending transfers or
+charges as conservative Contract B blockers. It leaves activity coverage,
+unresolved activity, order obligations and other liabilities unknown; empty
+activity pages cannot fill them with zero. Without separately valid fee policy,
+local inventory and full activity/liability coverage, Contract B remains
+INDETERMINATE or BLOCKED and has no simulated headroom. It never creates
+FundsEvidence or validates settled cash, and all reports remain unauthenticated
+and non-authorizing. This programmatic path requires separate Tony consent before
+any real authenticated GET; this PR's tests use synthetic responses only.
+
 Call graph: compatibility CLI -> owned session -> existing real GET transport/client
 -> private acquisition records -> pure parser replay -> existing Evidence Bridge
 -> existing sanitized compatibility JSON. Previously, the CLI passed externally
