@@ -1,5 +1,76 @@
 # Progress
 
+## IBKR Paper identity guard remediation, 2026-11-11
+
+From exact feature HEAD `2e64a2c93725ffaaf6a768a6b2046aedceb8d549`,
+reproduced Astra's original independent suite before modification: three
+`DID NOT RAISE` failures for consistently echoed fictional policy accounts
+`U1234567`, `1234567`, `LIVE`; 22 other tests passed (one existing dependency
+warning, 0.55 seconds). The original independent test file and primary-worktree
+audit report/progress edits were preserved.
+
+The minimum production correction admits only a pinned native `DU` plus ASCII
+digits account ID within the existing 32-character bound. This is distinct from
+IBKR login credentials. Existing exact account comparisons and native order
+identity binding are unchanged; policy validation runs before replay/reduce,
+including partial traces. No prefix-only account matching, normalization, UUID
+mapping, credential lookup, SDK installation or connection was added. Format is
+not proof of a real Paper session; runtime verification remains separately
+authorized work. Adapter fixture identity changed from the invalid alphabetic
+`DUSYNTHETIC` label to fictional `DU1234567`; other pre-existing assertions remain.
+
+After correction, the original three adversarial assertions passed unchanged
+(22 deselected, one dependency warning, 0.28 seconds). The focused adapter plus
+independent suite copy passed 189 tests (one warning, 0.35 seconds); that copy
+changes only the default synthetic account literal to native-format `DU1234567`,
+leaving all independent assertions intact. It does not imply that the unchanged
+independent suite's old alphabetic positive fixture is still accepted. Additional
+cases cover malformed/live/label policy IDs, all account-bearing callbacks,
+wrong and additional DU accounts, valid synthetic pins and orderStatus rebinding.
+The focused adapter suite passed 164 tests (one warning, 0.37 seconds).
+The same broad affected selection used by the audit passed 1,942 tests with
+62 existing dependency deprecation warnings in 54.72 seconds. Final-source full
+Pytest passed 5,011 tests with 2,527 existing dependency deprecation warnings in
+177.20 seconds. Ruff lint and 180-file format check passed; diff check passed.
+Tests use the existing locked runtime via `uv run --offline --locked --no-sync`
+with worktree `src` explicitly selected through PYTHONPATH. No independent
+re-review approval is claimed. New spending is USD 0. All Paper execution and
+Live trading remain NO-GO. The four-file fix is committed locally only; no push,
+PR or merge. Stop for targeted independent Astra High re-review of the new SHA.
+
+## IBKR SDK validation and offline observation V1, 2026-11-11
+
+Stage A independently validated the supplied SDK 1052.1 source with Python
+3.12.16 and the existing protobuf 7.36.2 runtime, matching its exact declared
+dependency. In an isolated temporary venv, all 235 Python source copies matched
+the supplied official directory, all 200 protobuf modules imported, and real
+nonempty scalar and nested protobuf fields survived exact round trips.
+A dummy-wrapper EClient remained disconnected. Credential reads and socket
+creation were denied; an OS sandbox separately denied network access. Final
+SDK verification: seven unittest tests passed in 0.042 seconds. No dependency
+was changed. Initial sandbox/harness corrections and the staged-source rather
+than wheel-install boundary are recorded in `IBKR_OFFLINE_OBSERVATION_V1.md`.
+
+After the six-test Stage A gate passed, a separate local feature worktree was
+created from verified remote main `1b05b3fe3512f6684b70def5ebb0a6a2186796a2`.
+The independent immutable adapter reduces synthetic native-identity callback
+projections only, requires request-scoped end markers and rejects ambiguous
+accounts, stale generations, unsafe duplicates, identity conflicts, inconsistent
+order observations and invalid numeric values. Existing exact Decimal validators
+and deterministic arithmetic isolation are reused. No SDK dependency, collector,
+credentials, TWS connection, risk engine, ledger or execution integration was
+introduced. Final adapter coverage comprises 112 synthetic cases, including
+pre-acknowledgement connection failures and strict native float field types;
+the final affected selection passed 715 tests (three existing dependency
+warnings) in 5.99 seconds. Final-source full Pytest passed 4,959 tests with
+2,527 NumPy/pandas/calendar deprecation warnings in 178.72 seconds. Ruff lint
+passed; format check passed for 180 files; `git diff --check` passed. The
+worktree source was explicitly selected through PYTHONPATH while reusing the
+unchanged locked runtime. Changes are committed locally only; no push, PR or
+merge. No independent audit approval is claimed.
+New spending is USD 0. IBKR Paper Execution and all Live Trading remain NO-GO
+pending independent Astra High audit.
+
 ## U6 — owned Clock receipt-time observation, 2026-11-11
 
 From the exact merged main `c2e7ed4b49226b945eb77b3f577708db4644d11b`,
