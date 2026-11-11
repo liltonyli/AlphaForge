@@ -1,5 +1,41 @@
 # Paper observation and offline order core
 
+## U6 scoped Paper order-terms compatibility
+
+The optional `OrderTermsEvidence` is a version-1, strictly typed, short-lived
+diagnostic for one expected Paper account, Asset ID, symbol, client order ID,
+exact `ReadinessRequest` and `ReadinessPolicy`. It binds to the fixed
+`https://paper-api.alpaca.markets` origin and USD `us_equity` BUY, whole-share,
+simple Limit/DAY scope without extended hours, LCT or FX conversion. Readiness
+reuses `PaperOrder.__post_init__()` to reject, rather than round, prices off the
+[documented Alpaca limit-price grid](https://docs.alpaca.markets/us/v1.4.2/docs/orders-at-alpaca):
+cent increments at or above $1 and 0.0001 increments below $1. The U6 diagnostic
+also checks the Decimal representation's 2/4-place maximum, so extra trailing
+zero digits are not silently accepted as compliant request text.
+
+The local rule identifier and source-fact digest are pinned in code and checked
+against the supplied claim. `applicable_from` is the claim's local review-complete
+time, and expiry is bounded by the existing state-age policy. Alpaca's public
+documentation does not provide an independently verifiable effective-date token
+or attest the current account configuration. The source label, digest, client
+order ID and timestamps are consistency claims, not Broker authentication.
+Changed requests, policies, scope, dates, raw Asset conflicts and expired claims
+fail closed. A positive `order_terms` finding is issued only after the existing
+risk checks, and remains informational.
+
+Raw `AssetEvidence.currency` and `price_increment` are never filled from order
+terms. Without applicable scoped evidence, either missing attribute retains an
+`asset` missing finding and makes Readiness INDETERMINATE. For the exact supported
+USD Paper order, applicable evidence can instead satisfy the order denomination
+and price-grid checks; the report explicitly records that the Asset attributes
+remain unobserved. It does not certify those Asset properties. Known conflicting
+Asset values, missing Asset identity/eligibility, unsupported order types and
+unrelated missing evidence still fail closed. The ordinary Bridge accepts the
+optional claim; the owned GET session does not acquire or issue one. Legacy
+reports and codec records retain their old shape. This addition does not relax
+SIP, Clock, U1/U4, financial, Kill Switch, permit or execution gates. No real GET
+or POST is activated; Paper Execution is NO-GO.
+
 ## Single-Mac owned GET session
 
 V1.0 supports **Tony alone, one trusted Mac, one Alpaca Paper account and one active
