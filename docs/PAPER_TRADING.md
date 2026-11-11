@@ -1,5 +1,29 @@
 # Paper observation and offline order core
 
+## U6 owned Clock receipt-time observation
+
+The combined `SingleMacPaperGETSession` keeps the standalone
+`MarketEvidenceClient` default at `UNVERIFIED`. For its own Paper `/v2/clock`
+response only, the owned session now derives a scoped `ACQUISITION_UTC` Session
+observation at the retained local wire-completion instant. It first requires the
+exact original request, status, response bytes and hash to survive replay; the
+original Broker timestamp, `next_open` and `next_close` must be present. The raw
+Broker timestamp is compared at nanosecond precision with the independently
+retained local wire-start and wire-end UTC samples. The surrounding UTC and
+monotonic samples must be ordered, within the existing collection span, on one
+New York date and wholly inside the same XNYS open session. The original Broker
+timestamp string and acquisition interval remain unchanged. A missing,
+contradictory, out-of-window or boundary-crossing Clock response stays
+`UNVERIFIED` or fails closed; replay independently recomputes the projection
+before Bridge consumption.
+
+This is a bounded numerical consistency check under the documented Paper Clock
+response semantics. It does not prove absolute local UTC accuracy, Broker clock
+synchronization, server sampling age or authenticated provenance. Quotation time
+remains independently unverified; IEX does not satisfy SIP. Fee, funds, local
+inventory, authorization, Kill Switch and execution gates remain unchanged.
+No GET or POST is activated by this change. Paper Execution remains NO-GO.
+
 ## U6 scoped Paper order-terms compatibility
 
 The optional `OrderTermsEvidence` is a version-1, strictly typed, short-lived
