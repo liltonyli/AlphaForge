@@ -1,5 +1,38 @@
 # Progress
 
+## IBKR SDK validation and offline observation V1, 2026-11-11
+
+Stage A independently validated the supplied SDK 1052.1 source with Python
+3.12.16 and the existing protobuf 7.36.2 runtime, matching its exact declared
+dependency. In an isolated temporary venv, all 235 Python source copies matched
+the supplied official directory, all 200 protobuf modules imported, and real
+nonempty scalar and nested protobuf fields survived exact round trips.
+A dummy-wrapper EClient remained disconnected. Credential reads and socket
+creation were denied; an OS sandbox separately denied network access. Final
+SDK verification: seven unittest tests passed in 0.042 seconds. No dependency
+was changed. Initial sandbox/harness corrections and the staged-source rather
+than wheel-install boundary are recorded in `IBKR_OFFLINE_OBSERVATION_V1.md`.
+
+After the six-test Stage A gate passed, a separate local feature worktree was
+created from verified remote main `1b05b3fe3512f6684b70def5ebb0a6a2186796a2`.
+The independent immutable adapter reduces synthetic native-identity callback
+projections only, requires request-scoped end markers and rejects ambiguous
+accounts, stale generations, unsafe duplicates, identity conflicts, inconsistent
+order observations and invalid numeric values. Existing exact Decimal validators
+and deterministic arithmetic isolation are reused. No SDK dependency, collector,
+credentials, TWS connection, risk engine, ledger or execution integration was
+introduced. Final adapter coverage comprises 112 synthetic cases, including
+pre-acknowledgement connection failures and strict native float field types;
+the final affected selection passed 715 tests (three existing dependency
+warnings) in 5.99 seconds. Final-source full Pytest passed 4,959 tests with
+2,527 NumPy/pandas/calendar deprecation warnings in 178.72 seconds. Ruff lint
+passed; format check passed for 180 files; `git diff --check` passed. The
+worktree source was explicitly selected through PYTHONPATH while reusing the
+unchanged locked runtime. Changes are committed locally only; no push, PR or
+merge. No independent audit approval is claimed.
+New spending is USD 0. IBKR Paper Execution and all Live Trading remain NO-GO
+pending independent Astra High audit.
+
 ## U6 — owned Clock receipt-time observation, 2026-11-11
 
 From the exact merged main `c2e7ed4b49226b945eb77b3f577708db4644d11b`,
