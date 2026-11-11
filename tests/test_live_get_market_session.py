@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import Mock
 
+import exchange_calendars as xcals
 import pytest
 import test_alpaca_readonly as raw
 import test_market_evidence as market_fixtures
@@ -23,8 +24,14 @@ from alphaforge.paper import get_compatibility as cli
 from alphaforge.paper import live_get_session as module
 from alphaforge.paper.alpaca_readonly import MAX_RESPONSE_BYTES, PaperHTTPTransport
 from alphaforge.paper.evidence_bridge import bridge_paper_observations
-from alphaforge.paper.market_evidence import MarketDataHTTP, PaperEvidenceHTTP, QuoteFeed
-from alphaforge.paper.readiness_models import EvidenceKind
+from alphaforge.paper.market_evidence import (
+    MarketDataHTTP,
+    MarketEndpoint,
+    PaperEvidenceHTTP,
+    QuoteFeed,
+)
+from alphaforge.paper.readiness import assess_readiness
+from alphaforge.paper.readiness_models import EvidenceKind, ReadinessCode, SessionClockBasis
 from alphaforge.paper.readonly_models import PaperReadConfig, ReadOnlyError
 
 
@@ -64,6 +71,57 @@ def setup(monkeypatch, *, feed=QuoteFeed.IEX, market_responses=None, paper_respo
     return session, paper, market, clock, request, policy
 
 
+def setup_at(monkeypatch, at, clock_response):
+    request, _, policy = plans.inputs.__wrapped__()
+    request = replace(request, deadline=at + timedelta(seconds=30))
+    clock = Clock()
+    clock.at = at
+    monkeypatch.setattr(module, "_utc_now", clock.utc)
+    monkeypatch.setattr(module, "monotonic_ns", clock.mono)
+    paper = raw.FakeTransport(*success_responses())
+    market = market_fixtures.FakeGET(
+        market_fixtures.asset(), market_fixtures.quote(), clock_response
+    )
+    monkeypatch.setattr(PaperHTTPTransport, "get", lambda self, req, cfg: paper.get(req, cfg))
+    monkeypatch.setattr(PaperEvidenceHTTP, "get", lambda self, req, cfg: market.get(req, cfg))
+    monkeypatch.setattr(MarketDataHTTP, "get", lambda self, req, cfg: market.get(req, cfg))
+    config = PaperReadConfig(enabled=True, credentials=raw.CREDS, account_id=raw.ACCOUNT)
+    session = module.SingleMacPaperGETSession(
+        config, request, policy, allow_paper_get=True, market_feed=QuoteFeed.IEX
+    )
+    return session, clock, market, request, policy
+
+
+def calendar_clock(instant):
+    day = instant.date()
+    calendar = xcals.get_calendar(
+        "XNYS", start=day - timedelta(days=7), end=day + timedelta(days=14)
+    )
+    sessions = calendar.sessions_in_range(day.isoformat(), calendar.last_session)
+    opens = [calendar.session_open(s).to_pydatetime() for s in sessions]
+    closes = [calendar.session_close(s).to_pydatetime() for s in sessions]
+    current_open = (
+        calendar.session_open(day.isoformat()).to_pydatetime()
+        if calendar.is_session(day.isoformat())
+        else None
+    )
+    current_close = (
+        calendar.session_close(day.isoformat()).to_pydatetime()
+        if calendar.is_session(day.isoformat())
+        else None
+    )
+    return market_fixtures.session(
+        timestamp=instant.isoformat().replace("+00:00", "Z"),
+        is_open=current_open is not None and current_open <= instant < current_close,
+        next_open=next(value for value in opens if value > instant)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        next_close=next(value for value in closes if value > instant)
+        .isoformat()
+        .replace("+00:00", "Z"),
+    )
+
+
 def test_six_scopes_share_one_owned_handle_and_existing_bridge(monkeypatch):
     session, paper, market, _, request, policy = setup(monkeypatch)
     seen = []
@@ -98,6 +156,234 @@ def test_six_scopes_share_one_owned_handle_and_existing_bridge(monkeypatch):
         inputs.quotation.stamp.artifact_sha256
         == hashlib.sha256(session._market_receipts[1].body).hexdigest()
     )
+
+
+def test_owned_clock_observation_removes_only_session_time_ambiguity(monkeypatch):
+    session, _, _, _, request, policy = setup(monkeypatch)
+    handle = session.collect()
+    raw_body = session._market_originals[2].body
+    raw_times = session._market_captures[2].original_timestamps
+    report = session.consume(handle)
+    clock = session._market_captures[2]
+    assert clock.evidence.observed_at == session._market_originals[2].completed[0]
+    assert clock.evidence.clock_basis is SessionClockBasis.ACQUISITION_UTC
+    assert clock.original_timestamps == raw_times
+    assert session._market_originals[2].body == raw_body
+    assert not any(f.code is ReadinessCode.SESSION_TIME for f in report.readiness.findings)
+    unverified = replace(
+        report.evidence,
+        session=replace(clock.evidence, observed_at=None, clock_basis=SessionClockBasis.UNVERIFIED),
+    )
+    before = assess_readiness(
+        request, unverified, policy, evaluated_at=report.readiness.evaluated_at
+    )
+    assert any(f.code is ReadinessCode.SESSION_TIME for f in before.findings)
+    assert tuple(f for f in before.findings if f.subject != "session") == tuple(
+        f for f in report.readiness.findings if f.subject != "session"
+    )
+    assert report.trading_authorized is False
+    assert session._market_captures[1].evidence.quoted_at is None
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    ["2026-11-10T15:59:59.999999999Z", "2026-11-10T16:00:00.000000001Z"],
+)
+def test_broker_clock_one_nanosecond_outside_wire_bracket_stays_unverified(monkeypatch, timestamp):
+    response = market_fixtures.session(timestamp=timestamp)
+    session, _, _, _, _, _ = setup(
+        monkeypatch,
+        market_responses=(
+            market_fixtures.asset(),
+            market_fixtures.quote(),
+            response,
+        ),
+    )
+    report = session.consume(session.collect())
+    assert session._market_captures[2].evidence.observed_at is None
+    assert any(f.code is ReadinessCode.SESSION_TIME for f in report.readiness.findings)
+    assert session._market_captures[1].evidence.quoted_at is None
+
+
+@pytest.mark.parametrize("field", ["timestamp", "next_open", "next_close"])
+def test_missing_broker_clock_field_cannot_gain_scoped_observation(monkeypatch, field):
+    response = market_fixtures.session(**{field: None})
+    session, _, _, _, _, _ = setup(
+        monkeypatch,
+        market_responses=(
+            market_fixtures.asset(),
+            market_fixtures.quote(),
+            response,
+        ),
+    )
+    report = session.consume(session.collect())
+    assert session._market_captures[2].evidence.observed_at is None
+    assert any(f.code is ReadinessCode.SESSION_TIME for f in report.readiness.findings)
+
+
+def test_contradictory_broker_clock_state_fails_collection(monkeypatch):
+    response = market_fixtures.session(is_open=False)
+    session, _, _, _, _, _ = setup(
+        monkeypatch,
+        market_responses=(
+            market_fixtures.asset(),
+            market_fixtures.quote(),
+            response,
+        ),
+    )
+    with pytest.raises(ReadOnlyError):
+        session.collect()
+    assert session._revoked and session._handle is None
+
+
+def test_naive_broker_clock_timestamp_fails_collection(monkeypatch):
+    response = market_fixtures.session(timestamp="2026-11-10T16:00:00")
+    session, _, _, _, _, _ = setup(
+        monkeypatch,
+        market_responses=(market_fixtures.asset(), market_fixtures.quote(), response),
+    )
+    with pytest.raises(ReadOnlyError):
+        session.collect()
+    assert session._revoked and session._handle is None
+
+
+@pytest.mark.parametrize("rollback", ["utc", "monotonic"])
+def test_owned_clock_wire_rollback_fails_closed(monkeypatch, rollback):
+    session, _, _, clock, _, _ = setup(monkeypatch)
+    original_get = PaperEvidenceHTTP.get
+
+    def changed(self, request, config):
+        result = original_get(self, request, config)
+        if request.endpoint is MarketEndpoint.SESSION:
+            if rollback == "utc":
+                clock.at -= timedelta(microseconds=1)
+            else:
+                clock.ns -= 1
+        return result
+
+    monkeypatch.setattr(PaperEvidenceHTTP, "get", changed)
+    with pytest.raises(ReadOnlyError):
+        session.collect()
+    assert session._revoked and session._handle is None
+
+
+def test_owned_clock_wire_delay_exceeding_collection_span_fails_closed(monkeypatch):
+    session, _, _, clock, _, _ = setup(monkeypatch)
+    original_get = PaperEvidenceHTTP.get
+
+    def delayed(self, request, config):
+        result = original_get(self, request, config)
+        if request.endpoint is MarketEndpoint.SESSION:
+            clock.advance(timedelta(seconds=6))
+        return result
+
+    monkeypatch.setattr(PaperEvidenceHTTP, "get", delayed)
+    with pytest.raises(ReadOnlyError):
+        session.collect()
+    assert session._revoked and session._handle is None
+
+
+def test_clock_timestamp_inside_parse_window_but_outside_wire_window_stays_unverified(monkeypatch):
+    response = market_fixtures.session(timestamp="2026-11-10T16:00:00.000000001Z")
+    session, clock, _, _, _ = setup_at(monkeypatch, market_fixtures.AT, response)
+    original_tick = session._market_tick
+    calls = 0
+
+    def delayed_outer_tick():
+        nonlocal calls
+        calls += 1
+        if calls == 6:
+            clock.advance(timedelta(microseconds=1))
+        return original_tick()
+
+    session._market_tick = delayed_outer_tick
+    report = session.consume(session.collect())
+    assert session._market_captures[2].evidence.observed_at is None
+    assert any(f.code is ReadinessCode.SESSION_TIME for f in report.readiness.findings)
+
+
+def test_owned_clock_replay_rejects_changed_derived_observation(monkeypatch):
+    session, _, _, _, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    capture = session._market_captures[2]
+    session._market_captures = (
+        *session._market_captures[:2],
+        replace(
+            capture,
+            evidence=replace(
+                capture.evidence,
+                observed_at=capture.evidence.observed_at + timedelta(microseconds=1),
+            ),
+        ),
+    )
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked and session._handle is None
+
+
+@pytest.mark.parametrize("change", ["body", "request"])
+def test_owned_clock_replay_rejects_changed_original_response_association(monkeypatch, change):
+    session, _, _, _, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    receipt = session._market_receipts[2]
+    if change == "body":
+        session._market_receipts[2] = replace(receipt, body=b"{}")
+    else:
+        session._market_receipts[2] = replace(
+            receipt, request=replace(receipt.request, symbol="QQQ")
+        )
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked and session._handle is None
+
+
+def test_owned_clock_exact_session_expiry_rejects_consumption(monkeypatch):
+    session, _, _, clock, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    clock.advance(session._expiry - clock.at)
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked and session._handle is None
+
+
+@pytest.mark.parametrize("day", ["2026-03-09", "2026-11-12"])
+def test_owned_clock_regular_session_after_dst_uses_exchange_bounds(monkeypatch, day):
+    at = datetime.fromisoformat(day + "T16:00:00+00:00")
+    session, _, _, _, _ = setup_at(monkeypatch, at, calendar_clock(at))
+    session.collect()
+    assert session._market_captures[2].evidence.observed_at == at
+    assert session._market_captures[2].evidence.clock_basis is SessionClockBasis.ACQUISITION_UTC
+
+
+@pytest.mark.parametrize("day,boundary", [("2026-11-12", "open"), ("2026-11-27", "close")])
+def test_owned_clock_market_boundary_crossing_stays_unverified(monkeypatch, day, boundary):
+    calendar = xcals.get_calendar(
+        "XNYS",
+        start=(datetime.fromisoformat(day) - timedelta(days=7)).date(),
+        end=(datetime.fromisoformat(day) + timedelta(days=7)).date(),
+    )
+    edge = getattr(calendar, "session_" + boundary)(day).to_pydatetime().astimezone(UTC)
+    at = edge - timedelta(microseconds=1)
+    response = calendar_clock(edge if boundary == "open" else at)
+    session, clock, _, _, _ = setup_at(monkeypatch, at, response)
+    original_get = PaperEvidenceHTTP.get
+
+    def crossing(self, request, config):
+        result = original_get(self, request, config)
+        if request.endpoint is MarketEndpoint.SESSION:
+            clock.advance(timedelta(microseconds=2))
+        return result
+
+    monkeypatch.setattr(PaperEvidenceHTTP, "get", crossing)
+    session.collect()
+    assert session._market_captures[2].evidence.observed_at is None
+
+
+def test_owned_clock_holiday_cannot_be_promoted(monkeypatch):
+    at = datetime(2026, 11, 26, 16, tzinfo=UTC)
+    session, _, _, _, _ = setup_at(monkeypatch, at, calendar_clock(at))
+    session.collect()
+    assert session._market_captures[2].evidence.observed_at is None
 
 
 @pytest.mark.parametrize("change", ["body", "request", "utc", "monotonic", "capture", "tick"])

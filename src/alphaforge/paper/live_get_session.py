@@ -8,8 +8,10 @@ import os
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from threading import current_thread
 from time import monotonic_ns
+from zoneinfo import ZoneInfo
 
 from alphaforge.paper.alpaca_readonly import (
     MAX_RESPONSE_BYTES,
@@ -51,6 +53,7 @@ from alphaforge.paper.readiness_models import (
     ReadinessPolicy,
     ReadinessRequest,
     SessionClockBasis,
+    SessionEvidence,
 )
 from alphaforge.paper.readonly_models import (
     ActivityView,
@@ -63,6 +66,7 @@ from alphaforge.paper.readonly_models import (
     ReadOnlyError,
     ReadRequest,
     check,
+    timestamp_ns,
 )
 from alphaforge.paper.reconciliation import _hash
 from alphaforge.paper.reconciliation_models import RemoteSnapshot
@@ -472,6 +476,71 @@ class SingleMacPaperGETSession:
             clock=clock,
         )
 
+    def _scoped_session(self, captures):
+        """Derive only the owned Clock receipt instant, never Broker clock sync."""
+        check(type(captures) is tuple and len(captures) == 3, ReadErrorCode.DATA)
+        clock = captures[2]
+        check(type(clock) is MarketCapture and type(clock.evidence) is SessionEvidence)
+        check(len(self._market_originals) == 3 and len(self._market_tick_facts) == 6)
+        original = self._market_originals[2]
+        before, after = self._market_tick_facts[4:6]
+        session = clock.evidence
+        check(
+            type(original) is _MarketOriginal
+            and original.request == clock.request
+            and original.request.endpoint is MarketEndpoint.SESSION
+            and original.host == PAPER_HOST
+            and original.path == "/v2/clock"
+            and original.query == ()
+            and original.status == 200
+            and session.stamp is not None
+            and session.stamp.artifact_sha256 == sha256(original.body).hexdigest(),
+            ReadErrorCode.DATA,
+        )
+        # The normal parser remains UNVERIFIED. Only an exact owned wire bracket
+        # can supply an acquisition-side observation; quote time is untouched.
+        check(
+            clock.clock_basis is SessionClockBasis.UNVERIFIED
+            and session.clock_basis is SessionClockBasis.UNVERIFIED
+            and session.observed_at is None,
+            ReadErrorCode.CLOCK,
+        )
+        raw = dict(clock.original_timestamps)
+        if (
+            tuple(raw) != ("timestamp", "next_open", "next_close")
+            or any(raw[name] is None for name in raw)
+            or session.market_open is not True
+            or session.opens_at is None
+            or session.closes_at is None
+        ):
+            return captures
+        broker_ns = clock.timestamp_ns("timestamp")
+        start_ns = timestamp_ns(original.started[0])
+        end_ns = timestamp_ns(original.completed[0])
+        start, end = before[0], after[0]
+        ny = ZoneInfo("America/New_York")
+        if not (
+            start_ns <= broker_ns <= end_ns
+            and before[0] <= original.started[0] <= original.completed[0] <= after[0]
+            and before[2] <= original.started[1] <= original.completed[2] <= after[1]
+            and before[1] <= before[2] <= after[1] <= after[2]
+            and after[2] - before[1] <= _ns(self._policy.max_collection_span)
+            and end - start <= self._policy.max_collection_span
+            and start.astimezone(ny).date() == end.astimezone(ny).date()
+            and session.session_date == start.astimezone(ny).date().isoformat()
+            and session.opens_at <= start <= original.completed[0] <= end < session.closes_at
+            and session.stamp.started_at == before[0]
+            and session.stamp.completed_at == after[0]
+            and original.completed[0] < self._request.deadline
+        ):
+            return captures
+        evidence = replace(
+            session,
+            observed_at=original.completed[0],
+            clock_basis=SessionClockBasis.ACQUISITION_UTC,
+        )
+        return (*captures[:2], replace(clock, evidence=evidence, clock_basis=evidence.clock_basis))
+
     @staticmethod
     def _read_market(client):
         return (client.read_asset(), client.read_quotation(), client.read_session())
@@ -684,6 +753,7 @@ class SingleMacPaperGETSession:
             expected_market = self._read_market(
                 self._market_client(market_replay, lambda: next(market_ticks))
             )
+            expected_market = self._scoped_session(expected_market)
             check(
                 market_replay.cursor == len(self._market_receipts)
                 and next(market_ticks, None) is None,
@@ -725,8 +795,8 @@ class SingleMacPaperGETSession:
                     self._activity_after, self._activity_until
                 )
             if self._market_feed is not None:
-                self._market_captures = self._read_market(
-                    self._market_client(_MarketCapture(self), self._market_tick)
+                self._market_captures = self._scoped_session(
+                    self._read_market(self._market_client(_MarketCapture(self), self._market_tick))
                 )
             self._verify()
             handle = object()  # Identity only; no report/hash/source can recreate it.

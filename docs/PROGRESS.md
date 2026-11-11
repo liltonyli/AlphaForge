@@ -1,5 +1,36 @@
 # Progress
 
+## U6 — owned Clock receipt-time observation, 2026-11-11
+
+From the exact merged main `c2e7ed4b49226b945eb77b3f577708db4644d11b`,
+the separate U6 Clock branch corrects one functional Owned GET gap. The original
+synthetic reproduction failed before production changes: the same-session Paper
+Clock response at the local wire instant yielded `SessionEvidence.observed_at=None`
+and the Readiness `SESSION_TIME` finding. The owned session now derives only a
+scoped acquisition-side Session observation from its independently retained
+original request/response, nanosecond Broker timestamp, UTC wire bracket and
+monotonic acquisition samples. Replay independently reproduces that projection.
+The Bridge consumes it through the original owned handle; the original Broker
+timestamp string and response bytes remain unchanged.
+
+The positive synthetic case removes `SESSION_TIME` and the corresponding missing
+Session-time finding while all non-Session findings remain identical. One-ns
+outside-window values, missing/contradictory Clock fields, naive timestamps,
+UTC/monotonic rollback, excessive delay, open/early-close boundary crossings,
+holiday observations, altered request/response facts, replay mutations and exact
+session expiry fail closed or remain UNVERIFIED. The standalone market client and
+Quote timestamp path remain UNVERIFIED; no SIP, funding, fee or execution gate is
+relaxed. Local UTC accuracy, Broker synchronization and server sampling age are
+not established. No Broker request, credential access, real trading database or
+order action occurred. Paper Execution remains NO-GO pending independent audit.
+
+Verification in the locked offline environment: the targeted owned-market file
+passed 52 tests (60 warnings); the related Owned GET/Market/Readiness/Bridge
+selection passed 623 tests (241 warnings); full Pytest passed 4,847 tests
+(2,527 warnings) in 179.86 seconds. Ruff lint/format and `git diff --check`
+passed. The main worktree's pre-existing documentation edits and untracked
+assessment files were preserved outside this branch.
+
 ## U6 — scoped order-terms functional remediation, 2026-11-11
 
 The independent Astra High review of `23816311b5abc6a9ea698855cdae890f03fbc5eb`
