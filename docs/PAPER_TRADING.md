@@ -45,8 +45,12 @@ order, at most 100 records per page and configured page bounds; failure or
 incomplete traversal publishes no handle. Created-at values, when present, must
 fall inside the requested window and descend across pages. Some supported
 activity records lack created_at; their event/settlement dates cannot establish
-creation-time scope or Broker ordering, so coverage remains unverified. Cursor
-progression and short-page termination still need real Paper API compatibility
+creation-time scope or Broker ordering, so coverage remains unverified. Creation-time
+comparisons use the original validated nanosecond timestamps at exclusive
+`after`/`until` boundaries; a missing timestamp does not erase a previous known
+ordering constraint. Signed activity amounts retain Decimal precision and sign,
+including negative zero. Cursor progression and short-page termination still
+need real Paper API compatibility
 evidence before anyone relies on the bounded history as complete.
 
 Account Activities is a historical transaction view, not a pending-liability or

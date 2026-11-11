@@ -101,7 +101,6 @@ def signed_decimal_value(value: object) -> Decimal:
         parts = result.as_tuple()
         check(len(parts.digits) <= 38 and -18 <= parts.exponent <= 18)
         check(Decimal("-1e18") <= result <= Decimal("1e18"))
-        check(not (result.is_zero() and parts.sign == 1))
     except DecimalException:
         raise ReadOnlyError(ReadErrorCode.DATA) from None
     return result

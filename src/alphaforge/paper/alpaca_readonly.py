@@ -445,7 +445,8 @@ class AlpacaPaperReadOnly:
         check(after < until <= started, ReadErrorCode.CONFIGURATION)
         _, before = self._account()
         records, hashes, seen = [], [], set()
-        cursor, last_created = None, None
+        cursor, last_created_ns = None, None
+        after_ns, until_ns = timestamp_ns(after), timestamp_ns(until)
         try:
             for _ in range(self._config.max_pages):
                 data, at, digest = self._read(
@@ -459,13 +460,14 @@ class AlpacaPaperReadOnly:
                 )
                 check(type(data) is list and len(data) <= min(self._config.page_size, 100))
                 page = tuple(self._parse(_activity, item, at) for item in data)
-                for activity in page:
+                for item, activity in zip(data, page, strict=True):
                     check(activity.activity_id not in seen, ReadErrorCode.PAGINATION)
                     if activity.created_at is not None:
-                        check(after < activity.created_at < until, ReadErrorCode.PAGINATION)
-                        if last_created is not None:
-                            check(activity.created_at <= last_created, ReadErrorCode.PAGINATION)
-                    last_created = activity.created_at
+                        created_ns = timestamp_ns(item["created_at"])
+                        check(after_ns < created_ns < until_ns, ReadErrorCode.PAGINATION)
+                        if last_created_ns is not None:
+                            check(created_ns <= last_created_ns, ReadErrorCode.PAGINATION)
+                        last_created_ns = created_ns
                     seen.add(activity.activity_id)
                     records.append(activity)
                 hashes.append(digest)

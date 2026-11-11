@@ -194,6 +194,104 @@ def test_activity_valid_bounded_creation_order_across_pages():
     assert pages[1].cursor == events[1]["id"]
 
 
+@pytest.mark.parametrize("cross_page", [False, True])
+def test_activity_missing_creation_time_does_not_erase_known_order(cross_page):
+    a = account()
+    events = [
+        activity(1, created_at="2026-11-10T15:59:40Z"),
+        activity(2),
+        activity(3, created_at="2026-11-10T15:59:41Z"),
+    ]
+    if cross_page:
+        client, _ = raw.client(a, events[:2], events[2:], a, page_size=2)
+    else:
+        client, _ = raw.client(a, events, a)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert error.value.code is ReadErrorCode.PAGINATION
+
+
+@pytest.mark.parametrize("cross_page", [False, True])
+def test_activity_nanosecond_ordering_survives_missing_creation_time(cross_page):
+    a = account()
+    events = [
+        activity(1, created_at="2026-11-10T15:59:40.123456789Z"),
+        activity(2),
+        activity(3, created_at="2026-11-10T15:59:40.123456790Z"),
+    ]
+    if cross_page:
+        client, _ = raw.client(a, events[:2], events[2:], a, page_size=2)
+    else:
+        client, _ = raw.client(a, events, a)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert error.value.code is ReadErrorCode.PAGINATION
+
+
+def test_activity_one_nanosecond_after_window_start_is_valid():
+    a = account()
+    event = activity(1, created_at="2026-11-10T15:59:00.000000001Z")
+    client, _ = raw.client(a, [event], a)
+    result = client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert result.records[0].activity_id == event["id"]
+
+
+def test_activity_one_nanosecond_before_window_end_with_offset_is_valid():
+    a = account()
+    event = activity(1, created_at="2026-11-10T10:59:59.999999999-05:00")
+    client, _ = raw.client(a, [event], a)
+    result = client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert result.records[0].activity_id == event["id"]
+
+
+def test_activity_valid_known_missing_known_descending_across_pages():
+    a = account()
+    events = [
+        activity(1, created_at="2026-11-10T15:59:40.123456790Z"),
+        activity(2),
+        activity(3, created_at="2026-11-10T10:59:40.123456789-05:00"),
+    ]
+    client, _ = raw.client(a, events[:2], events[2:], a, page_size=2)
+    result = client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert len(result.records) == 3 and result.records[1].created_at is None
+
+
+def test_activity_nanosecond_regression_across_pages_without_missing_time():
+    a = account()
+    first = activity(1, created_at="2026-11-10T15:59:40.123456789Z")
+    second = activity(2, created_at="2026-11-10T10:59:40.123456790-05:00")
+    client, _ = raw.client(a, [first], [second], a, page_size=1)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert error.value.code is ReadErrorCode.PAGINATION
+
+
+@pytest.mark.parametrize(
+    "created_at",
+    [
+        "2026-11-10T15:59:00Z",
+        "2026-11-10T16:00:00Z",
+        "2026-11-10T15:59:00.000000000Z",
+        "2026-11-10T10:59:00-05:00",
+    ],
+)
+def test_activity_exact_window_boundaries_are_excluded(created_at):
+    a = account()
+    client, _ = raw.client(a, [activity(created_at=created_at)], a)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert error.value.code is ReadErrorCode.PAGINATION
+
+
+@pytest.mark.parametrize("created_at", ["invalid", "2026-11-10T15:59:00.1234567890Z"])
+def test_activity_invalid_creation_time_fails_closed(created_at):
+    a = account()
+    client, _ = raw.client(a, [activity(created_at=created_at)], a)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert error.value.code is ReadErrorCode.DATA
+
+
 @pytest.mark.parametrize(
     "events",
     [
@@ -369,14 +467,46 @@ def test_coordinated_parser_ticks_and_observations_cannot_shift_capture(monkeypa
     assert session._revoked and session._handle is None
 
 
-def test_exact_signed_decimal_is_context_independent_and_rejects_negative_zero():
+def test_exact_signed_decimal_is_context_independent_and_rejects_invalid_scale():
     with localcontext() as context:
         context.prec = 3
         assert signed_decimal_value("-123.456789") == Decimal("-123.456789")
         assert signed_decimal_value("-0.000000000000000001") == Decimal("-0.000000000000000001")
-        for value in ("-0", "-0.00", "-1e-19", "-1e19"):
+        for value in ("-1e-19", "-1e19"):
             with pytest.raises(ReadOnlyError):
                 signed_decimal_value(value)
+
+
+@pytest.mark.parametrize("encoded", ["-0", "-0.00", "-0E-18"])
+def test_signed_decimal_preserves_valid_negative_zero(encoded):
+    actual = signed_decimal_value(encoded)
+    assert actual.as_tuple() == Decimal(encoded).as_tuple()
+    assert actual.is_zero() and actual.is_signed()
+
+
+def test_signed_decimal_preserves_nonzero_sign_and_source_scale():
+    for encoded in ("123.4500", "-123.4500", "-0.000000000000000001"):
+        assert signed_decimal_value(encoded).as_tuple() == Decimal(encoded).as_tuple()
+
+
+def test_activity_and_account_preserve_signed_zero():
+    client, _ = raw.client(account(intraday_adjustments="-0.00"))
+    assert (
+        client.read_account().records[0].intraday_adjustments.as_tuple()
+        == Decimal("-0.00").as_tuple()
+    )
+    a = account()
+    client, _ = raw.client(a, [activity(net_amount="-0E-18")], a)
+    assert (
+        client.read_activities(raw.AT - timedelta(minutes=1)).records[0].net_amount.as_tuple()
+        == Decimal("-0E-18").as_tuple()
+    )
+
+
+@pytest.mark.parametrize("invalid", [True, 0.1, "NaN", "Infinity", "-1e-19"])
+def test_signed_decimal_still_rejects_invalid_values(invalid):
+    with pytest.raises(ReadOnlyError):
+        signed_decimal_value(invalid)
 
 
 def test_contradictory_account_bracket_and_failed_activity_reject_publication(monkeypatch):

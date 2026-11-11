@@ -39,8 +39,29 @@ accepted; an activity created outside the requested window and reversed page
 ordering were accepted; low Decimal context precision rounded `-123.456789` to
 `-123`, and unary negation collapsed `-0.00` to positive zero. Each was reproduced
 with synthetic inputs before code changes. After repair, the first three classes
-reject safely and signed parsing preserves supported exact values while rejecting
-negative zero and out-of-domain scales/bounds.
+reject safely and signed parsing preserves supported exact values. The earlier
+version still rejected valid negative zero; that is corrected below. Out-of-domain
+scales and bounds remain rejected.
+
+A subsequent targeted review found three Medium issues in that repair. The
+activity traversal cleared its last known `created_at` when a record omitted the
+field; microsecond `datetime` comparisons lost original nanosecond ordering and
+boundary precision; signed monetary parsing rejected valid negative zero. The
+bounded follow-up keeps the last known creation-time reference across missing
+records, compares raw validated timestamps with `timestamp_ns()` at the existing
+exclusive `after`/`until` bounds, and preserves signed Decimal zero exactly.
+Missing creation timestamps still do not prove ordering or liability coverage.
+Original request and clock binding, financial admission, and execution gates are
+unchanged. This follow-up awaits independent Astra High re-review.
+
+Before this follow-up, focused synthetic reproductions showed both same-page and
+cross-page known/missing/known order inversions accepted, a one-nanosecond-after
+`after` record rejected, and three valid signed-zero forms rejected. After the
+repair, the financial-session tests passed 62 cases; the related owned-session,
+read-only, spending-cap and Bridge selection passed 651 tests (40 warnings).
+The complete locked-environment Pytest run passed 4,773 tests (2,478 dependency
+warnings) in 173.91 seconds. Ruff lint/format and diff checks passed. These are
+developer results, not independent acceptance or live Broker compatibility.
 
 The owned session now retains detached immutable request facts (method, fixed
 Paper origin, path, canonical query, activity window and cursor), original status
