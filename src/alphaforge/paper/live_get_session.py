@@ -85,6 +85,20 @@ class _MarketReceipt:
     body: bytes
 
 
+@dataclass(frozen=True, repr=False)
+class _MarketOriginal:
+    """Immutable acquisition facts, detached from replay receipts and projections."""
+
+    request: MarketRequest
+    host: str
+    path: str
+    query: tuple[tuple[str, str], ...]
+    started: tuple[datetime, int, int]
+    completed: tuple[datetime, int, int]
+    status: int
+    body: bytes
+
+
 class _Capture:
     def __init__(self, owner):
         self.owner = owner
@@ -178,6 +192,7 @@ class SingleMacPaperGETSession:
         self._market_feed = market_feed
         self._market_captures = None
         self._market_receipts, self._market_ticks, self._market_acquisitions = [], [], []
+        self._market_originals, self._market_tick_facts = (), ()
         self._clock, self._mono = _utc_now, monotonic_ns
         if not allow_paper_get:
             return
@@ -298,6 +313,7 @@ class SingleMacPaperGETSession:
         sample = self._sample()
         self._live(sample)
         self._market_ticks.append(sample[0])
+        self._market_tick_facts += (sample,)
         return sample[0]
 
     def _get(self, request, config):
@@ -371,6 +387,18 @@ class SingleMacPaperGETSession:
             _MarketReceipt(saved, start[0], end[0], start[1], end[2], status, body)
         )
         self._market_acquisitions.append((original_request, start, end))
+        self._market_originals += (
+            _MarketOriginal(
+                replace(original_request),
+                original_request.host,
+                original_request.path,
+                tuple(sorted(original_request.parameters().items())),
+                start,
+                end,
+                status,
+                body,
+            ),
+        )
         return status, body
 
     def _market_client(self, transport, clock):
@@ -437,6 +465,74 @@ class SingleMacPaperGETSession:
                 ReadErrorCode.DATA,
             )
             check(
+                len(self._market_originals) == 3
+                and len(self._market_tick_facts) == len(self._market_ticks) == 6,
+                ReadErrorCode.DATA,
+            )
+            for index, (receipt, acquisition, original, capture) in enumerate(
+                zip(
+                    self._market_receipts,
+                    self._market_acquisitions,
+                    self._market_originals,
+                    self._market_captures,
+                    strict=True,
+                )
+            ):
+                _shape(original, _MarketOriginal)
+                original.request.__post_init__()
+                check(
+                    original.request == receipt.request == acquisition[0] == capture.request
+                    and original.request.endpoint
+                    is (MarketEndpoint.ASSET, MarketEndpoint.QUOTATION, MarketEndpoint.SESSION)[
+                        index
+                    ]
+                    and original.request.symbol == self._request.intent.request.symbol
+                    and (original.request.feed is self._market_feed)
+                    == (original.request.endpoint is MarketEndpoint.QUOTATION),
+                    ReadErrorCode.FORBIDDEN,
+                )
+                check(
+                    original.host == original.request.host == receipt.request.host
+                    and original.path == original.request.path == receipt.request.path
+                    and original.query
+                    == tuple(sorted(original.request.parameters().items()))
+                    == tuple(sorted(receipt.request.parameters().items())),
+                    ReadErrorCode.FORBIDDEN,
+                )
+                check(
+                    (acquisition[1], acquisition[2]) == (original.started, original.completed)
+                    and (
+                        receipt.started_at,
+                        receipt.completed_at,
+                        receipt.started_ns,
+                        receipt.completed_ns,
+                        receipt.status,
+                        receipt.body,
+                    )
+                    == (
+                        original.started[0],
+                        original.completed[0],
+                        original.started[1],
+                        original.completed[2],
+                        original.status,
+                        original.body,
+                    ),
+                    ReadErrorCode.DATA,
+                )
+                before, after = self._market_tick_facts[2 * index : 2 * index + 2]
+                for sample in (before, after):
+                    check(type(sample) is tuple and len(sample) == 3, ReadErrorCode.CLOCK)
+                    date(sample[0])
+                    check(all(type(ns) is int and 0 <= ns < 2**63 for ns in sample[1:]))
+                check(
+                    self._market_ticks[2 * index : 2 * index + 2] == [before[0], after[0]]
+                    and before[0] <= original.started[0] <= original.completed[0] <= after[0]
+                    and before[2] <= original.started[1] <= original.completed[2] <= after[1]
+                    and capture.evidence.stamp.started_at == before[0]
+                    and capture.evidence.stamp.completed_at == after[0],
+                    ReadErrorCode.CLOCK,
+                )
+            check(
                 self._acquisitions[-1][2][0] <= self._market_acquisitions[0][1][0]
                 and self._acquisitions[-1][2][2] <= self._market_acquisitions[0][1][1],
                 ReadErrorCode.CLOCK,
@@ -476,6 +572,7 @@ class SingleMacPaperGETSession:
         self._market_receipts.clear()
         self._market_acquisitions.clear()
         self._market_ticks.clear()
+        self._market_originals = self._market_tick_facts = ()
 
     def collect(self) -> object:
         self._owner()

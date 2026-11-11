@@ -15,8 +15,19 @@ IMPORTED_UNVERIFIED remains unverified; clock basis stays UNVERIFIED and IEX can
 satisfy SIP readiness. Fees, funds and local evidence remain missing. No new POST,
 permit, financial or journal behavior is introduced. Independent security review
 and separately authorized real GET validation remain external gates.
-Verification on this branch: 22 new owned-market tests passed; 652 focused
-owned/market/Bridge/Readiness tests passed; full Pytest regression 4,701 passed
+The targeted Astra review found two Medium consistency gaps: a market receipt
+could be changed together with its derived projection, and candidate receipt
+times could be changed together with candidate acquisition times. Before repair,
+both synthetic reproductions were accepted; after repair, both reject consumption.
+The session now retains a separate immutable tuple of acquisition-time request,
+host/path/query, status, original bytes and UTC/monotonic samples, plus independent
+market parser clock samples. Replay checks these facts against receipts, projections
+and their evidence stamps before Bridge consumption. The CLI owned-session help
+now describes both supported modes. This does not protect against arbitrary
+malicious same-process Python code or authenticate the Broker.
+
+Verification after repair: 31 owned-market tests passed; 661 focused
+owned/market/Bridge/Readiness tests passed; full Pytest regression 4,710 passed
 (2,474 dependency warnings); Ruff lint and format checks passed; `git diff --check`
 passed. All tests used synthetic responses and no actual Alpaca request.
 

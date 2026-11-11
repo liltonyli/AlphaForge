@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
@@ -126,6 +127,95 @@ def test_market_receipt_or_projection_replacement_fails_closed(monkeypatch, chan
         session._market_ticks.append(session._market_ticks[-1])
     with pytest.raises(ReadOnlyError):
         session.consume(handle)
+    assert session._revoked and session._handle is None
+
+
+def test_coordinated_market_response_rewrite_is_not_original_evidence(monkeypatch):
+    session, _, _, _, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    receipt = session._market_receipts[1]
+    altered = market_fixtures.quote()
+    altered["quote"]["ap"] = "99.123458"
+    session._market_receipts[1] = replace(receipt, body=json.dumps(altered).encode())
+    replay = module._Replay(
+        tuple(session._market_receipts), tuple(session._market_acquisitions), market=True
+    )
+    ticks = iter(tuple(session._market_ticks))
+    session._market_captures = session._read_market(
+        session._market_client(replay, lambda: next(ticks))
+    )
+    assert session._market_captures[1].evidence.ask == Decimal("99.123458")
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked
+
+
+def test_coordinated_market_receipt_time_shift_is_not_capture_time(monkeypatch):
+    session, _, _, _, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    delta = timedelta(microseconds=1)
+    session._market_receipts = [
+        replace(r, started_at=r.started_at + delta, completed_at=r.completed_at + delta)
+        for r in session._market_receipts
+    ]
+    session._market_acquisitions = [
+        (request, (start[0] + delta, *start[1:]), (end[0] + delta, *end[1:]))
+        for request, start, end in session._market_acquisitions
+    ]
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked
+
+
+@pytest.mark.parametrize("change", ["status", "host", "path", "query", "monotonic", "stamp"])
+def test_market_original_request_and_time_facts_are_checked(monkeypatch, change):
+    session, _, _, _, _, _ = setup(monkeypatch)
+    handle = session.collect()
+    original = session._market_originals[1]
+    receipt = session._market_receipts[1]
+    if change == "status":
+        session._market_receipts[1] = replace(receipt, status=201)
+    elif change == "host":
+        changed = replace(original, host="api.alpaca.markets")
+    elif change == "path":
+        changed = replace(original, path="/v2/stocks/QQQ/quotes/latest")
+    elif change == "query":
+        changed = replace(original, query=(("feed", "sip"), ("currency", "USD")))
+    elif change == "monotonic":
+        session._market_receipts[1] = replace(receipt, completed_ns=receipt.completed_ns + 1)
+        request, start, end = session._market_acquisitions[1]
+        session._market_acquisitions[1] = (request, start, (end[0], end[1], end[2] + 1))
+    else:
+        capture = session._market_captures[1]
+        stamp = replace(
+            capture.evidence.stamp,
+            started_at=capture.evidence.stamp.started_at + timedelta(microseconds=1),
+            completed_at=capture.evidence.stamp.completed_at + timedelta(microseconds=1),
+        )
+        captures = list(session._market_captures)
+        captures[1] = replace(capture, evidence=replace(capture.evidence, stamp=stamp))
+        session._market_captures = tuple(captures)
+    if change in ("host", "path", "query"):
+        originals = list(session._market_originals)
+        originals[1] = changed
+        session._market_originals = tuple(originals)
+    with pytest.raises(ReadOnlyError):
+        session.consume(handle)
+    assert session._revoked
+
+
+def test_combined_publication_rechecks_expiry_after_replay(monkeypatch):
+    session, paper, market, clock, _, _ = setup(monkeypatch)
+    original_verify = session._verify
+
+    def delayed_verify():
+        original_verify()
+        clock.advance(timedelta(minutes=3))
+
+    session._verify = delayed_verify
+    with pytest.raises(ReadOnlyError):
+        session.collect()
+    assert len(paper.calls) == 7 and len(market.calls) == 3
     assert session._revoked and session._handle is None
 
 

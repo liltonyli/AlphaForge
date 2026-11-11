@@ -271,7 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--owned-session",
         action="store_true",
-        help="Use live-scoped account/OPEN orders/positions ownership; no market inputs",
+        help=(
+            "Own account/OPEN orders/positions; optionally include Asset, Quote and Clock "
+            "with --include-market-evidence and --quote-feed"
+        ),
     )
     parser.add_argument("--quote-feed", choices=[v.value for v in QuoteFeed])
     parser.add_argument(
