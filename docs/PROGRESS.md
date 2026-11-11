@@ -1,5 +1,222 @@
 # Progress
 
+## Milestone 3 — real Paper compatibility closure, 2026-11-10
+
+Closed the first real Paper GET milestone for bounded compatibility only.
+Preserved the actual sanitized exit-0 COMPATIBILITY_CHECKED result and exact
+runtime source `756e91d0bcba4cdfd557ec9cb756fc828feafb14`; verified tracked tree
+`77a6bf940a4b6d046c73487355cff83959101e92` equals the already fetched expected
+main `ec4cb74911978b9b06e59b663a8c5378cd245044`. No remote query at closure.
+The exact merge SHA was not tested/executed. Successful Account identity/request,
+OPEN scope/pagination, Positions, SPY Asset, explicit IEX Quote, Clock and Bridge
+checks do not establish financial completeness or execution authority.
+
+Readiness remains BLOCKED with actual findings:
+non_atomic_collection_not_accepted, quotation_not_eligible,
+required_evidence_missing, session_observation_time_ambiguous,
+session_or_deadline_not_eligible. Evidence remains IMPORTED_UNVERIFIED and
+authorization/reconciliation/atomicity flags false. Exact request/page/record
+counts, Account optional fields, individual Asset currency/increment presence,
+nonempty/tied-time pagination and SIP entitlement are not established by the
+sanitized output. No schema rejection or HTTP failure was reported.
+
+Updated the report's current-status summary and marked historical preflight
+checkpoints/question lists as superseded by the completed collection, preserving
+their verified records, original matrix and 116-test evidence. Prior full document
+copies were preserved in `/private/tmp/alphaforge-m3-closure-lwssyf1r/`.
+This section supersedes pending/NOT_RUN statements in earlier historical entries;
+the one-time authorization is consumed and no further Alpaca request is authorized.
+
+The smallest next task is offline U6 evidence applicability/source analysis:
+bind authoritative equity currency and broker price-grid semantics to existing
+AssetEvidence/mapping/Readiness requirements without inventing fields or defaults.
+The report's closure table separates existing code reuse/offline analysis,
+provider clarification and changes requiring separate implementation approval
+for U6, U4, U2/U3 and unresolved external U1 coverage. No new subsystem or immediate
+production correction is recommended. U5/U7 are not reopened.
+
+Closure is limited to these two documents on dedicated local branch
+`docs/milestone3-real-paper-get-closure`, based on the already fetched expected
+main. No production code/tests/config/lock change, test rerun, additional request,
+retry, credential/identity access, database access, raw provider handling,
+execution activation, order action, spending, push, PR or merge. Original 116-test
+results remain historical evidence only. Paper Execution remains **NO-GO**.
+Closure verification passed: original compatibility matrix, 116-test evidence,
+actual sanitized GET result and prior progress records preserved; result fields,
+39 test-function references, local links, Markdown fences and whitespace checked.
+`git diff --check` passed; production source/tests/config/lock have no diff.
+
+## First real Paper GET — IEX compatibility checked, 2026-11-10
+
+Operator confirmed the local credentials originate from the intended Paper
+account and selected IEX because SIP entitlement is unconfirmed. Rechecked
+source `756e91d0bcba4cdfd557ec9cb756fc828feafb14` and unchanged production files;
+tree equivalence to expected `ec4cb74911978b9b06e59b663a8c5378cd245044` remains.
+The prior 15-minute assessment expired while awaiting confirmation; an offline
+assertion stopped before credential loading/network. Created and fully validated
+a new private, Git-ignored assessment, preserving intent/risk/policy except the
+previously authorized provider/deadline corrections. Original assessment intact.
+
+Executed exactly one approved existing owned-session compatibility CLI with IEX,
+fixed Paper origin, no Activities and no retries/fallback. Exit 0 and actual
+COMPATIBILITY_CHECKED: account identity/request, OPEN scope/pagination, positions,
+Asset, Quote, Clock and Bridge all PASS. Readiness is BLOCKED, with non-atomic
+collection unaccepted, quotation ineligible, required evidence missing, ambiguous
+session observation time and ineligible session/deadline. Trading authorization,
+reconciliation and atomicity are false. SIP readiness policy and execution gates
+unchanged. No actual schema rejection/HTTP failure was reported.
+
+Existing CLI does not expose precise request/page/record counts or Account/Asset
+field-presence details. Those remain UNKNOWN; the code-derived k+9 request count
+(10–19 bound) is not a measured count. Actual Asset acquisition PASS plus missing
+asset readiness evidence does not establish which fields are missing. No extra
+call or raw response persistence was used to refine results. Exact invocation,
+private assessment hash/deadline and sanitized output are appended to the
+[Milestone 3 report](MILESTONE3_COMPATIBILITY_READINESS.md).
+
+The one-time collection authorization has now been exercised. Credentials were
+loaded only by the existing approved loader without display/copy/manual inspection.
+No production code/tests/config/lock changes, database access, order actions,
+execution activation, paid services, push, PR or merge. Prior 116-test evidence
+preserved; no tests rerun. U1/U4 remain unresolved; remaining U2/U3/U6 details and
+requirements remain explicit. Paper Execution remains **NO-GO**.
+
+## Paper GET preflight remediation — operator context pending, 2026-11-10
+
+Preserved all existing uncommitted Milestone 3 documentation in
+`/private/tmp/alphaforge-get-remediation-6dnwi41z/`. Source remains reviewed
+`756e91d0bcba4cdfd557ec9cb756fc828feafb14`, tree-equivalent to expected
+`ec4cb74911978b9b06e59b663a8c5378cd245044`. No production code/tests changed.
+
+Created a separate Git-ignored assessment under the existing reports/paper local
+area using typed models/canonical codec. Original file unchanged. New private
+directory/file modes are 0700/0600. Only a 15-minute future deadline and verified
+MarketEvidenceClient quote provider were corrected; intent, risk limits and all
+other policy constraints (including SIP readiness) were preserved exactly. Full
+typed roundtrip and existing CLI parser passed. No financial evidence/approval or
+execution authority was manufactured. Path, hashes and deadline are recorded in
+the existing Milestone 3 report's remediation section.
+
+Identity loader passed without disclosure; all 87 installed source files match;
+41 installed packages are compatible. Repeated default-offline CLI passed as
+DRY_RUN/INDETERMINATE with all authorization flags false. Socket-trapped auxiliary
+preflight made no network calls. No credentials loaded or tests repeated.
+
+Operator-controlled confirmation that current credentials originate from the
+intended Paper account is pending; labels/pin alone cannot establish it. Selected
+IEX for conditional compatibility use because SIP entitlement is unconfirmed;
+existing SIP readiness policy remains unchanged. No actual quote request made.
+Stopped before network access: zero attempted/completed Alpaca requests and no
+real GET invocation. U2/U3/U6 real compatibility remains UNKNOWN; U1/U4 unresolved.
+No order action, execution activation, database mutation, push, PR, merge or
+spending. Paper Execution remains **NO-GO**.
+
+## First authorized Paper GET — preflight blocked, 2026-11-10
+
+Completed offline preflight at `756e91d0bcba4cdfd557ec9cb756fc828feafb14`,
+content-equivalent to expected local origin/main `ec4cb74911978b9b06e59b663a8c5378cd245044`.
+Preserved both current uncommitted Milestone 3 documents in
+`/private/tmp/alphaforge-first-get-preflight-t4tcxe9f/` before editing. Installed
+Python 3.12.16 / uv 0.13.7 environment has 41 compatible packages; all 87 imported
+package source files match repository source; committed lock unchanged. Existing
+default-offline CLI exited 0 with DRY_RUN/INDETERMINATE and no authorization.
+
+Protected local identity pin loads successfully without identity disclosure.
+Approved credential loader is available; credential file metadata checked only;
+no credentials loaded, copied or displayed. Paper provenance of the current pair
+is not independently established. Existing canonical assessment was located and
+structurally validated without modification, but its deadline is expired and its
+quote provider is `alpaca` instead of required `alpaca-market-data`. No replacement
+assessment, deadline, approval, financial evidence or default was manufactured.
+
+Stopped before network access as required. No feed selected, no real GET CLI
+invocation and zero attempted/completed Alpaca requests. All actual Account,
+Orders, Positions, Asset, Quote and Clock compatibility results remain UNKNOWN /
+NOT_RUN. No actual API failure or schema mismatch is claimed. Detailed sanitized
+results and minimum operator input corrections are appended to the existing
+[Milestone 3 report](MILESTONE3_COMPATIBILITY_READINESS.md).
+
+Original compatibility matrix and 116-test evidence remain intact; no tests
+repeated. No source edits, Activities, raw provider data persistence, trading
+database access, order actions, push, PR, merge or spending. U1 and U4 completeness
+remain unresolved; no execution gate or SIP/fee/asset/funding requirement changed.
+Paper Execution remains **NO-GO**.
+
+## Milestone 3 — baseline reconciliation, 2026-11-10
+
+Preserved both uncommitted Milestone 3 documents in
+`/private/tmp/alphaforge-m3-reconciliation/` and verified identical before/after
+fetch hashes before editing. Initial sandbox fetch was blocked on
+`.git/FETCH_HEAD`; approved `git fetch origin` succeeded. Fetched `origin/main`
+is the expected `ec4cb74911978b9b06e59b663a8c5378cd245044` (PR #38 merge).
+Reviewed HEAD remains `756e91d0bcba4cdfd557ec9cb756fc828feafb14`. Both tracked
+trees are `77a6bf940a4b6d046c73487355cff83959101e92`, with no tracked differences
+or affected tests. No reset, checkout, stash, discard or commit occurred.
+
+Corrected the report's baseline description and first next action. Original
+116-test evidence and the U2/U3/U4/U6 matrix are preserved: those tests ran at the
+reviewed SHA, whose source content equals the fetched merge SHA; they were not
+run at the exact merge SHA. No tests were repeated and no new results claimed.
+
+Independently rechecked the official US Trading API single-Asset schema:
+price_increment is crypto-only; currency is not a guaranteed response property.
+Existing mapping preserves absent values as None; Readiness records asset
+MISSING/INDETERMINATE (or another higher-priority failure), never READY. The
+original selection already includes both missing-field regression cases.
+
+The report now distinguishes official USD quote/order and broker price-precision
+contracts from missing Asset fields. They can inform a reviewed scoped policy,
+but no supported secondary-source composition currently joins them into owned
+Asset evidence. Raw-response replay rejects replacement projections. Positive
+readiness would require justified source bindings and, if fields are absent,
+separately authorized narrow mapping/provenance changes; discovery needs no code
+change. No new architecture or PR is recommended.
+
+Only existing Milestone 3 documentation was edited. No production code, tests,
+credentials, `.env`, real Alpaca GET/POST or trading database accessed/changed;
+no push, PR, merge or spending. SIP/fees/asset/funding requirements remain intact.
+U1 remains unresolved; Paper Execution remains **NO-GO**. The initial review
+entry below records the pre-fetch state; this reconciliation supersedes its
+baseline limitation. No implementation or collaborator approval is inferred.
+Verification: original compatibility matrix, test-evidence section and all prior
+progress entries remain byte-for-byte intact; temporary JUnit hash still matches.
+Referenced tests, Markdown fences and `git diff --check` passed. Final worktree
+changes remain the same two Milestone 3 documentation paths only.
+
+## Milestone 3 — U2/U3/U4/U6 compatibility readiness, 2026-11-10
+
+Reviewed initially clean local HEAD
+`756e91d0bcba4cdfd557ec9cb756fc828feafb14`. Requested baseline
+`ec4cb74911978b9b06e59b663a8c5378cd245044` is not available locally;
+no fetch or remote baseline certification was performed. Findings, exact source
+and synthetic-test references, official contracts, blocking classifications and
+the bounded future GET acceptance plan are recorded in
+[Milestone 3 compatibility readiness](MILESTONE3_COMPATIBILITY_READINESS.md).
+
+Existing implementation is sufficient for fail-closed discovery; no production
+change or new PR is recommended. Primary U6 blockers: unknown SIP entitlement,
+equity Asset currency/price-increment evidence not guaranteed by its documented
+contract, and an unverified broker/local clock basis in the owned collector.
+U4 requires explicit six-category policy applicability/approval; Paper regulatory
+fee exclusions do not supply a complete zero-fee policy. U2 identity and U3
+unfiltered OPEN traversal remain actual-account compatibility questions. Matching
+account hashes establish neither account-wide atomicity nor liability coverage.
+
+Focused existing synthetic selection across six files: JUnit records **116
+passed, 0 failures/errors/skipped, 1.408 seconds**. Full command, temporary report
+hash, environment and unchanged lock hash are in the report. Six relevant imported
+modules matched repository source byte-for-byte. Tests used existing offline
+guards; no new tests or fixtures. U5/U7 suites were not repeated or their
+architecture reopened. Other cited tests were inspected only. Full pytest and
+Ruff were not run for this documentation milestone. All 39 distinct referenced
+test-function names resolve; Markdown fences and `git diff --check` passed.
+
+Public official Alpaca documentation was browsed. No credentials, `.env`, identity
+file contents, real trading database, real Alpaca GET/POST, orders, paid services,
+commit, push, PR or merge were accessed/performed. New spending: USD 0. No Phase 2,
+implementation, execution or collaborator approval is implied. U1 remains
+unresolved and Paper Execution remains **NO-GO**.
+
 ## Milestone 2 — documentation delivery, 2026-11-10
 
 Reviewed the acceptance baseline and progress notes for consistency, preserving
