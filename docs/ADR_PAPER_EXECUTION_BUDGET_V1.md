@@ -1,6 +1,7 @@
 # ADR: isolated Paper execution funding budget
 
-- Status: proposed; pending independent Astra High design review and human approval.
+- Status: core design passed independent Astra High review (operator-reported);
+  targeted workflow correction pending re-review. No implementation approval.
 - Date: 2026-11-10.
 - Baseline: merged main `bc52abee8a42f4c5b9ab3db456d0631fd7db76ff`.
 - Architectural feasibility verdict: **NO-GO on currently documented evidence**.
@@ -36,9 +37,11 @@ itself establish a missing completeness guarantee.
 
 Recommend **deferring Paper execution pending defensible evidence**. Retain
 `paper_execution_budget_v1` as a separately named candidate with the conditional
-specification below. Do not implement an execution admission path from this ADR.
-Reconsider NO-GO only after every unresolved requirement listed below has evidence
-and independent review. No conditional execution authorization is implied.
+specification below. This ADR alone grants no implementation authority. Use the
+three approval stages below: implementation-dependent results gate execution,
+not permission to write a separately approved implementation. Paper execution
+remains NO-GO until every applicable execution requirement passes independent
+verification and separate explicit operator authorization is obtained.
 
 ## Alternatives considered
 
@@ -206,7 +209,7 @@ the separate obligation to block uncertain simulated exposure/liabilities.
 ## Minimum future implementation surface and unresolved requirements
 
 No new risk engine, ledger, execution state machine, transport stack, service,
-database or dependency is justified. Only after evidence and design approval:
+database or dependency is justified. Only after Stage 2 implementation approval:
 
 - Add a narrow distinct funding contract/consumer, reusing
   `financial_evidence.validate_fees()`, B's arithmetic/currentness patterns and
@@ -225,7 +228,8 @@ database or dependency is justified. Only after evidence and design approval:
   `http_coordination._HTTPAdapter._apply_response()` quarantines financial terminal
   outcomes, and `ControlledRecoveryGET` is synthetic, not durable real recovery.
 
-Every unresolved requirement must be closed before a future GO decision:
+Every applicable U1-U7 requirement must close before execution GO; the stages
+below distinguish pre-implementation evidence from implementation-dependent results:
 
 | ID | Required closure evidence | Current state |
 | --- | --- | --- |
@@ -237,12 +241,44 @@ Every unresolved requirement must be closed before a future GO decision:
 | U6 | Actual SIP entitlement, asset/tick eligibility and justified Broker/local clock relation within existing freshness/session bounds | UNKNOWN; Paper-only IEX entitlement does not suffice [S1]. |
 | U7 | Independently reviewed real Owner admission, scoped wire handoff, execution/fee accounting and durable real lookup/reconciliation/restart lifecycle; negative/crash verification | Unimplemented as a real execution path; offline tests are not Broker validation. |
 
-Next step is independent Astra High **design** review of this ADR, especially U1
-and the bounded-fallback rejection. Do not start an execution implementation on
-the strength of this candidate specification. If evidence closes the blockers,
-revise the verdict for explicit human approval before implementation; actual GET
-and a specific Paper order still require separate authorization. Otherwise retain
-NO-GO. No source-authentication, financial, audit or Broker acceptance is claimed.
+## Approval stages
+
+### Stage 1: architecture and implementation feasibility
+
+ADR design review PASS does not authorize implementation. U1 must have a
+defensible, obtainable authoritative liability-coverage source satisfying the
+unchanged completeness requirements. Verify all other applicable pre-implementation
+assumptions in U2-U6, including source applicability and operating constraints;
+do not require as-yet-unwritten integration to produce runtime acceptance results.
+Contract A/B and execution security boundaries remain unchanged. If U1 is
+unresolved, implementation authorization stays **NO**.
+
+### Stage 2: bounded implementation authorization
+
+Only after pre-implementation evidence and design prerequisites are independently
+accepted may the operator explicitly approve a narrowly scoped implementation.
+Before that approval, U5/U7 must have explicit, independently accepted testable
+acceptance plans covering integration, execution accounting, financial consistency,
+negative cases, crash recovery and runtime verification. Their implementation-dependent
+runtime results are required at Stage 3, not before writing the implementation.
+Implementation authorization never grants Paper POST authorization. Actual GET
+access also continues to require separate authorization.
+
+### Stage 3: execution and release authorization
+
+Before the first real Paper order, all applicable U1-U7 runtime requirements must
+pass: end-to-end execution, financial consistency and recovery require independent
+verification, and genuine Broker compatibility must be verified. Kill Switch,
+idempotency, reservations and uncertainty handling must remain effective. A separate
+explicit operator authorization for the specific Paper order is mandatory;
+implementation approval and passing tests cannot substitute for it. Release
+authorization likewise requires all applicable acceptance evidence and explicit
+operator approval. Paper execution remains **NO-GO** until all required execution
+conditions are satisfied. No Broker validation or runtime acceptance is claimed here.
+
+Next step: targeted independent Astra High re-review of this workflow correction
+only. The core financial and architectural decisions are unchanged. No
+implementation or execution authorization is claimed.
 
 ## References
 
