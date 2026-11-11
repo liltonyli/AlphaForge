@@ -1,5 +1,93 @@
 # Progress
 
+## IBKR Paper read-only collector boundary V1, 2026-11-11
+
+Verified latest origin/main exactly
+`5bde838cb88391620df62a4d110db289d1a9fe2f` with a read-only remote-ref
+query. Created `feature/ibkr-paper-readonly-collector-v1` at
+`/private/tmp/alphaforge-ibkr-collector-v1`. Main was clean; existing documentation,
+all three stashes and all prior worktrees were preserved.
+
+The minimum collector uses only a concrete synthetic request recorder, never
+EClient, SDK networking or an arbitrary injected transport. It requires explicit
+standard IPv4 Paper TWS configuration, an exact native Paper account pin and a
+nonzero bounded clientId, allocates process-local owned generations, and waits
+for connectAck/nextValidId/managedAccounts before preparing data queries. Summary,
+positions and all-open-orders initial acquisition windows are serial and owned;
+each query is prepared once. There is no request reuse, reset, reconnect, binding,
+whatIf, trading operation or automatic Live fallback. The original audited bridge
+captures source evidence first and the original reducer remains the sole account,
+order, financial-consistency and native-error authority. A partial fault is never
+mistaken for a pending snapshot. Error 1100/1101/1102, closure, late callbacks,
+timeouts and evidence loss conservatively invalidate and prepare at most one
+synthetic disconnect. No local action fabricates a native closure callback.
+
+Public reports contain fixed diagnostics, counts, request intents and an evidence
+digest; full account IDs, original error strings, Policy and raw account-bearing
+snapshots are not exposed or logged. Raw evidence stays in private Bridge memory.
+Reports explicitly declare synthetic provenance, unverified runtime and api_all
+scope, without asserting account-wide exposure, liabilities or trading eligibility.
+Protobuf variants, missing orderStatus and other unsupported native patterns remain
+INCOMPLETE under the unchanged audited bridge/reducer. See
+`IBKR_READONLY_COLLECTOR_V1.md` for API, lifecycle, privacy and remaining barriers.
+
+Official SDK 1052.1 source inspection and actual offline AST assertions confirmed
+seven relevant method signatures: connect(host, port, clientId), startApi(),
+disconnect(), reqManagedAccts(), reqAccountSummary(reqId, groupName, tags),
+reqPositions(), reqAllOpenOrders(). The exact self parameters were also asserted.
+connect invokes startApi at line 534 before connectAck at line 535. Explicit
+reqManagedAccts is documented FA-only and is unnecessary for the automatic initial
+managedAccounts callback. No Testbed or SDK client was executed. Existing
+hash-verified official-source runtime/wrapper/decoder validation was also rerun.
+No SDK, dependency, lockfile, Alpaca, Contract A/B, Risk Engine, Owner Session or
+execution core was changed.
+
+Actual final-source verification used the existing locked runtime, without installs:
+
+```sh
+export PYTHONPATH=src
+export UV_PROJECT_ENVIRONMENT=/Users/tonyli/Desktop/AlphaForge/AlphaForge/.venv
+export UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache
+# uv below is /Users/tonyli/.local/bin/uv.
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_collector.py
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_collector.py tests/test_ibkr_callback_bridge.py tests/test_ibkr_observations.py
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_collector.py tests/test_ibkr_callback_bridge.py tests/test_ibkr_observations.py tests/test_financial_content.py tests/test_readonly_smoke.py tests/test_alpaca_readonly.py tests/test_durable_paper.py tests/test_durable_execution.py tests/test_fake_execution.py tests/test_paper.py tests/test_owner_session.py tests/test_owner_session_safety.py tests/test_evidence_bridge.py tests/test_paper_financial_session.py
+uv run --offline --locked --no-sync pytest -q
+uv run --offline --locked --no-sync python tools/verify_ibkr_callback_bridge.py --sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+uv run --offline --locked --no-sync ruff check .
+uv run --offline --locked --no-sync ruff format --check .
+git diff --check
+```
+
+- Collector tests: **90 passed**, one existing warning, 0.70 seconds. Includes
+  full frozen-callback replay through fresh collector scheduling and unchanged
+  reducer, immutable originals, exact account admission, endpoint restrictions,
+  readiness, request ownership, unsupported native patterns, stale generations,
+  source bounds, redaction, no socket/trading capability and concurrent ownership.
+- All IBKR tests: **342 passed**, one existing warning, 0.68 seconds.
+- Affected regression selection above: **1,477 passed**, 32 existing dependency
+  deprecation warnings, 35.31 seconds.
+- Full Pytest: **5,189 passed**, 2,527 existing NumPy/pandas/calendar deprecation
+  warnings, 176.62 seconds. Warnings were not suppressed. Final runs include
+  the privacy assertion's combined stdout/stderr capture correction.
+- Unchanged official-SDK verifier: **5 unittest tests passed**, 0.014 seconds;
+  source/runtime hashes and actual SDK-shaped snapshots/decoder dual dispatch
+  verified with Python 3.12.16 / protobuf 7.36.2 and socket audit denial.
+- Ruff lint and format check passed (187 files already formatted, including the
+  new documentation's Python snippet); diff checks passed.
+
+There was no TWS/IB Gateway connection, real account/credential access, SDK client
+construction, order/cancel/binding/whatIf action or spending. New spending: USD 0.
+Paper profile/read-only declarations are configuration only, not independently
+verified runtime facts. A real adapter, separate connection authorization, exact
+runtime identity/configuration, field presence, request provenance, freshness,
+loss detection and subscription cleanup remain external barriers before a first
+real Paper read-only socket connection. Generation ownership is process-local,
+not authenticated cross-process provenance. Changes are committed locally only;
+no push, PR or merge. Stop for independent Astra High audit of the new exact HEAD.
+No independent approval is claimed. **IBKR Paper Execution and all Live Trading
+remain NO-GO.**
+
 ## IBKR Paper read-only callback bridge V1, 2026-11-11
 
 Verified remote main exactly
