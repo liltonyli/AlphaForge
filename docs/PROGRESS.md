@@ -1,5 +1,72 @@
 # Progress
 
+## IBKR Paper read-only callback bridge V1, 2026-11-11
+
+Verified remote main exactly
+`4e757f476834fa0641865daf8b880f2e8a3126d0` using a read-only remote ref
+query. Main was clean. Created the independent
+`feature/ibkr-paper-callback-bridge` branch/worktree at
+`/private/tmp/alphaforge-ibkr-callback-bridge`; all three existing stashes,
+other worktrees and unrelated documentation were preserved.
+
+Added a bounded offline EWrapper callback acquisition/projection boundary which
+reuses the audited observation reducer unchanged. It retains frozen original
+SDK-shaped fields, native identities, callback arrival sequence and monotonic
+receipt times, pins the exact Paper account and one connection generation, and
+requires complete consistent supported evidence before publishing a snapshot.
+The connecting client ID must be nonzero. nextValidId is source-only evidence,
+never execution permission. Unknown/account-bearing callbacks cannot fall through
+SDK default no-op hooks. Unsupported real patterns, missing fields/statuses,
+contradictory observations, expired requests, disconnects and explicit evidence
+loss remain INCOMPLETE. Event count, retained source bytes and source structure
+are bounded; a common deadline cannot be restarted by callbacks/request IDs.
+An earlier timeout cannot conceal a later evidence-loss finding.
+
+Independently inspected official SDK 1052.1 EWrapper, decoder and client source
+and official callback/order documentation. The decoder can emit both protobuf
+and classic callbacks. Protobuf bytes/field presence are retained but protobuf
+projection is deliberately unsupported, so those real patterns remain INCOMPLETE.
+Legitimate openOrder without orderStatus is retained without inventing a status
+or weakening the reducer. Declared api_client/api_all scope never becomes an
+account-wide exposure assertion. See `IBKR_CALLBACK_BRIDGE_V1.md` for native
+signatures, unsupported patterns, reproduction and future connection evidence.
+
+The smallest tested SDK packaging strategy uses a temporary, hash-verified copy
+of the previously validated 235 official Python source files with existing Python
+3.12.16 / protobuf 7.36.2. The source-manifest and setup.py hashes match prior
+validation. No wheel/build/install compatibility is claimed. The opt-in verifier
+denies socket audit operations before SDK imports, never imports EClient, checks
+all official callback signatures/interception, exercises actual SDK object
+snapshots and real decoder dual dispatch, and asserts socket denial. Project-wide
+dependencies, pyproject.toml, uv.lock and observations.py are unchanged.
+
+Actual final-source verification, using the existing locked environment via
+`PYTHONPATH=src`, `UV_PROJECT_ENVIRONMENT` pointing to main's .venv,
+`UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache`, and
+`uv run --offline --locked --no-sync`:
+
+- New independent SDK-shaped callback scenarios: 88 tests; focused bridge plus
+  original observation tests: **252 passed**, one existing warning, 0.45 seconds.
+- Affected bridge/observation/financial-content/read-only/durable-paper/execution
+  selection: **797 passed**, three existing warnings, 10.49 seconds.
+- Opt-in official-source compatibility verifier: **5 unittest tests passed**,
+  0.014 seconds. All callback values are explicitly synthetic, not account data.
+- Full Pytest: **5,099 passed**, 2,527 existing NumPy/pandas/calendar deprecation
+  warnings, 177.59 seconds. No warnings were suppressed.
+- Ruff lint passed; Ruff format check passed for 184 Python files;
+  `git diff --check` passed. The initial test collection attempt used pytest's
+  reserved parameter name `request`; it was corrected before functional runs.
+
+Changes are for local commit only. No network brokerage connection, credential
+or real-account access, query/order/cancel/whatIf/binding action, spending, push,
+PR or merge occurred. The verifier's socket allocation attempts were denied;
+they are isolation assertions, not real connections. New spending: USD 0.
+Paper TWS identity/read-only configuration, real transport/handshake compatibility,
+request provenance/overlap, freshness, account-wide coverage and generation
+ownership remain unverified. Stop after the local commit for independent Astra
+High audit. No independent approval is claimed. **IBKR Paper Execution and all
+Live Trading remain NO-GO.**
+
 ## IBKR Paper identity guard remediation, 2026-11-11
 
 From exact feature HEAD `2e64a2c93725ffaaf6a768a6b2046aedceb8d549`,
