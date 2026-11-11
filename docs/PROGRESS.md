@@ -1,5 +1,30 @@
 # Progress
 
+## PR #37 task — proposed Paper funding ADR, 2026-11-10
+
+Created documentation branch `docs/pr37-paper-funding-adr` from verified merged
+main `bc52abee8a42f4c5b9ab3db456d0631fd7db76ff`. Added
+[the proposed Paper funding ADR](ADR_PAPER_EXECUTION_BUDGET_V1.md).
+Contract A and Contract B remain unchanged. The candidate
+`paper_execution_budget_v1` is isolated simulated-budget semantics, not settled
+cash, live/IBKR authorization, a B-report upgrade or an implementation approval.
+
+Architectural feasibility is **NO-GO on currently documented evidence**. The
+primary blocker is authoritative complete Paper liability coverage; a small
+order budget bounds its own modeled obligation but cannot bound unknown prior
+liabilities. The ADR specifies positive prerequisites, fail-closed outcomes,
+module reuse, independent rejection criteria and unresolved requirements U1-U7.
+Public Alpaca documentation was reviewed; no credential, real account, Alpaca
+GET/POST or trading database was accessed. No code, test or dependency changed.
+No spending, push, PR creation, merge or execution was authorized or performed.
+
+Verification: documentation consistency checks passed for 19 local links and 34
+referenced source symbols, U1-U7 coverage, contract names, Markdown fences,
+verdict, exact baseline and the two-file documentation-only scope.
+`git diff --check` passed. No test suite was run for this documentation-only
+milestone. Independent Astra High design review and human approval remain
+outstanding; neither is implied here.
+
 ## PR #36 — owned Paper financial observation and Contract B consumer, 2026-11-10
 
 Starting from clean merged main `2318ebb0fd43b195cf232d941e286da5a3c51c66`, the
