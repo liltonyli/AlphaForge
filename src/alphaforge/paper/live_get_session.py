@@ -24,6 +24,7 @@ from alphaforge.paper.evidence_bridge import (
     observation_fingerprint,
 )
 from alphaforge.paper.financial_admission import validate_contract
+from alphaforge.paper.financial_evidence import FeePolicy, IndependentReview, ReviewedSource
 from alphaforge.paper.market_evidence import (
     MarketCapture,
     MarketDataHTTP,
@@ -33,15 +34,26 @@ from alphaforge.paper.market_evidence import (
     PaperEvidenceHTTP,
     QuoteFeed,
 )
+from alphaforge.paper.paper_spending_cap import (
+    ACTIVITY_COVERAGE,
+    PaperActivityCoverage,
+    PaperSpendingInputs,
+    PaperSpendingPolicy,
+    PaperSpendingReport,
+    assess_paper_spending_cap,
+    spending_policy_fingerprint,
+)
 from alphaforge.paper.readiness_models import (
     EvidenceKind,
     EvidenceStamp,
+    LocalReadinessEvidence,
     ReadinessOutcome,
     ReadinessPolicy,
     ReadinessRequest,
     SessionClockBasis,
 )
 from alphaforge.paper.readonly_models import (
+    ActivityView,
     Endpoint,
     Observation,
     OrderSelection,
@@ -97,6 +109,30 @@ class _MarketOriginal:
     completed: tuple[datetime, int, int]
     status: int
     body: bytes
+
+
+@dataclass(frozen=True, repr=False)
+class _ReadOriginal:
+    request_facts: tuple
+    started: tuple[datetime, int, int]
+    completed: tuple[datetime, int, int]
+    status: int
+    body: bytes
+
+
+def _read_facts(request: ReadRequest) -> tuple:
+    """Detached value facts of the exact fixed-origin request at acquisition."""
+    validate_contract(request, ReadRequest)
+    return (
+        request.method,
+        "https://" + PAPER_HOST,
+        request.endpoint.value,
+        tuple(sorted(request.parameters().items())),
+        request.activity_after,
+        request.activity_until,
+        request.cursor,
+        request.limit,
+    )
 
 
 class _Capture:
@@ -176,9 +212,12 @@ class SingleMacPaperGETSession:
         *,
         allow_paper_get: bool = False,
         market_feed: QuoteFeed | None = None,
+        activity_after: datetime | None = None,
     ):
         check(type(allow_paper_get) is bool, ReadErrorCode.CONFIGURATION)
         check(market_feed is None or type(market_feed) is QuoteFeed, ReadErrorCode.CONFIGURATION)
+        if activity_after is not None:
+            date(activity_after)
         self._process_id, self._thread = os.getpid(), current_thread()
         self._enabled = allow_paper_get
         self._used = self._busy = self._consumed = self._revoked = False
@@ -188,7 +227,12 @@ class SingleMacPaperGETSession:
             self._last
         ) = None
         self._receipts, self._ticks = [], []
+        self._tick_facts = ()
         self._acquisitions = []
+        self._read_originals = ()
+        self._activity_after = activity_after
+        self._activity_until = None
+        self._activities = None
         self._market_feed = market_feed
         self._market_captures = None
         self._market_receipts, self._market_ticks, self._market_acquisitions = [], [], []
@@ -220,6 +264,10 @@ class SingleMacPaperGETSession:
             self._paper_market_http = PaperEvidenceHTTP()
             self._quote_http = MarketDataHTTP()
         self._began = self._sample()
+        self._activity_until = self._began[0] if activity_after is not None else None
+        if activity_after is not None:
+            check(activity_after < self._began[0], ReadErrorCode.CONFIGURATION)
+            check(self._began[0] - activity_after <= timedelta(days=1), ReadErrorCode.CONFIGURATION)
         self._expiry = min(self._request.deadline, self._began[0] + self._policy.readiness_ttl)
         self._live(self._began)
 
@@ -307,6 +355,7 @@ class SingleMacPaperGETSession:
         sample = self._sample()
         self._live(sample)
         self._ticks.append(sample[0])
+        self._tick_facts += (sample,)
         return sample[0]
 
     def _market_tick(self):
@@ -320,7 +369,16 @@ class SingleMacPaperGETSession:
         self._owner()
         check(self._busy and config is self._config)
         validate_contract(request, ReadRequest)
-        check(request.endpoint in (Endpoint.ACCOUNT, Endpoint.ORDERS, Endpoint.POSITIONS))
+        check(
+            request.endpoint
+            in (Endpoint.ACCOUNT, Endpoint.ACTIVITIES, Endpoint.ORDERS, Endpoint.POSITIONS)
+        )
+        if request.endpoint is Endpoint.ACTIVITIES:
+            check(
+                self._activity_after is not None
+                and request.activity_after == self._activity_after
+                and request.activity_until == self._activity_until
+            )
         if request.endpoint is Endpoint.ORDERS:
             check(
                 request.query == OrdersQuery(status=OrderSelection.OPEN), ReadErrorCode.PAGINATION
@@ -332,6 +390,7 @@ class SingleMacPaperGETSession:
         original_request = replace(
             saved, query=replace(saved.query) if saved.query is not None else None
         )
+        original_facts = _read_facts(saved)
         start = self._sample()
         self._live(start)
         status, body = self._http.get(saved, self._config)
@@ -343,12 +402,13 @@ class SingleMacPaperGETSession:
             body if status == 200 else b""
         )  # Preserve redaction even with hostile test responses.
         self._credentials.guard_artifact(body)
-        check(len(self._receipts) < self._config.max_pages + 6, ReadErrorCode.PAGINATION)
+        check(len(self._receipts) < 2 * self._config.max_pages + 9, ReadErrorCode.PAGINATION)
         check(sum(len(r.body) for r in self._receipts) + len(body) <= 8 * 1024 * 1024)
         self._receipts.append(_Receipt(saved, start[0], end[0], start[1], end[2], status, body))
         # Independent immutable samples/request snapshot: receipt fields are not
         # the oracle for their own later verification. No new authority is minted.
         self._acquisitions.append((original_request, start, end))
+        self._read_originals += (_ReadOriginal(original_facts, start, end, status, body),)
         return status, body
 
     def _get_market(self, request, config):
@@ -428,6 +488,56 @@ class SingleMacPaperGETSession:
     def _verify(self):
         self._live(self._sample())
         check(self._remote is not None and self._receipts)
+        check(len(self._tick_facts) == len(self._ticks), ReadErrorCode.CLOCK)
+        previous_tick = None
+        for value, sample in zip(self._ticks, self._tick_facts, strict=True):
+            check(type(sample) is tuple and len(sample) == 3, ReadErrorCode.CLOCK)
+            date(sample[0])
+            check(
+                all(type(ns) is int and 0 <= ns < 2**63 for ns in sample[1:]), ReadErrorCode.CLOCK
+            )
+            check(value == sample[0] and sample[1] <= sample[2], ReadErrorCode.CLOCK)
+            if previous_tick is not None:
+                check(
+                    previous_tick[0] <= sample[0] and previous_tick[2] <= sample[1],
+                    ReadErrorCode.CLOCK,
+                )
+            previous_tick = sample
+        check(len(self._read_originals) == len(self._receipts) == len(self._acquisitions))
+        for receipt, acquisition, original in zip(
+            self._receipts, self._acquisitions, self._read_originals, strict=True
+        ):
+            _shape(original, _ReadOriginal)
+            check(
+                type(original.request_facts) is tuple
+                and original.request_facts
+                == _read_facts(receipt.request)
+                == _read_facts(acquisition[0]),
+                ReadErrorCode.DATA,
+            )
+            check(
+                (acquisition[1], acquisition[2]) == (original.started, original.completed),
+                ReadErrorCode.CLOCK,
+            )
+            check(
+                (
+                    receipt.started_at,
+                    receipt.completed_at,
+                    receipt.started_ns,
+                    receipt.completed_ns,
+                    receipt.status,
+                    receipt.body,
+                )
+                == (
+                    original.started[0],
+                    original.completed[0],
+                    original.started[1],
+                    original.completed[2],
+                    original.status,
+                    original.body,
+                ),
+                ReadErrorCode.DATA,
+            )
         replay, ticks = (
             _Replay(tuple(self._receipts), tuple(self._acquisitions)),
             iter(tuple(self._ticks)),
@@ -435,6 +545,11 @@ class SingleMacPaperGETSession:
         expected = self._read(
             AlpacaPaperReadOnly(self._config, transport=replay, clock=lambda: next(ticks))
         )
+        expected_activities = None
+        if self._activity_after is not None:
+            expected_activities = AlpacaPaperReadOnly(
+                self._config, transport=replay, clock=lambda: next(ticks)
+            ).read_activities(self._activity_after, self._activity_until)
         check(
             replay.cursor == len(self._receipts) and next(ticks, None) is None,
             ReadErrorCode.PAGINATION,
@@ -444,6 +559,24 @@ class SingleMacPaperGETSession:
         for observation in (self._remote.account, self._remote.orders, self._remote.positions):
             validate_contract(observation, Observation)
         check(expected == self._remote, ReadErrorCode.DATA)
+        check(expected_activities == self._activities, ReadErrorCode.DATA)
+        if self._activities is not None:
+            check(type(self._activities) is Observation)
+            self._activities.__post_init__()
+            check(len(self._activities.records) <= 100 * self._config.max_pages)
+            check(len(self._activities.page_hashes) <= self._config.max_pages)
+            for activity in self._activities.records:
+                check(type(activity) is ActivityView)
+                activity.__post_init__()
+            check(
+                self._activities.endpoint is Endpoint.ACTIVITIES
+                and self._activities.account_id == self._config.account_id,
+                ReadErrorCode.IDENTITY,
+            )
+            check(
+                self._activities.identity_hashes == (self._remote.account.page_hashes[0],) * 2,
+                ReadErrorCode.IDENTITY,
+            )
         bracket = (self._remote.account.page_hashes[0],) * 2
         check(
             self._remote.orders.identity_hashes
@@ -567,7 +700,10 @@ class SingleMacPaperGETSession:
         self._handle = self._remote = None
         self._receipts.clear()
         self._acquisitions.clear()
+        self._read_originals = ()
+        self._activities = None
         self._ticks.clear()
+        self._tick_facts = ()
         self._market_captures = None
         self._market_receipts.clear()
         self._market_acquisitions.clear()
@@ -582,9 +718,12 @@ class SingleMacPaperGETSession:
         try:
             self._start = self._sample()
             self._live(self._start)
-            self._remote = self._read(
-                AlpacaPaperReadOnly(self._config, transport=_Capture(self), clock=self._tick)
-            )
+            client = AlpacaPaperReadOnly(self._config, transport=_Capture(self), clock=self._tick)
+            self._remote = self._read(client)
+            if self._activity_after is not None:
+                self._activities = client.read_activities(
+                    self._activity_after, self._activity_until
+                )
             if self._market_feed is not None:
                 self._market_captures = self._read_market(
                     self._market_client(_MarketCapture(self), self._market_tick)
@@ -645,6 +784,87 @@ class SingleMacPaperGETSession:
         finally:
             if self._owned():
                 self._busy = False
+
+    def consume_financial(
+        self,
+        handle: object,
+        spending_policy: PaperSpendingPolicy,
+        *,
+        fee_policy: FeePolicy | None = None,
+        reviews: tuple[IndependentReview, ...] = (),
+        local: LocalReadinessEvidence | None = None,
+    ) -> tuple[PaperEvidenceReport, PaperSpendingReport, Observation[ActivityView]]:
+        """Consume the same owned GET facts through Bridge and Contract B.
+
+        Recent activity is history, not complete pending-liability or settlement
+        coverage. Missing fee/local evidence remains missing. Never a permit.
+        """
+        self._owner()
+        check(
+            self._activity_after is not None and self._activities is not None,
+            ReadErrorCode.CONFIGURATION,
+        )
+        report = self.consume(handle)
+        try:
+            evidence = report.evidence
+            check(evidence is not None, ReadErrorCode.DATA)
+            account = self._remote.account.records[0]
+            inputs = PaperSpendingInputs(
+                spending_policy_fingerprint(spending_policy),
+                spending_policy.inventory,
+                evidence.account,
+                evidence.orders,
+                evidence.positions,
+                local,
+                evidence.quotation,
+            )
+            source = ReviewedSource(
+                "alpaca-paper-observed-history",
+                "https://" + PAPER_HOST + Endpoint.ACTIVITIES.value,
+                _hash(self._activities),
+                self._activities.started_at,
+                self._activities.completed_at,
+            )
+            # Historical accrued fees and signed net adjustments do not prove
+            # gross pending liabilities. Only explicit pending fields can block.
+            pending_fee = account.pending_reg_taf_fees
+            coverage = PaperActivityCoverage(
+                1,
+                ACTIVITY_COVERAGE,
+                account.account_id,
+                "alpaca-paper",
+                "USD",
+                spending_policy_fingerprint(spending_policy),
+                _hash(evidence.account),
+                source,
+                self._activity_after,
+                self._activities.completed_at,
+                self._activities.completed_at + self._policy.readiness_ttl,
+                None,
+                None,
+                account.pending_transfer_in,
+                account.pending_transfer_out,
+                None,
+                None,
+                pending_fee if pending_fee is not None and pending_fee > 0 else None,
+                None,
+                False,
+            )
+            inputs = replace(inputs, coverage=coverage)
+            spending = assess_paper_spending_cap(
+                self._request,
+                inputs,
+                spending_policy,
+                fee_policy=fee_policy,
+                reviews=reviews,
+                evaluated_at=self._sample()[0],
+            )
+            self._final()
+            return report, spending, self._activities
+        except BaseException as error:
+            self._discard()
+            code = error.code if type(error) is ReadOnlyError else ReadErrorCode.DATA
+            raise ReadOnlyError(code) from None
 
     def revoke(self) -> None:
         self._owner()

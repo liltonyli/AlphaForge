@@ -1,5 +1,87 @@
 # Progress
 
+## PR #36 — owned Paper financial observation and Contract B consumer, 2026-11-10
+
+Starting from clean merged main `2318ebb0fd43b195cf232d941e286da5a3c51c66`, the
+existing fixed-origin Paper GET client now retains optional exact Decimal account
+fields for pending transfers, accrued and pending regulatory fees, intraday net
+adjustments, non-marginable buying power and margin multiplier. A bounded recent
+`GET /v2/account/activities` traversal uses the existing HTTPS primitive,
+response parser, account identity brackets, page hashes and Owned Session replay.
+The opt-in `activity_after` scope is at most 24 hours old; it adds no default
+network access or automatic retry. Original response bytes, request and UTC/
+monotonic receipt intervals stay private and independently cross-checked.
+
+The same session's single-use handle now has an in-process `consume_financial`
+consumer that passes its existing Bridge captures to the existing Contract B
+assessor. Known positive pending transfers and pending regulatory fees block.
+Historical accrued fees, signed net adjustments, empty activity pages, cash and
+buying power do not establish complete pending liabilities or settled funds.
+Coverage, other liabilities, order obligations, fee policy and local inventory
+remain independently required; missing facts stay INDETERMINATE and no simulated
+headroom is published. The ordinary Bridge still uses IMPORTED_UNVERIFIED; Contract
+A, SIP, SYNTHETIC, Kill Switch, reservations, SQLite and real POST gates are
+unchanged. There is no financial CLI mode in this increment. All tests are
+synthetic; no real Alpaca request or credential load occurred. Independent Astra
+High review and later separately authorized real GET compatibility remain open.
+
+Verification: 29 new synthetic financial-session tests passed; the focused
+financial, existing owned/market GET, read-only adapter, spending-cap and Bridge
+regression selection passed 618 tests (40 warnings). The complete locked-environment
+Pytest run passed 4,740 tests (2,478 dependency warnings) in 175.51 seconds.
+`ruff check .`, `ruff format --check .` and `git diff --check` passed. No real
+network request, credentials, trading database or Broker account was used.
+
+Targeted independent audit remediation on the same feature branch: before the
+repair, coordinated changes to the activity request and its aliased original
+record were accepted; coordinated parser-tick and observation time shifts were
+accepted; an activity created outside the requested window and reversed page
+ordering were accepted; low Decimal context precision rounded `-123.456789` to
+`-123`, and unary negation collapsed `-0.00` to positive zero. Each was reproduced
+with synthetic inputs before code changes. After repair, the first three classes
+reject safely and signed parsing preserves supported exact values. The earlier
+version still rejected valid negative zero; that is corrected below. Out-of-domain
+scales and bounds remain rejected.
+
+A subsequent targeted review found three Medium issues in that repair. The
+activity traversal cleared its last known `created_at` when a record omitted the
+field; microsecond `datetime` comparisons lost original nanosecond ordering and
+boundary precision; signed monetary parsing rejected valid negative zero. The
+bounded follow-up keeps the last known creation-time reference across missing
+records, compares raw validated timestamps with `timestamp_ns()` at the existing
+exclusive `after`/`until` bounds, and preserves signed Decimal zero exactly.
+Missing creation timestamps still do not prove ordering or liability coverage.
+Original request and clock binding, financial admission, and execution gates are
+unchanged. This follow-up awaits independent Astra High re-review.
+
+Before this follow-up, focused synthetic reproductions showed both same-page and
+cross-page known/missing/known order inversions accepted, a one-nanosecond-after
+`after` record rejected, and three valid signed-zero forms rejected. After the
+repair, the financial-session tests passed 62 cases; the related owned-session,
+read-only, spending-cap and Bridge selection passed 651 tests (40 warnings).
+The complete locked-environment Pytest run passed 4,773 tests (2,478 dependency
+warnings) in 173.91 seconds. Ruff lint/format and diff checks passed. These are
+developer results, not independent acceptance or live Broker compatibility.
+
+The owned session now retains detached immutable request facts (method, fixed
+Paper origin, path, canonical query, activity window and cursor), original status
+and bytes, and independent UTC/monotonic parser-clock samples. Replay compares
+candidate requests and observations to those acquisition facts. Account Activities
+queries now specify both `after` and `until`; known `created_at` values must be
+inside the window and in descending order across pages. Missing `created_at`
+cannot be reconstructed from a settlement date or fill event time. Such records
+remain historical observations with Contract B coverage unverified. Page-token
+progression and short-page termination require separate real Paper compatibility
+evidence; they never establish current or future liability completeness.
+
+Post-repair verification: 38 synthetic financial-session tests passed; the
+focused financial/owned-market/read-only/spending-cap/Bridge selection passed
+627 tests (40 warnings); final full Pytest passed 4,749 tests (2,478 warnings)
+in 174.34 seconds. `ruff check .`, `ruff format --check .` and `git diff --check`
+passed. No credentials, Alpaca request, actual trading database or POST was used.
+The repair is pending independent Astra High re-review; developer verification
+alone is not audit acceptance.
+
 ## PR #35 — owned Asset, Quote and Clock evidence integration, 2026-11-10
 
 The existing `SingleMacPaperGETSession` now optionally collects the assessment

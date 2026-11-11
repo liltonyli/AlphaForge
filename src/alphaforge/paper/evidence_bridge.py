@@ -198,6 +198,8 @@ def bridge_paper_observations(
                 check(source.completed_at == max(o.completed_at for o in observations))
 
         failures = [f.endpoint for f in remote.failures]
+        if any(e not in (Endpoint.ACCOUNT, Endpoint.ORDERS, Endpoint.POSITIONS) for e in failures):
+            add("source", ReadinessOutcome.ERROR, ReadinessCode.INCOMPLETE)
         if len(failures) != len(set(failures)):
             add("source", ReadinessOutcome.ERROR, ReadinessCode.DUPLICATE)
 
