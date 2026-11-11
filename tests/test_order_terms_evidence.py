@@ -85,12 +85,141 @@ def test_valid_scoped_terms_are_diagnostic_and_do_not_change_asset_fields():
     evidence = replace(evidence, asset=asset)
     claim = terms(request, policy)
     report = assessed(request, evidence, policy, claim)
-    assert report.outcome is O.INDETERMINATE
-    assert has(report, "asset", O.INDETERMINATE, C.MISSING)
+    assert report.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert not has(report, "asset", O.INDETERMINATE, C.MISSING)
+    assert has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ASSET_TERMS_UNOBSERVED)
     assert has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
     assert evidence.asset.currency is None and evidence.asset.price_increment is None
     assert not report.trading_authorized
     assert assessed(request, evidence, policy, None).outcome is O.INDETERMINATE
+
+
+def test_u6_missing_asset_terms_without_supplement_remain_indeterminate():
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(evidence, asset=replace(evidence.asset, currency=None, price_increment=None))
+    report = assessed(request, evidence, policy, None)
+    assert report.outcome is O.INDETERMINATE
+    assert has(report, "asset", O.INDETERMINATE, C.MISSING)
+
+
+def test_u6_valid_supplement_removes_only_order_level_missing_finding():
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(evidence, asset=replace(evidence.asset, currency=None, price_increment=None))
+    report = assessed(request, evidence, policy, terms(request, policy))
+    assert report.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert not has(report, "asset", O.INDETERMINATE, C.MISSING)
+    assert has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+    assert not report.trading_authorized
+
+
+@pytest.mark.parametrize("missing_field", ["currency", "price_increment"])
+def test_u6_each_missing_order_level_asset_field_can_be_scoped(missing_field):
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(evidence, asset=replace(evidence.asset, **{missing_field: None}))
+    without = assessed(request, evidence, policy, None)
+    with_terms = assessed(request, evidence, policy, terms(request, policy))
+    assert without.outcome is O.INDETERMINATE
+    assert has(without, "asset", O.INDETERMINATE, C.MISSING)
+    assert with_terms.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert not has(with_terms, "asset", O.INDETERMINATE, C.MISSING)
+    assert has(
+        with_terms,
+        "order_terms",
+        O.READY_FOR_FUTURE_AUTHORIZATION,
+        C.ASSET_TERMS_UNOBSERVED,
+    )
+    assert getattr(evidence.asset, missing_field) is None
+
+
+def test_u6_supplement_does_not_populate_raw_asset_attributes():
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(evidence, asset=replace(evidence.asset, currency=None, price_increment=None))
+    report = assessed(request, evidence, policy, terms(request, policy))
+    assert evidence.asset.currency is None and evidence.asset.price_increment is None
+    assert report.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert report.trading_authorized is False
+
+
+def test_u6_missing_currency_does_not_hide_conflicting_known_asset_increment():
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(
+        evidence,
+        asset=replace(evidence.asset, currency=None, price_increment=D("0.03")),
+    )
+    report = assessed(request, evidence, policy, terms(request, policy))
+    assert report.outcome is O.BLOCKED
+    assert has(report, "asset", O.BLOCKED, C.ORDER)
+    assert has(report, "order_terms", O.BLOCKED, C.RESTRICTED)
+    assert has(report, "asset", O.INDETERMINATE, C.MISSING)
+    assert not has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [
+        {"order_type": "market"},
+        {"time_in_force": "gtc"},
+        {"order_class": "bracket"},
+        {"extended_hours": True},
+    ],
+)
+def test_u6_unsupported_order_contract_never_gets_positive_terms(contract):
+    request, evidence, policy = base.inputs.__wrapped__()
+    request = replace(request, **contract)
+    report = assessed(request, evidence, policy, terms(request, policy))
+    assert report.outcome is O.BLOCKED
+    assert not has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"expires_at": base.NOW},
+        {"account_id": base.OTHER},
+        {"context_sha256": "f" * 64},
+    ],
+)
+def test_u6_invalid_supplement_cannot_resolve_missing_order_terms(change):
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(evidence, asset=replace(evidence.asset, currency=None, price_increment=None))
+    report = assessed(request, evidence, policy, replace(terms(request, policy), **change))
+    assert report.outcome is not O.READY_FOR_FUTURE_AUTHORIZATION
+    assert has(report, "asset", O.INDETERMINATE, C.MISSING)
+    assert not has(
+        report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ASSET_TERMS_UNOBSERVED
+    )
+
+
+def test_u6_missing_unrelated_funds_still_blocks_full_readiness():
+    request, evidence, policy = base.inputs.__wrapped__()
+    evidence = replace(
+        evidence,
+        asset=replace(evidence.asset, currency=None, price_increment=None),
+        funds=None,
+    )
+    report = assessed(request, evidence, policy, terms(request, policy))
+    assert report.outcome is O.INDETERMINATE
+    assert has(report, "funds", O.INDETERMINATE, C.MISSING)
+    assert has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+    assert not report.trading_authorized
+
+
+def test_u6_wrong_account_context_and_unsupported_symbol_have_no_positive_terms():
+    request, evidence, policy = base.inputs.__wrapped__()
+    restricted = replace(policy, limits=replace(policy.limits, allowed_symbols=("QQQ",)))
+    report = assessed(request, evidence, restricted, terms(request, restricted))
+    assert report.outcome is O.BLOCKED
+    assert not has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+    wrong_account = replace(
+        evidence,
+        account=replace(
+            evidence.account,
+            observation=replace(evidence.account.observation, account_id=base.OTHER),
+        ),
+    )
+    report = assessed(request, wrong_account, policy, terms(request, policy))
+    assert report.outcome is not O.READY_FOR_FUTURE_AUTHORIZATION
+    assert not has(report, "order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
 
 
 def test_complete_synthetic_legacy_readiness_remains_informational():
@@ -278,6 +407,31 @@ def test_bridge_consumes_same_claim_but_never_authenticates_it():
         report, request, inputs, policy, evaluated_at=base.NOW, order_terms=claim
     )
     assert not paper_evidence_is_current(report, request, inputs, policy, evaluated_at=base.NOW)
+
+
+def test_bridge_applies_scoped_terms_without_rewriting_raw_asset():
+    request, inputs, policy = bridge_case.case.__wrapped__()
+    inputs = replace(inputs, asset=replace(inputs.asset, currency=None, price_increment=None))
+    without = bridge_paper_observations(request, inputs, policy, evaluated_at=base.NOW)
+    with_terms = bridge_paper_observations(
+        request,
+        inputs,
+        policy,
+        evaluated_at=base.NOW,
+        order_terms=terms(request, policy, kind=EvidenceKind.IMPORTED_UNVERIFIED),
+    )
+    assert without.outcome is O.INDETERMINATE
+    assert with_terms.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
+    assert with_terms.evidence.asset.currency is None
+    assert with_terms.evidence.asset.price_increment is None
+    assert has(
+        with_terms.readiness,
+        "order_terms",
+        O.READY_FOR_FUTURE_AUTHORIZATION,
+        C.ASSET_TERMS_UNOBSERVED,
+    )
+    assert not with_terms.trading_authorized
+    assert with_terms.readiness.evidence_kind is EvidenceKind.IMPORTED_UNVERIFIED
 
 
 def test_scoped_terms_do_not_relax_sip_or_session_gates():

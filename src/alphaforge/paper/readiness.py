@@ -87,6 +87,7 @@ def assess_readiness(
     findings, stamps, expirations = [], [], []
     now = expiry = fingerprint = version = kind = None
     terms_supported = False
+    asset_terms_missing = False
 
     def add(subject, outcome, code):
         findings.append(ReadinessFinding(subject, outcome, code))
@@ -322,12 +323,13 @@ def assess_readiness(
                 (
                     asset.asset_id,
                     asset.asset_class,
-                    asset.currency,
                     asset.status,
                     asset.tradable,
-                    asset.price_increment,
                 ),
             )
+            # Currency and increment can remain absent on a real equity Asset
+            # response. Their order-level use is assessed separately below.
+            asset_terms_missing = asset.currency is None or asset.price_increment is None
             if any(
                 value is not None and value != expected
                 for value, expected in (
@@ -362,10 +364,41 @@ def assess_readiness(
                 or order_terms.symbol != intent.request.symbol
             ):
                 add("order_terms", O.BLOCKED, C.IDENTITY)
+            if (
+                request.order_type,
+                request.time_in_force,
+                request.order_class,
+                request.extended_hours,
+            ) != ("limit", "day", "simple", False) or (
+                intent.request.side is not Side.BUY
+                or intent.request.symbol not in policy.limits.allowed_symbols
+            ):
+                add("order_terms", O.BLOCKED, C.ORDER)
+            if account is None:
+                add("order_terms", O.INDETERMINATE, C.MISSING)
+            elif account.account_id != request.expected_account_id:
+                add("order_terms", O.BLOCKED, C.IDENTITY)
+            elif (
+                account.currency != "USD"
+                or account.status != "ACTIVE"
+                or any(
+                    (
+                        account.trading_blocked,
+                        account.transfers_blocked,
+                        account.account_blocked,
+                        account.trade_suspended_by_user,
+                    )
+                )
+            ):
+                add("order_terms", O.BLOCKED, C.RESTRICTED)
             if asset is None or asset.asset_id is None:
                 add("order_terms", O.INDETERMINATE, C.MISSING)
             elif order_terms.asset_id != asset.asset_id:
                 add("order_terms", O.BLOCKED, C.IDENTITY)
+            if asset is not None and any(
+                value is None for value in (asset.asset_class, asset.status, asset.tradable)
+            ):
+                add("order_terms", O.INDETERMINATE, C.MISSING)
             expected_tick = Decimal(".01") if intent.limit_price >= 1 else Decimal(".0001")
             max_decimals = 2 if intent.limit_price >= 1 else 4
             if -intent.limit_price.as_tuple().exponent > max_decimals:
@@ -412,6 +445,9 @@ def assess_readiness(
                 for finding in findings
             ):
                 terms_supported = True
+
+        if asset_terms_missing and not terms_supported:
+            add("asset", O.INDETERMINATE, C.MISSING)
 
         quote = evidence.quotation
         if quote is not None:
@@ -583,6 +619,8 @@ def assess_readiness(
                 add("assessment", O.READY_FOR_FUTURE_AUTHORIZATION, C.PREREQUISITES_MET)
         if terms_supported:
             add("order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
+            if asset_terms_missing:
+                add("order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ASSET_TERMS_UNOBSERVED)
         return report()
     except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, OverflowError):
         add("assessment", O.ERROR, C.INVALID)

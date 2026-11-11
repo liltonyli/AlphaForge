@@ -24,13 +24,17 @@ fail closed. A positive `order_terms` finding is issued only after the existing
 risk checks, and remains informational.
 
 Raw `AssetEvidence.currency` and `price_increment` are never filled from order
-terms. If either Asset attribute is missing, Readiness retains its `asset` missing
-finding and remains INDETERMINATE even if the separate order-terms diagnostic is
-consistent. The ordinary Bridge accepts the optional claim; the owned GET session
-does not acquire or issue one. Legacy reports and codec records retain their old
-shape. This addition does not relax SIP, Clock, U1/U4, financial, Kill Switch,
-permit or execution gates. No real GET or POST is activated; Paper Execution is
-NO-GO.
+terms. Without applicable scoped evidence, either missing attribute retains an
+`asset` missing finding and makes Readiness INDETERMINATE. For the exact supported
+USD Paper order, applicable evidence can instead satisfy the order denomination
+and price-grid checks; the report explicitly records that the Asset attributes
+remain unobserved. It does not certify those Asset properties. Known conflicting
+Asset values, missing Asset identity/eligibility, unsupported order types and
+unrelated missing evidence still fail closed. The ordinary Bridge accepts the
+optional claim; the owned GET session does not acquire or issue one. Legacy
+reports and codec records retain their old shape. This addition does not relax
+SIP, Clock, U1/U4, financial, Kill Switch, permit or execution gates. No real GET
+or POST is activated; Paper Execution is NO-GO.
 
 ## Single-Mac owned GET session
 

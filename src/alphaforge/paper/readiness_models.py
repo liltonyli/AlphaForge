@@ -52,6 +52,7 @@ class ReadinessCode(StrEnum):
     SESSION_TIME = "session_observation_time_ambiguous"
     RISK = "risk_limit_exceeded"
     ORDER_TERMS = "scoped_paper_order_terms_consistent"
+    ASSET_TERMS_UNOBSERVED = "asset_currency_increment_unobserved_order_terms_used"
 
 
 def _optional(value, validator):
