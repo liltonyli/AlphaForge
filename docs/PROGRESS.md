@@ -1,5 +1,195 @@
 # Progress
 
+## Milestone 2 — documentation delivery, 2026-11-10
+
+Reviewed the acceptance baseline and progress notes for consistency, preserving
+the existing Milestone 1 section byte-for-byte (6,872 bytes; SHA-256
+`e849fe3062c096f68aa0911aadc11530a2b16f7adebd0a3ef0591e3af136f738`).
+Delivery started on `main` at
+`3f812d7bcbc4d649ab1ff64a58d24393158a3a03`, with only this modified progress
+file and the untracked acceptance document. The documentation delivery branch is
+`docs/milestone2-u5-u7-offline-acceptance`; the acceptance run below predates the
+delivery commit.
+
+Re-read the existing U5/U7 JUnit reports and matched their eight per-file counts
+and totals against the prior actual command outputs: 306 + 496 = **802 passed**,
+0 failed/errors/skipped. Report hashes are recorded in the acceptance document.
+No unchanged suite was rerun. Clarified that synthetic acknowledged-open success
+is covered while positive real admission and financial completion remain absent.
+The four classifications remain distinct; passing offline invariants do not
+close real U5/U7 or unresolved U1 funding feasibility.
+
+Documentation verification: local links, Markdown fences/tables, all 63 distinct
+test-function references, JUnit counts, preserved prior progress, unchanged
+source/tests/lockfile, and `git diff --check`. Only
+`docs/MILESTONE2_U5_U7_OFFLINE_ACCEPTANCE.md` and `docs/PROGRESS.md` are included.
+This delivery authorizes a local documentation commit only, with no push or PR.
+No production code/tests/contracts changed; no credentials, real trading database
+or real GET/POST accessed. No spending or implementation/execution/release
+approval is implied. Paper Execution remains **NO-GO**.
+
+## Milestone 2 — U5/U7 offline acceptance baseline, 2026-11-10
+
+Independently reran the eight requested files at `main` HEAD
+`3f812d7bcbc4d649ab1ff64a58d24393158a3a03`, exactly matching the requested
+baseline and local `origin/main`. Initial worktree was **not clean**: the existing
+uncommitted Milestone 1 entry below was preserved. No remote fetch/tip query,
+production/test/contract/architecture modification, installation, commit, push,
+PR or merge was performed during that acceptance run. The documentation delivery
+commit is recorded separately above.
+
+Full commands, per-file results, inspected function/test references, U5/U7
+matrices, lifecycle limits and bounded future acceptance plan:
+[Milestone 2 acceptance baseline](MILESTONE2_U5_U7_OFFLINE_ACCEPTANCE.md).
+
+Existing locked environment: uv 0.13.7, Python 3.12.16; offline dry-run resolved
+42 packages, checked 41 and would make no changes; dependency check passed.
+All 87 imported package Python source files matched repository source byte-for-byte.
+Lock SHA-256 remains
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+The initial sandboxed uv dry-run failed on default cache-lock creation; approved
+offline reruns succeeded. No environment or test failure was concealed.
+
+Actual `uv run --offline --no-sync python -m pytest -q -p no:cacheprovider`
+selections, with temporary JUnit reports under `/private/tmp`:
+
+- Owner Session / safety / pinned execution / local inventory: **306 passed,
+  0 failed, 0 errors, 0 skipped in 24.99s**.
+- HTTP coordination / guarded traces / durable execution / recovery GET:
+  **496 passed, 0 failed, 0 errors, 0 skipped in 25.25s**.
+- Total: **802 passed**. Each invocation reported 3 existing
+  exchange-calendars/NumPy timedelta deprecation warnings. Existing network,
+  credential, `.env` and real transport guards remained intact. Separate helper
+  modules imported by these tests were not counted as additional tested files.
+  The full suite and Ruff were not run for this documentation-only milestone.
+
+Highest integrated offline lifecycle: one synthetic acknowledged-open fake HTTP
+attempt, durable killed/recovery-only restart, retained cash/fee reservations and
+rejected old authority. Partial/terminal observations and exact authored cumulative
+amounts are retained by lower-level tests; they do not establish financial booking,
+settled cash/shares or justified terminal release in the HTTP Owner integration.
+`_HTTPAdapter._apply_response()` deliberately preserves financial uncertainty for
+fills and canceled/expired/rejected states. Financial uncertainty need not be a
+hard protocol quarantine. No guard was removed or execution/fee evidence invented.
+
+U5 production registration/pin/policy lifecycle and real admission handoff remain
+unimplemented. U7 authentic execution/fee mapping, canonical financial completion
+and durable real lookup/reconciliation remain unimplemented as an integrated path.
+Offline preparation can specify these acceptance cases before U1 resolves; no
+positive runtime result or independently accepted plan is claimed for them.
+U1 authoritative liability-coverage feasibility remains the blocker to Stage 2
+implementation authorization. Real GET needs separate authorization; real order
+execution/release requires Stage 3 evidence and explicit operator authorization.
+Repository Phase 1 limits remain; no Phase 2 approval is inferred.
+
+Paper Execution remains **NO-GO**. No credentials, `.env`, real trading database,
+real GET/POST, paid services or orders were accessed. New spending: USD 0.
+No collaborator review/approval is implied. This milestone changes documentation
+only and does not recommend a PR. `git diff --check` passed. All 63 distinct test
+function references in the acceptance document resolve in the eight selected
+files, and its local links resolve. Final changed paths are this progress file
+and the new acceptance document only.
+
+## Milestone 1 — observable offline execution, 2026-11-10
+
+Tested clean `main` at `3f812d7bcbc4d649ab1ff64a58d24393158a3a03`, matching
+the requested baseline and the local `origin/main` ref. No fetch, sync, reset,
+production change, dependency installation, commit or PR was necessary. The
+remote server's current tip was not queried. Only this progress entry changes
+tracked content after verification. No Phase 2 approval is inferred.
+
+Environment: uv 0.13.7, Python 3.12.16, existing `.venv`. Offline locked dry-run
+reported 42 resolved packages, 41 checked packages and no changes; installed
+dependency compatibility passed. All 87 repository Python source files matched
+the imported installed package byte-for-byte. Committed `uv.lock` SHA-256:
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+Existing `OwnerSetup`, synthetic readiness/risk evidence, FakePaperHTTP response
+slots and recovery fixtures were available. The fixture clock is explicitly
+synthetic: 2026-11-12 16:00 UTC, not the acquisition time or a market observation.
+
+Actual commands from the repository root:
+
+```sh
+uv sync --locked --offline --dry-run
+uv pip check --python .venv/bin/python
+uv run --offline --no-sync python -m pytest \
+  -q -s -p no:cacheprovider \
+  tests/test_owner_session.py::test_complete_synthetic_session_reuses_one_core
+uv run --offline --no-sync python -m pytest -q -p no:cacheprovider \
+  tests/test_owner_session.py tests/test_owner_session_safety.py \
+  tests/test_http_coordination.py tests/test_order_http.py \
+  tests/test_http_response_slots.py tests/test_http_response_snapshots.py \
+  tests/test_guarded_handoff.py tests/test_guarded_traces.py \
+  tests/test_guarded_markers.py tests/test_pinned_execution.py \
+  tests/test_durable_execution.py tests/test_recovery_get.py \
+  tests/test_recovery_get_threads.py tests/test_recovery_get_process.py \
+  tests/test_transport_attachment_lifecycle.py
+uv run --offline --no-sync python /private/tmp/alphaforge-m1.BtE2ot/trace_demo.py \
+  > /private/tmp/alphaforge-m1.BtE2ot/trace.txt
+```
+
+Results: the requested complete test **1 passed, 3 warnings in 0.76s**; the
+15-file safety/recovery selection **1,211 passed, 3 warnings in 75.04s**.
+Warnings concern NumPy timedelta deprecation in exchange-calendars. The full
+repository suite was not run. Initial uv invocations failed with exit 2 because
+the sandbox prevented default cache-lock creation; approved offline reruns
+succeeded. The observer initially failed before owner acquisition because macOS
+temporary-directory aliases violated the existing canonical-path check. Resolving
+the temporary path fixed the observer; its subsequent run exited 0.
+
+Local generated evidence (Git-ignored, no SQLite database retained):
+`reports/milestone1/trace_demo.py` and `reports/milestone1/trace.txt`. The observer
+invokes the existing complete test with its original assertions intact, enables
+its existing network/credential/.env guards, logs successful durable appends and
+session transitions, verifies the SQLite hash chain/materialized orders, and
+adds an explicit reopen/old-permit-rejection observation. It changes no source
+or test file. Observer SHA-256:
+`3d599d8b44db511ad9723a88b48753cc8b36a1f50ef0d858636edfc18e248782`.
+Reproduce from the repository root with
+`uv run --offline --no-sync python reports/milestone1/trace_demo.py`.
+Generated identifiers, hashes and in-process object IDs vary between runs.
+
+Observed lifecycle, in actual code order (owner acquisition precedes validation):
+
+| Stage | Actual observation |
+| --- | --- |
+| Owner acquisition | Pinned exclusive owner, `RECOVERY_ONLY`, exact `FakePaperHTTP`; one core ID throughout validation through dispatch |
+| Synthetic risk/readiness | Account revision 2, SPY buy 2, limit USD 100, synthetic USD 2,000 budget; `CURRENT_STATE_VALIDATED` |
+| Explicit rearm/challenge | `EXPLICIT_REARM` then `AWAIT_CONFIRMATION`; challenge binds scope, nonce, owner, journal/checkpoint and expiry |
+| Synthetic confirmation/permit | Matching synthetic response produces opaque `OneTimePermit`, `AUTHORIZED_ONCE`; no human/operator authentication claim |
+| Durable preparation | Journal 7-9: `START(prepare)`, `PREPARED`, `DONE`; authorization 10-11: `START`, `DONE` |
+| Single fake submission/response | Dispatch 12-16: `START`, `PREPARED`, `PREPARED`, `BROKER`, `DONE`; exactly one in-memory fake POST, no network POST |
+| Result | `CONSUMED`, `COMPLETED`, `BROKER_CONFIRMED` (synthetic only), `ACCEPTED`, `OPEN_ACKNOWLEDGED`; `trading_authorized=false` |
+| Reservations/Stop | Cash USD 200, fees USD 1, shares 0; Kill Switch false in successful response, then true on close; journal 17-18 records Stop |
+| Durable SQLite | Read-only check after close validates 18 journal rows, hash chain and one materialized order with reservation `(200, 0, 1)` |
+| Restart/recovery | Journal 19-20 records restart; `RECOVERY_ONLY`, `INDETERMINATE`, `recovery_required=true`, Kill Switch true; same reservations and acknowledged state |
+| Old permit | Rejected after restart; total fake HTTP requests remains one; temporary SQLite removed on exit |
+
+Independent existing regression tests also passed for timeout/malformed response
+uncertainty over repeated restarts, duplicate concurrent dispatch, copied/forged/
+reused or cross-session permits, Stop/admission races, interrupted durable writes,
+hash/marker corruption, transport attachment ownership and actual subprocess
+exit/recovery. These support fail-closed behavior within the synthetic contracts;
+they do not establish real Broker compatibility or general production safety.
+
+The last demonstrated stage is durable acknowledged-open recovery with retained
+reservations and rejected old authority. No completed fill, settled cash,
+reservation release, P&L, real market readiness or live/Paper service execution
+was demonstrated. Existing lower-level tests include authored fill/partial/cancel
+observations, but those are not a filled-and-settled Owner Session workflow.
+This milestone reveals no need for a production fix. Authentic Paper evidence
+admission, a real execution Owner handoff and real durable execution recovery are
+outside this demo and remain unimplemented in this offline Owner contract. The
+minimum next action toward the documented Paper V1.0 is to resolve the existing
+funding ADR's U1 authoritative liability-coverage feasibility blocker, with
+reviewable source evidence. Its current verdict remains NO-GO; synthetic funds
+and this demo cannot close U1-U7. That evidence/design review requires no new
+execution code. Obtain separate approval before any implementation beyond Phase 1.
+`git diff --check` passed; the final tracked diff is this documentation entry only.
+No credentials,
+`.env`, real API, Paper POST, live order or paid service was used; new spending
+was USD 0. Independent review and investor approval are not implied.
+
 ## PR #37 task — proposed Paper funding ADR, 2026-11-10
 
 Created documentation branch `docs/pr37-paper-funding-adr` from verified merged
