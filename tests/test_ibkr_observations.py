@@ -30,7 +30,7 @@ from alphaforge.ibkr.observations import (
 )
 
 D = Decimal
-POLICY = Policy("DU_SYNTHETIC".replace("_", ""), 7, 41, (0, 5))
+POLICY = Policy("DU1234567", 7, 41, (0, 5))  # Fictional native-format account ID.
 CONTRACT = Contract(756733, "SPY", "STK", "USD", "SMART", "ARCA")
 OPEN = OpenOrder(12, 5, 998877, POLICY.account, CONTRACT, "Submitted", D("3"))
 STATUS = OrderStatus(12, "Submitted", D("0"), D("3"), 0.0, 998877, 0, 0.0, 5, "", 0.0)
@@ -442,3 +442,112 @@ def test_connection_failure_before_ack_is_retained_and_cannot_complete(callback)
         replay(POLICY, source)
     with pytest.raises(ObservationError, match="duplicate_connection"):
         reduce(state, Event(7, 2, ConnectAck()))
+
+
+def account_trace(account: str) -> tuple[Policy, tuple[Event, ...]]:
+    """Change every account consistently, reproducing the independent defect."""
+    policy = replace(POLICY, account=account)
+    source = []
+    for event in stream():
+        callback = event.callback
+        if type(callback) is ManagedAccounts:
+            callback = replace(callback, accountsList=account)
+        elif type(callback) in (AccountSummary, OpenOrder, Position):
+            callback = replace(callback, account=account)
+        source.append(replace(event, callback=callback))
+    return policy, tuple(source)
+
+
+@pytest.mark.parametrize("account", ["U1234567", "1234567", "LIVE"])
+def test_paper_acceptance_rejects_nonpaper_policy_account(account):
+    # The original three independent adversarial assertions, with nonempty data.
+    policy, source = account_trace(account)
+    with pytest.raises(ObservationError):
+        replay(policy, source)
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        "",
+        "DU",
+        "DU_SYNTHETIC",
+        "DUSYNTHETIC",
+        "DU123ABC",
+        "du1234567",
+        "Du1234567",
+        " DU1234567",
+        "DU1234567 ",
+        "DU1234567\n",
+        "DU+1234567",
+        "DU-1234567",
+        "DU123.4567",
+        "DU1234567,DU7654321",
+        "DU1234567,",
+        "DU１２３４５６７",
+        "DU١٢٣٤٥٦٧",
+        "DU" + "1" * 31,
+    ],
+)
+def test_malformed_policy_identity_rejected_before_any_event(account):
+    policy, source = account_trace(account)
+    with pytest.raises(ObservationError):
+        replay(policy, (), complete=False)
+    with pytest.raises(ObservationError):
+        replay(policy, source)
+    with pytest.raises(ObservationError):
+        reduce(Snapshot(policy), source[0])
+
+
+@pytest.mark.parametrize("account", ["DU1234567", "DU111519"])
+def test_valid_synthetic_paper_pin_preserved_exactly(account):
+    policy, source = account_trace(account)
+    full = replay(policy, source)
+    state = Snapshot(policy)
+    for event in source:
+        state = reduce(state, event)
+    assert state == full
+    assert full.policy.account == account
+    assert full.events[1].callback.accountsList == account
+    assert full.summaries[0].account == account
+    assert full.orders[0].account == account
+    assert full.positions[0].account == account
+    assert full.statuses[0] == STATUS
+    assert full.summary_end and full.orders_end and full.positions_end
+
+
+@pytest.mark.parametrize("index", [1, 2, 3, 5])
+@pytest.mark.parametrize(
+    "account",
+    [
+        "DU7654321",
+        "U1234567",
+        "1234567",
+        "LIVE",
+        "DUSYNTHETIC",
+        "DU1234567,DU7654321",
+        "DU1234567,",
+    ],
+)
+def test_callback_account_requires_exact_paper_pin(index, account):
+    source = list(stream())
+    callback = source[index].callback
+    field = "accountsList" if type(callback) is ManagedAccounts else "account"
+    source[index] = replace(source[index], callback=replace(callback, **{field: account}))
+    with pytest.raises(ObservationError):
+        replay(POLICY, source)
+    state = replay(POLICY, source[:index], complete=False)
+    with pytest.raises(ObservationError):
+        reduce(state, source[index])
+
+
+def test_all_callbacks_cannot_replace_pin_and_status_cannot_rebind_it():
+    other_policy, other_source = account_trace("DU7654321")
+    assert other_policy.account != POLICY.account
+    with pytest.raises(ObservationError, match="foreign_or_ambiguous_account"):
+        replay(POLICY, other_source)
+    state = replay(POLICY, stream()[:4], complete=False)
+    # orderStatus has no account field: reconstruction must retain the original
+    # managedAccounts/openOrder binding even if a valid-shaped pin is substituted.
+    with pytest.raises(ObservationError, match="foreign_or_ambiguous_account"):
+        reduce(replace(state, policy=other_policy), stream()[4])

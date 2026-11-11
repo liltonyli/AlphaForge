@@ -57,6 +57,8 @@ def number(value: object, *, signed: bool = False, price: bool = False) -> Decim
 
 @dataclass(frozen=True, slots=True)
 class Policy:
+    """Pin one expected native Paper account ID, never a login credential."""
+
     account: str
     generation: int
     reqId: int
@@ -232,7 +234,9 @@ RANK = {"ApiPending": 0, "PendingSubmit": 1, "PreSubmitted": 2, "Submitted": 3, 
 def _policy(policy: Policy) -> None:
     require(type(policy) is Policy, "invalid_policy")
     text(policy.account, 32)
-    require(policy.account.isalnum() and policy.account.isascii(), "invalid_account")
+    # text() has enforced ASCII and the existing 32-character bound. The pin
+    # must be DU followed by digits; its shape does not authenticate a session.
+    require(policy.account.startswith("DU") and policy.account[2:].isdecimal(), "invalid_account")
     integer(policy.generation, 1)
     integer(policy.reqId)
     require(type(policy.clientIds) is tuple and 0 < len(policy.clientIds) <= 16, "invalid_clients")

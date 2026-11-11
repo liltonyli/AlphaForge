@@ -1,5 +1,43 @@
 # Progress
 
+## IBKR Paper identity guard remediation, 2026-11-11
+
+From exact feature HEAD `2e64a2c93725ffaaf6a768a6b2046aedceb8d549`,
+reproduced Astra's original independent suite before modification: three
+`DID NOT RAISE` failures for consistently echoed fictional policy accounts
+`U1234567`, `1234567`, `LIVE`; 22 other tests passed (one existing dependency
+warning, 0.55 seconds). The original independent test file and primary-worktree
+audit report/progress edits were preserved.
+
+The minimum production correction admits only a pinned native `DU` plus ASCII
+digits account ID within the existing 32-character bound. This is distinct from
+IBKR login credentials. Existing exact account comparisons and native order
+identity binding are unchanged; policy validation runs before replay/reduce,
+including partial traces. No prefix-only account matching, normalization, UUID
+mapping, credential lookup, SDK installation or connection was added. Format is
+not proof of a real Paper session; runtime verification remains separately
+authorized work. Adapter fixture identity changed from the invalid alphabetic
+`DUSYNTHETIC` label to fictional `DU1234567`; other pre-existing assertions remain.
+
+After correction, the original three adversarial assertions passed unchanged
+(22 deselected, one dependency warning, 0.28 seconds). The focused adapter plus
+independent suite copy passed 189 tests (one warning, 0.35 seconds); that copy
+changes only the default synthetic account literal to native-format `DU1234567`,
+leaving all independent assertions intact. It does not imply that the unchanged
+independent suite's old alphabetic positive fixture is still accepted. Additional
+cases cover malformed/live/label policy IDs, all account-bearing callbacks,
+wrong and additional DU accounts, valid synthetic pins and orderStatus rebinding.
+The focused adapter suite passed 164 tests (one warning, 0.37 seconds).
+The same broad affected selection used by the audit passed 1,942 tests with
+62 existing dependency deprecation warnings in 54.72 seconds. Final-source full
+Pytest passed 5,011 tests with 2,527 existing dependency deprecation warnings in
+177.20 seconds. Ruff lint and 180-file format check passed; diff check passed.
+Tests use the existing locked runtime via `uv run --offline --locked --no-sync`
+with worktree `src` explicitly selected through PYTHONPATH. No independent
+re-review approval is claimed. New spending is USD 0. All Paper execution and
+Live trading remain NO-GO. The four-file fix is committed locally only; no push,
+PR or merge. Stop for targeted independent Astra High re-review of the new SHA.
+
 ## IBKR SDK validation and offline observation V1, 2026-11-11
 
 Stage A independently validated the supplied SDK 1052.1 source with Python

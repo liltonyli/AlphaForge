@@ -145,6 +145,35 @@ calculation, order intent, order submission, or execution authorization.
 
 ### Callback scope and identity
 
+`Policy.account` pins the exact expected native broker account ID; it is not
+an IBKR login username, password or other login credential. V1 admits only the
+ASCII `DU[0-9]+` Paper ID profile, within the existing 32-character bound.
+The supplied official SDK's local samples use this shape: Testbed/Program.py
+uses `DU111519`, and Testbed/FaAllocationSamples.py uses `DU6202167` and
+`DU6202168`. These are source examples read offline, not observed accounts;
+they do not establish a universal fixed digit count. No network documentation
+lookup, SDK installation, credential lookup or account discovery was performed.
+
+The policy is validated before any replay event, including partial replay and
+incremental reduce. managedAccounts must equal that one validated pin exactly;
+accountSummary, openOrder and position must also equal it. A different valid
+DU ID, extra managed accounts, a live U ID, numeric-only ID or caller label
+cannot substitute for the pin. orderStatus has no native account field: its
+existing clientId/orderId/permId binding to a prior pinned-account openOrder is
+preserved, and reduce reconstructs the original policy/event binding. The pin
+is explicitly supplied configuration, never automatically selected from an
+incoming callback or loaded from login credentials. Native IDs are retained
+unchanged, with no case folding, trimming or UUID conversion.
+
+Format and exact agreement are necessary synthetic scope checks. They cannot
+prove that an actual TWS/Gateway session is Paper or authenticate the caller's
+pin. That requires separately authorized runtime verification. All Paper
+execution and Live trading remain NO-GO. The old `DUSYNTHETIC` fixture was an
+alphabetic label; adapter tests now use fictional numeric `DU1234567` without
+altering the existing financial, lifecycle, marker or replay assertions. Stage A's
+historical protobuf string placeholders only test serialization and are not
+account-admission evidence.
+
 | Native callback | Supported projection and rules |
 | --- | --- |
 | connectAck / connectionClosed | One initial connection acknowledgement; immutable positive generation; closure retained and invalidates completion even before acknowledgement; no reconnect within a trace |
@@ -228,6 +257,11 @@ linear identity lookups suit a single-user small snapshot; incremental reduce
 reconstructs prior facts and is intentionally not a high-throughput collector.
 
 ## Verification
+
+The counts below record original V1 commit
+`2e64a2c93725ffaaf6a768a6b2046aedceb8d549`. Identity guard remediation,
+its before/after independent assertions and final regression results are
+recorded separately in PROGRESS.md.
 
 The locked runtime was reused with the worktree's `src` explicitly on
 PYTHONPATH (the shared environment's editable install otherwise points to main):
