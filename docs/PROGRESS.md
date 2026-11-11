@@ -32,6 +32,35 @@ Pytest run passed 4,740 tests (2,478 dependency warnings) in 175.51 seconds.
 `ruff check .`, `ruff format --check .` and `git diff --check` passed. No real
 network request, credentials, trading database or Broker account was used.
 
+Targeted independent audit remediation on the same feature branch: before the
+repair, coordinated changes to the activity request and its aliased original
+record were accepted; coordinated parser-tick and observation time shifts were
+accepted; an activity created outside the requested window and reversed page
+ordering were accepted; low Decimal context precision rounded `-123.456789` to
+`-123`, and unary negation collapsed `-0.00` to positive zero. Each was reproduced
+with synthetic inputs before code changes. After repair, the first three classes
+reject safely and signed parsing preserves supported exact values while rejecting
+negative zero and out-of-domain scales/bounds.
+
+The owned session now retains detached immutable request facts (method, fixed
+Paper origin, path, canonical query, activity window and cursor), original status
+and bytes, and independent UTC/monotonic parser-clock samples. Replay compares
+candidate requests and observations to those acquisition facts. Account Activities
+queries now specify both `after` and `until`; known `created_at` values must be
+inside the window and in descending order across pages. Missing `created_at`
+cannot be reconstructed from a settlement date or fill event time. Such records
+remain historical observations with Contract B coverage unverified. Page-token
+progression and short-page termination require separate real Paper compatibility
+evidence; they never establish current or future liability completeness.
+
+Post-repair verification: 38 synthetic financial-session tests passed; the
+focused financial/owned-market/read-only/spending-cap/Bridge selection passed
+627 tests (40 warnings); final full Pytest passed 4,749 tests (2,478 warnings)
+in 174.34 seconds. `ruff check .`, `ruff format --check .` and `git diff --check`
+passed. No credentials, Alpaca request, actual trading database or POST was used.
+The repair is pending independent Astra High re-review; developer verification
+alone is not audit acceptance.
+
 ## PR #35 — owned Asset, Quote and Clock evidence integration, 2026-11-10
 
 The existing `SingleMacPaperGETSession` now optionally collects the assessment

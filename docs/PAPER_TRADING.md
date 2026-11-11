@@ -40,8 +40,14 @@ pending regulatory fees, intraday adjustments, non-marginable buying power and
 margin multiplier as optional exact Decimals. Missing fields remain `None`.
 Activity pages retain their original bytes, request, status and acquisition
 interval in the session, and replay uses the existing parser. The GET uses the
-fixed Paper origin, `after`, descending order, at most 100 records per page and
-configured page bounds; failure or incomplete traversal publishes no handle.
+fixed Paper origin, explicit `after`/`until` creation-time bounds, descending
+order, at most 100 records per page and configured page bounds; failure or
+incomplete traversal publishes no handle. Created-at values, when present, must
+fall inside the requested window and descend across pages. Some supported
+activity records lack created_at; their event/settlement dates cannot establish
+creation-time scope or Broker ordering, so coverage remains unverified. Cursor
+progression and short-page termination still need real Paper API compatibility
+evidence before anyone relies on the bounded history as complete.
 
 Account Activities is a historical transaction view, not a pending-liability or
 settlement oracle. The session projects observed nonzero pending transfers or
@@ -53,6 +59,12 @@ INDETERMINATE or BLOCKED and has no simulated headroom. It never creates
 FundsEvidence or validates settled cash, and all reports remain unauthenticated
 and non-authorizing. This programmatic path requires separate Tony consent before
 any real authenticated GET; this PR's tests use synthetic responses only.
+Original request method, fixed origin, path, canonical query, activity window and
+cursor are retained as detached immutable values. Independent parser-clock samples
+are checked against replay timestamps and the original HTTP receipt intervals;
+Broker activity times are kept separate and never assumed synchronized with the
+local clock. Signed amounts are parsed directly from their decimal strings under
+the bounded numeric contract, without context-dependent unary arithmetic.
 
 Call graph: compatibility CLI -> owned session -> existing real GET transport/client
 -> private acquisition records -> pure parser replay -> existing Evidence Bridge

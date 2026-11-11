@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 import test_alpaca_readonly as raw
@@ -21,6 +21,7 @@ from alphaforge.paper.readonly_models import (
     ReadErrorCode,
     ReadOnlyError,
     ReadRequest,
+    signed_decimal_value,
 )
 
 
@@ -117,13 +118,22 @@ def test_invalid_financial_field_fails_closed(field):
 
 def test_activity_request_exact_scope_and_no_other_methods():
     after = raw.AT - timedelta(minutes=1)
-    request = ReadRequest(Endpoint.ACTIVITIES, activity_after=after, limit=100)
+    request = ReadRequest(
+        Endpoint.ACTIVITIES, activity_after=after, activity_until=raw.AT, limit=100
+    )
     assert request.parameters() == {
         "after": "2026-11-10T15:59:00Z",
+        "until": "2026-11-10T16:00:00Z",
         "direction": "desc",
         "page_size": "100",
     }
-    for change in ({"limit": 101}, {"method": "POST"}, {"activity_after": None}):
+    for change in (
+        {"limit": 101},
+        {"method": "POST"},
+        {"activity_after": None},
+        {"activity_until": None},
+        {"activity_until": after},
+    ):
         with pytest.raises(ReadOnlyError):
             replace(request, **change)
 
@@ -169,12 +179,54 @@ def test_activity_pagination_exhausts_with_account_brackets():
     assert result.identity_hashes[0] == result.identity_hashes[1]
 
 
+def test_activity_valid_bounded_creation_order_across_pages():
+    a = account()
+    events = (
+        activity(1, created_at="2026-11-10T15:59:50Z"),
+        activity(2, created_at="2026-11-10T15:59:40Z"),
+        activity(3, created_at="2026-11-10T15:59:30Z"),
+    )
+    client, fake = raw.client(a, list(events[:2]), [events[2]], a, page_size=2)
+    observed = client.read_activities(raw.AT - timedelta(minutes=1), raw.AT)
+    assert len(observed.records) == 3 and len(observed.page_hashes) == 2
+    pages = [request for request in fake.calls if request.endpoint is Endpoint.ACTIVITIES]
+    assert pages[0].parameters()["until"] == "2026-11-10T16:00:00Z"
+    assert pages[1].cursor == events[1]["id"]
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [activity(1, created_at="2026-11-10T15:00:00Z")],
+        [activity(1, created_at="2026-11-10T16:00:00Z")],
+        [
+            activity(1, created_at="2026-11-10T15:59:10Z"),
+            activity(2, created_at="2026-11-10T15:59:20Z"),
+        ],
+    ],
+)
+def test_activity_window_or_descending_creation_order_violation(events):
+    a = account()
+    client, _ = raw.client(a, events, a)
+    with pytest.raises(ReadOnlyError) as error:
+        client.read_activities(raw.AT - timedelta(minutes=1))
+    assert error.value.code is ReadErrorCode.PAGINATION
+
+
+def test_missing_creation_time_stays_unverified_not_complete(monkeypatch):
+    session, _, _, c = session_case(monkeypatch, activities=(activity(date="2026-11-09"),))
+    _, cap, records = session.consume_financial(session.collect(), c.policy)
+    assert records.records[0].created_at is None
+    assert cap.outcome is AdmissionOutcome.INDETERMINATE and cap.headroom is None
+
+
 @pytest.mark.parametrize(
     "path",
     [
-        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&direction=asc&page_size=100",
-        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&direction=desc&page_size=100&activity_types=FEE",
-        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&direction=desc&page_size=100&page_size=100",
+        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&until=2026-11-10T16%3A00%3A00Z&direction=asc&page_size=100",
+        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&until=2026-11-10T16%3A00%3A00Z&direction=desc&page_size=100&activity_types=FEE",
+        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&until=2026-11-10T16%3A00%3A00Z&direction=desc&page_size=100&page_size=100",
+        "/v2/account/activities?after=2026-11-10T15%3A59%3A00Z&direction=desc&page_size=100",
         "https://api.alpaca.markets/v2/account/activities",
     ],
 )
@@ -265,6 +317,66 @@ def test_mutated_activity_response_cannot_be_consumed(monkeypatch):
     with pytest.raises(ReadOnlyError):
         session.consume_financial(handle, c.policy)
     assert session._revoked
+
+
+def test_coordinated_activity_request_rewrite_cannot_replace_original(monkeypatch):
+    session, _, _, c = session_case(monkeypatch)
+    handle = session.collect()
+    index = next(
+        i
+        for i, receipt in enumerate(session._receipts)
+        if receipt.request.endpoint is Endpoint.ACTIVITIES
+    )
+    original_facts = session._read_originals[index].request_facts
+    changed = session._activity_after - timedelta(seconds=10)
+    vars(session._receipts[index].request)["activity_after"] = changed
+    vars(session._acquisitions[index][0])["activity_after"] = changed
+    session._activity_after = changed
+    assert session._read_originals[index].request_facts == original_facts
+    with pytest.raises(ReadOnlyError):
+        session.consume_financial(handle, c.policy)
+    assert session._revoked and session._handle is None
+
+
+def test_coordinated_parser_ticks_and_observations_cannot_shift_capture(monkeypatch):
+    session, _, _, c = session_case(monkeypatch)
+    handle = session.collect()
+    original_ticks = session._tick_facts
+    delta = timedelta(seconds=1)
+
+    def shifted(observation):
+        return replace(
+            observation,
+            started_at=observation.started_at - delta,
+            completed_at=observation.completed_at - delta,
+            records=tuple(
+                replace(record, retrieved_at=record.retrieved_at - delta)
+                for record in observation.records
+            ),
+        )
+
+    session._remote = replace(
+        session._remote,
+        account=shifted(session._remote.account),
+        orders=shifted(session._remote.orders),
+        positions=shifted(session._remote.positions),
+    )
+    session._activities = shifted(session._activities)
+    session._ticks = [value - delta for value in session._ticks]
+    assert session._tick_facts == original_ticks
+    with pytest.raises(ReadOnlyError):
+        session.consume_financial(handle, c.policy)
+    assert session._revoked and session._handle is None
+
+
+def test_exact_signed_decimal_is_context_independent_and_rejects_negative_zero():
+    with localcontext() as context:
+        context.prec = 3
+        assert signed_decimal_value("-123.456789") == Decimal("-123.456789")
+        assert signed_decimal_value("-0.000000000000000001") == Decimal("-0.000000000000000001")
+        for value in ("-0", "-0.00", "-1e-19", "-1e19"):
+            with pytest.raises(ReadOnlyError):
+                signed_decimal_value(value)
 
 
 def test_contradictory_account_bracket_and_failed_activity_reject_publication(monkeypatch):

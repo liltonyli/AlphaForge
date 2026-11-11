@@ -150,6 +150,7 @@ def _get_https(host: str, path: str, config: PaperReadConfig | PaperDiscoveryCon
                 cursor=params.get("page_token"),
                 limit=int(params["page_size"]),
                 activity_after=timestamp(params["after"]),
+                activity_until=timestamp(params["until"]),
             ).parameters()
             check(params == canonical, ReadErrorCode.FORBIDDEN)
         else:
@@ -306,6 +307,7 @@ def _activity(data: object, at: datetime) -> ActivityView:
         timestamp(data["transaction_time"]) if data.get("transaction_time") is not None else None,
         data.get("date"),
         at,
+        timestamp(data["created_at"]) if data.get("created_at") is not None else None,
     )
 
 
@@ -432,15 +434,18 @@ class AlpacaPaperReadOnly:
             (value,), value.account_id, Endpoint.ACCOUNT, started, self._now(), (digest,)
         )
 
-    def read_activities(self, after: datetime) -> Observation[ActivityView]:
+    def read_activities(
+        self, after: datetime, until: datetime | None = None
+    ) -> Observation[ActivityView]:
         """Bounded, unfiltered recent history; never complete pending-liability evidence."""
         _authorize(self._config)
         after = utc_time(after)
         started = self._now()
-        check(after < started, ReadErrorCode.CONFIGURATION)
+        until = started if until is None else utc_time(until)
+        check(after < until <= started, ReadErrorCode.CONFIGURATION)
         _, before = self._account()
         records, hashes, seen = [], [], set()
-        cursor = None
+        cursor, last_created = None, None
         try:
             for _ in range(self._config.max_pages):
                 data, at, digest = self._read(
@@ -449,12 +454,18 @@ class AlpacaPaperReadOnly:
                         cursor=cursor,
                         limit=min(self._config.page_size, 100),
                         activity_after=after,
+                        activity_until=until,
                     )
                 )
                 check(type(data) is list and len(data) <= min(self._config.page_size, 100))
                 page = tuple(self._parse(_activity, item, at) for item in data)
                 for activity in page:
                     check(activity.activity_id not in seen, ReadErrorCode.PAGINATION)
+                    if activity.created_at is not None:
+                        check(after < activity.created_at < until, ReadErrorCode.PAGINATION)
+                        if last_created is not None:
+                            check(activity.created_at <= last_created, ReadErrorCode.PAGINATION)
+                    last_created = activity.created_at
                     seen.add(activity.activity_id)
                     records.append(activity)
                 hashes.append(digest)

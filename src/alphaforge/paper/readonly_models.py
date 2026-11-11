@@ -91,12 +91,20 @@ def decimal_value(value: object, *, positive: bool = False) -> Decimal:
 
 
 def signed_decimal_value(value: object) -> Decimal:
-    """Reuse the exact bounded Decimal grammar for signed Broker adjustments."""
+    """Parse signed Broker amounts exactly, without context-sensitive arithmetic."""
     check(type(value) in (str, Decimal, int))
     encoded = str(value)
-    if encoded.startswith("-"):
-        return -decimal_value(encoded[1:])
-    return decimal_value(value)
+    check(len(encoded) <= 80 and re.fullmatch(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", encoded))
+    try:
+        result = Decimal(encoded)
+        check(result.is_finite())
+        parts = result.as_tuple()
+        check(len(parts.digits) <= 38 and -18 <= parts.exponent <= 18)
+        check(Decimal("-1e18") <= result <= Decimal("1e18"))
+        check(not (result.is_zero() and parts.sign == 1))
+    except DecimalException:
+        raise ReadOnlyError(ReadErrorCode.DATA) from None
+    return result
 
 
 def timestamp(value: object) -> datetime:
@@ -281,25 +289,39 @@ class ReadRequest:
     limit: int = 500
     method: str = "GET"
     activity_after: datetime | None = None
+    activity_until: datetime | None = None
 
     def __post_init__(self) -> None:
         check(type(self.endpoint) is Endpoint and self.method == "GET", ReadErrorCode.FORBIDDEN)
         check(type(self.limit) is int and 1 <= self.limit <= 500, ReadErrorCode.FORBIDDEN)
         if self.endpoint is Endpoint.ACTIVITIES:
-            check(self.query is None and self.activity_after is not None, ReadErrorCode.FORBIDDEN)
+            check(
+                self.query is None
+                and self.activity_after is not None
+                and self.activity_until is not None,
+                ReadErrorCode.FORBIDDEN,
+            )
             check(self.limit <= 100, ReadErrorCode.FORBIDDEN)
-            utc_time(self.activity_after)
+            check(
+                utc_time(self.activity_after) < utc_time(self.activity_until),
+                ReadErrorCode.FORBIDDEN,
+            )
             if self.cursor is not None:
                 text(self.cursor, maximum=128)
                 check(re.fullmatch(r"[A-Za-z0-9:_-]+", self.cursor) is not None)
         elif self.endpoint is Endpoint.ORDERS:
-            check(self.activity_after is None, ReadErrorCode.FORBIDDEN)
+            check(
+                self.activity_after is None and self.activity_until is None, ReadErrorCode.FORBIDDEN
+            )
             check(type(self.query) is OrdersQuery, ReadErrorCode.FORBIDDEN)
             if self.cursor is not None:
                 identity(self.cursor)
         else:
             check(
-                self.query is None and self.cursor is None and self.activity_after is None,
+                self.query is None
+                and self.cursor is None
+                and self.activity_after is None
+                and self.activity_until is None,
                 ReadErrorCode.FORBIDDEN,
             )
 
@@ -307,6 +329,7 @@ class ReadRequest:
         if self.endpoint is Endpoint.ACTIVITIES:
             result = {
                 "after": utc_time(self.activity_after).isoformat().replace("+00:00", "Z"),
+                "until": utc_time(self.activity_until).isoformat().replace("+00:00", "Z"),
                 "direction": "desc",
                 "page_size": str(self.limit),
             }
@@ -407,6 +430,7 @@ class ActivityView:
     transaction_time: datetime | None
     activity_date: str | None
     retrieved_at: datetime
+    created_at: datetime | None = None
 
     def __post_init__(self) -> None:
         text(self.activity_id, maximum=128)
@@ -425,6 +449,8 @@ class ActivityView:
                 timestamp(self.activity_date)
         check((self.transaction_time is None) != (self.activity_date is None))
         utc_time(self.retrieved_at)
+        if self.created_at is not None:
+            utc_time(self.created_at)
 
 
 @dataclass(frozen=True, repr=False)

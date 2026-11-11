@@ -113,11 +113,26 @@ class _MarketOriginal:
 
 @dataclass(frozen=True, repr=False)
 class _ReadOriginal:
-    request: ReadRequest
+    request_facts: tuple
     started: tuple[datetime, int, int]
     completed: tuple[datetime, int, int]
     status: int
     body: bytes
+
+
+def _read_facts(request: ReadRequest) -> tuple:
+    """Detached value facts of the exact fixed-origin request at acquisition."""
+    validate_contract(request, ReadRequest)
+    return (
+        request.method,
+        "https://" + PAPER_HOST,
+        request.endpoint.value,
+        tuple(sorted(request.parameters().items())),
+        request.activity_after,
+        request.activity_until,
+        request.cursor,
+        request.limit,
+    )
 
 
 class _Capture:
@@ -212,9 +227,11 @@ class SingleMacPaperGETSession:
             self._last
         ) = None
         self._receipts, self._ticks = [], []
+        self._tick_facts = ()
         self._acquisitions = []
         self._read_originals = ()
         self._activity_after = activity_after
+        self._activity_until = None
         self._activities = None
         self._market_feed = market_feed
         self._market_captures = None
@@ -247,6 +264,7 @@ class SingleMacPaperGETSession:
             self._paper_market_http = PaperEvidenceHTTP()
             self._quote_http = MarketDataHTTP()
         self._began = self._sample()
+        self._activity_until = self._began[0] if activity_after is not None else None
         if activity_after is not None:
             check(activity_after < self._began[0], ReadErrorCode.CONFIGURATION)
             check(self._began[0] - activity_after <= timedelta(days=1), ReadErrorCode.CONFIGURATION)
@@ -337,6 +355,7 @@ class SingleMacPaperGETSession:
         sample = self._sample()
         self._live(sample)
         self._ticks.append(sample[0])
+        self._tick_facts += (sample,)
         return sample[0]
 
     def _market_tick(self):
@@ -356,7 +375,9 @@ class SingleMacPaperGETSession:
         )
         if request.endpoint is Endpoint.ACTIVITIES:
             check(
-                self._activity_after is not None and request.activity_after == self._activity_after
+                self._activity_after is not None
+                and request.activity_after == self._activity_after
+                and request.activity_until == self._activity_until
             )
         if request.endpoint is Endpoint.ORDERS:
             check(
@@ -369,6 +390,7 @@ class SingleMacPaperGETSession:
         original_request = replace(
             saved, query=replace(saved.query) if saved.query is not None else None
         )
+        original_facts = _read_facts(saved)
         start = self._sample()
         self._live(start)
         status, body = self._http.get(saved, self._config)
@@ -386,7 +408,7 @@ class SingleMacPaperGETSession:
         # Independent immutable samples/request snapshot: receipt fields are not
         # the oracle for their own later verification. No new authority is minted.
         self._acquisitions.append((original_request, start, end))
-        self._read_originals += (_ReadOriginal(original_request, start, end, status, body),)
+        self._read_originals += (_ReadOriginal(original_facts, start, end, status, body),)
         return status, body
 
     def _get_market(self, request, config):
@@ -466,13 +488,33 @@ class SingleMacPaperGETSession:
     def _verify(self):
         self._live(self._sample())
         check(self._remote is not None and self._receipts)
+        check(len(self._tick_facts) == len(self._ticks), ReadErrorCode.CLOCK)
+        previous_tick = None
+        for value, sample in zip(self._ticks, self._tick_facts, strict=True):
+            check(type(sample) is tuple and len(sample) == 3, ReadErrorCode.CLOCK)
+            date(sample[0])
+            check(
+                all(type(ns) is int and 0 <= ns < 2**63 for ns in sample[1:]), ReadErrorCode.CLOCK
+            )
+            check(value == sample[0] and sample[1] <= sample[2], ReadErrorCode.CLOCK)
+            if previous_tick is not None:
+                check(
+                    previous_tick[0] <= sample[0] and previous_tick[2] <= sample[1],
+                    ReadErrorCode.CLOCK,
+                )
+            previous_tick = sample
         check(len(self._read_originals) == len(self._receipts) == len(self._acquisitions))
         for receipt, acquisition, original in zip(
             self._receipts, self._acquisitions, self._read_originals, strict=True
         ):
             _shape(original, _ReadOriginal)
-            original.request.__post_init__()
-            check(receipt.request == acquisition[0] == original.request, ReadErrorCode.DATA)
+            check(
+                type(original.request_facts) is tuple
+                and original.request_facts
+                == _read_facts(receipt.request)
+                == _read_facts(acquisition[0]),
+                ReadErrorCode.DATA,
+            )
             check(
                 (acquisition[1], acquisition[2]) == (original.started, original.completed),
                 ReadErrorCode.CLOCK,
@@ -507,7 +549,7 @@ class SingleMacPaperGETSession:
         if self._activity_after is not None:
             expected_activities = AlpacaPaperReadOnly(
                 self._config, transport=replay, clock=lambda: next(ticks)
-            ).read_activities(self._activity_after)
+            ).read_activities(self._activity_after, self._activity_until)
         check(
             replay.cursor == len(self._receipts) and next(ticks, None) is None,
             ReadErrorCode.PAGINATION,
@@ -661,6 +703,7 @@ class SingleMacPaperGETSession:
         self._read_originals = ()
         self._activities = None
         self._ticks.clear()
+        self._tick_facts = ()
         self._market_captures = None
         self._market_receipts.clear()
         self._market_acquisitions.clear()
@@ -678,7 +721,9 @@ class SingleMacPaperGETSession:
             client = AlpacaPaperReadOnly(self._config, transport=_Capture(self), clock=self._tick)
             self._remote = self._read(client)
             if self._activity_after is not None:
-                self._activities = client.read_activities(self._activity_after)
+                self._activities = client.read_activities(
+                    self._activity_after, self._activity_until
+                )
             if self._market_feed is not None:
                 self._market_captures = self._read_market(
                     self._market_client(_MarketCapture(self), self._market_tick)
