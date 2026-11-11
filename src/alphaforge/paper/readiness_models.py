@@ -51,6 +51,7 @@ class ReadinessCode(StrEnum):
     SESSION = "session_or_deadline_not_eligible"
     SESSION_TIME = "session_observation_time_ambiguous"
     RISK = "risk_limit_exceeded"
+    ORDER_TERMS = "scoped_paper_order_terms_consistent"
 
 
 def _optional(value, validator):
@@ -128,6 +129,43 @@ class AssetEvidence:
         _optional(self.tradable, _bool)
         _optional(self.price_increment, lambda v: amount(v, positive=True, tick="price"))
         _stamp(self.stamp)
+
+
+@dataclass(frozen=True, repr=False)
+class OrderTermsEvidence:
+    """Versioned, request-bound compatibility claim; never asset or Broker authentication."""
+
+    version: int
+    account_id: str
+    asset_id: str
+    client_order_id: str
+    symbol: str
+    context_sha256: str
+    origin: str
+    product: str
+    currency: str
+    lct_enabled: bool
+    fx_conversion: bool
+    rule_version: str
+    applicable_from: datetime
+    expires_at: datetime
+    stamp: EvidenceStamp
+
+    def __post_init__(self) -> None:
+        check(type(self.version) is int and self.version == 1)
+        identity(self.account_id)
+        identity(self.asset_id)
+        identifier(self.client_order_id)
+        identifier(self.symbol)
+        check(type(self.context_sha256) is str)
+        check(re.fullmatch(r"[0-9a-f]{64}", self.context_sha256) is not None)
+        for value in (self.origin, self.product, self.currency, self.rule_version):
+            text(value)
+        _bool(self.lct_enabled)
+        _bool(self.fx_conversion)
+        check(utc_time(self.applicable_from) < utc_time(self.expires_at))
+        check(type(self.stamp) is EvidenceStamp)
+        self.stamp.__post_init__()
 
 
 @dataclass(frozen=True, repr=False)

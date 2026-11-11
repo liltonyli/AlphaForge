@@ -1,6 +1,7 @@
 """Pure scoped assessment; no HTTP, credentials, storage, core handle or permit issuer."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
@@ -8,8 +9,10 @@ import exchange_calendars as xcals
 from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.paper.alpaca_readonly import CLOSED_STATUSES
 from alphaforge.paper.models import PaperError, Quote
+from alphaforge.paper.order_http_models import OrderHTTPError, PaperOrder
 from alphaforge.paper.readiness_models import (
     BrokerCapture,
+    OrderTermsEvidence,
     ReadinessEvidence,
     ReadinessFinding,
     ReadinessPolicy,
@@ -36,6 +39,34 @@ from alphaforge.paper.reconciliation import _hash
 from alphaforge.paper.risk import check_projection
 
 PAPER_ORIGIN = "https://paper-api.alpaca.markets"
+ORDER_TERMS_RULE_VERSION = "alpaca-us-v1.4.2-orders-local-review-v1"
+ORDER_TERMS_RULE_REFERENCE = "https://docs.alpaca.markets/us/v1.4.2/docs/orders-at-alpaca"
+# Pinned local reading of the versioned Trading API documentation, not a Broker
+# capability, authenticated vendor version, or assertion about an Asset GET.
+_ORDER_TERMS_SOURCE_FACTS = (
+    ORDER_TERMS_RULE_VERSION,
+    ORDER_TERMS_RULE_REFERENCE,
+    PAPER_ORIGIN,
+    "us_equity",
+    "USD",
+    "buy",
+    "limit",
+    "day",
+    False,  # extended hours
+    False,  # LCT/FX conversion
+    "1",  # price threshold
+    "0.01",  # at or above threshold
+    "0.0001",  # below threshold
+)
+ORDER_TERMS_SOURCE_SHA256 = _hash(_ORDER_TERMS_SOURCE_FACTS)
+
+
+def order_terms_context_sha256(request: ReadinessRequest, policy: ReadinessPolicy) -> str:
+    """Bind a local terms claim to exact order, account, deadline and policy inputs."""
+    check(type(request) is ReadinessRequest and type(policy) is ReadinessPolicy)
+    request.__post_init__()
+    policy.__post_init__()
+    return _hash(("paper-order-terms-v1", request, policy))
 
 
 @decimal_math
@@ -45,6 +76,7 @@ def assess_readiness(
     policy: ReadinessPolicy,
     *,
     evaluated_at: datetime,
+    order_terms: OrderTermsEvidence | None = None,
 ) -> ReadinessReport:
     """Assess provided claims only. ERROR > BLOCKED > INDETERMINATE > scoped READY.
 
@@ -54,6 +86,7 @@ def assess_readiness(
     """
     findings, stamps, expirations = [], [], []
     now = expiry = fingerprint = version = kind = None
+    terms_supported = False
 
     def add(subject, outcome, code):
         findings.append(ReadinessFinding(subject, outcome, code))
@@ -102,9 +135,16 @@ def assess_readiness(
         ):
             check(type(value) is cls)
             value.__post_init__()
+        if order_terms is not None:
+            check(type(order_terms) is OrderTermsEvidence)
+            order_terms.__post_init__()
         version = policy.version
         # Reuse reconciliation's type-preserving dataclass fingerprint; no default=str.
-        fingerprint = _hash(("paper-readiness-v2", request, evidence, policy))
+        fingerprint = (
+            _hash(("paper-readiness-v2", request, evidence, policy))
+            if order_terms is None
+            else _hash(("paper-readiness-u6-v1", request, evidence, policy, order_terms))
+        )
         expirations.extend((now + policy.readiness_ttl, request.deadline))
         intent = request.intent
         if (
@@ -138,6 +178,8 @@ def assess_readiness(
                 add(subject, O.INDETERMINATE, C.MISSING)
                 continue
             stamp(subject, value.stamp)
+        if order_terms is not None:
+            stamp("order_terms", order_terms.stamp)
 
         account = None
         captures = (
@@ -301,6 +343,75 @@ def assess_readiness(
                 and intent.limit_price % asset.price_increment != 0
             ):
                 add("asset", O.BLOCKED, C.ORDER)
+
+        if order_terms is not None:
+            source(
+                "order_terms",
+                order_terms.stamp,
+                "alpaca-trading-docs",
+                ORDER_TERMS_RULE_REFERENCE,
+            )
+            if (
+                order_terms.stamp.artifact_sha256 != ORDER_TERMS_SOURCE_SHA256
+                or order_terms.rule_version != ORDER_TERMS_RULE_VERSION
+                or order_terms.context_sha256 != order_terms_context_sha256(request, policy)
+            ):
+                add("order_terms", O.BLOCKED, C.PROVENANCE)
+            if (
+                order_terms.account_id != request.expected_account_id
+                or order_terms.symbol != intent.request.symbol
+            ):
+                add("order_terms", O.BLOCKED, C.IDENTITY)
+            if asset is None or asset.asset_id is None:
+                add("order_terms", O.INDETERMINATE, C.MISSING)
+            elif order_terms.asset_id != asset.asset_id:
+                add("order_terms", O.BLOCKED, C.IDENTITY)
+            expected_tick = Decimal(".01") if intent.limit_price >= 1 else Decimal(".0001")
+            max_decimals = 2 if intent.limit_price >= 1 else 4
+            if -intent.limit_price.as_tuple().exponent > max_decimals:
+                add("order_terms", O.BLOCKED, C.ORDER)
+            if asset is not None and (
+                asset.symbol != order_terms.symbol
+                or asset.asset_class not in (None, "us_equity")
+                or asset.currency not in (None, "USD")
+                or asset.status not in (None, "active")
+                or asset.tradable not in (None, True)
+                or asset.price_increment not in (None, expected_tick)
+            ):
+                add("order_terms", O.BLOCKED, C.RESTRICTED)
+            if (
+                order_terms.origin != PAPER_ORIGIN
+                or order_terms.product != "us_equity"
+                or order_terms.currency != "USD"
+                or order_terms.lct_enabled
+                or order_terms.fx_conversion
+                or (account is not None and account.currency != "USD")
+            ):
+                add("order_terms", O.BLOCKED, C.ORDER)
+            if (
+                order_terms.applicable_from != order_terms.stamp.completed_at
+                or order_terms.expires_at
+                > order_terms.stamp.completed_at + policy.limits.max_state_age
+            ):
+                add("order_terms", O.BLOCKED, C.PROVENANCE)
+            expirations.append(order_terms.expires_at)
+            if not (order_terms.applicable_from <= now < order_terms.expires_at):
+                add("order_terms", O.BLOCKED, C.STALE)
+            try:
+                PaperOrder(
+                    order_terms.account_id,
+                    order_terms.asset_id,
+                    order_terms.client_order_id,
+                    intent,
+                )
+            except OrderHTTPError:
+                add("order_terms", O.BLOCKED, C.ORDER)
+            if not any(
+                finding.subject == "order_terms"
+                and finding.outcome is not O.READY_FOR_FUTURE_AUTHORIZATION
+                for finding in findings
+            ):
+                terms_supported = True
 
         quote = evidence.quotation
         if quote is not None:
@@ -470,6 +581,8 @@ def assess_readiness(
                 add("risk", O.BLOCKED, C.RISK)
             else:
                 add("assessment", O.READY_FOR_FUTURE_AUTHORIZATION, C.PREREQUISITES_MET)
+        if terms_supported:
+            add("order_terms", O.READY_FOR_FUTURE_AUTHORIZATION, C.ORDER_TERMS)
         return report()
     except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, OverflowError):
         add("assessment", O.ERROR, C.INVALID)
@@ -483,6 +596,7 @@ def readiness_is_current(
     policy: ReadinessPolicy,
     *,
     evaluated_at: datetime,
+    order_terms: OrderTermsEvidence | None = None,
 ) -> bool:
     """Reassess exact current inputs; this Boolean is never dispatch authorization."""
     try:
@@ -493,7 +607,9 @@ def readiness_is_current(
             report.evaluated_at <= now < report.expires_at
         ):
             return False
-        current = assess_readiness(request, evidence, policy, evaluated_at=now)
+        current = assess_readiness(
+            request, evidence, policy, evaluated_at=now, order_terms=order_terms
+        )
         return (
             current.outcome is O.READY_FOR_FUTURE_AUTHORIZATION
             and current.context_fingerprint == report.context_fingerprint

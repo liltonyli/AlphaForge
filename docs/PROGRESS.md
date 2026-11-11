@@ -1,5 +1,32 @@
 # Progress
 
+## U6 — scoped Paper order-terms compatibility, 2026-11-11
+
+On a separate branch from `4cee522eb90eef27c61796f8b46352e5c4b91201`, added
+one optional, strictly typed and expiring `OrderTermsEvidence` for the existing
+Readiness/Bridge diagnostic. Its fixed source facts describe the reviewed
+versioned Alpaca Trading API documentation, USD equity BUY, simple Limit/DAY,
+regular-hours Paper scope and the existing `PaperOrder` price grid. Exact request,
+account, Asset ID, symbol and policy binding is checked on every assessment.
+The original Asset currency and price-increment observations stay unchanged;
+missing fields keep Readiness INDETERMINATE. The diagnostic is non-authorizing,
+and public documentation does not prove a vendor effective-date token or actual
+Broker account configuration. The existing SIP, Clock, U1/U4, risk, Contract A/B,
+permit, Kill Switch and SQLite gates remain unchanged. No real Alpaca request,
+credential load, trading database or order action was used.
+
+Synthetic verification: 37 targeted U6 tests passed; the directly affected
+Readiness/Bridge/Market/owned-session/order-HTTP selection passed 817 tests
+(192 dependency warnings). The complete locked-environment Pytest run passed
+4,810 tests (2,480 warnings) in 175.34 seconds. `ruff check .`,
+`ruff format --check .` and `git diff --check` passed. A positive U6 diagnostic
+initially bypassed the existing risk projection; a failing-before regression
+identified it and the implementation now records the diagnostic only after risk
+evaluation. Four excess-decimal-place examples with trailing zeros also failed
+before the U6-specific representation check and pass after the bounded repair.
+No live Broker compatibility or independent Astra High PASS is claimed;
+the exact commit awaits independent review.
+
 ## Milestone 3 — real Paper compatibility closure, 2026-11-10
 
 Closed the first real Paper GET milestone for bounded compatibility only.

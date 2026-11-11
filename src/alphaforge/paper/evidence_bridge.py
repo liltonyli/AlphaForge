@@ -13,6 +13,7 @@ from alphaforge.paper.readiness_models import (
     FeeEvidence,
     FundsEvidence,
     LocalReadinessEvidence,
+    OrderTermsEvidence,
     QuotationEvidence,
     ReadinessCode,
     ReadinessEvidence,
@@ -148,6 +149,7 @@ def bridge_paper_observations(
     policy: ReadinessPolicy,
     *,
     evaluated_at: datetime,
+    order_terms: OrderTermsEvidence | None = None,
 ) -> PaperEvidenceReport:
     """Map captured claims; reuse all existing readiness/risk/calendar decisions.
 
@@ -171,7 +173,14 @@ def bridge_paper_observations(
         ):
             check(type(value) is cls)
             value.__post_init__()
-        fingerprint = _hash(("paper-evidence-bridge-v1", request, inputs, policy))
+        if order_terms is not None:
+            check(type(order_terms) is OrderTermsEvidence)
+            order_terms.__post_init__()
+        fingerprint = (
+            _hash(("paper-evidence-bridge-v1", request, inputs, policy))
+            if order_terms is None
+            else _hash(("paper-evidence-bridge-u6-v1", request, inputs, policy, order_terms))
+        )
         remote, source = inputs.remote, inputs.source
         observations = tuple(
             o for o in (remote.account, remote.orders, remote.positions) if o is not None
@@ -234,7 +243,9 @@ def bridge_paper_observations(
             inputs.funds,
             inputs.local,
         )
-        readiness = assess_readiness(request, evidence, policy, evaluated_at=now)
+        readiness = assess_readiness(
+            request, evidence, policy, evaluated_at=now, order_terms=order_terms
+        )
         if findings:
             readiness = replace(
                 readiness,
@@ -267,18 +278,26 @@ def paper_evidence_is_current(
     policy: ReadinessPolicy,
     *,
     evaluated_at: datetime,
+    order_terms: OrderTermsEvidence | None = None,
 ) -> bool:
     """Recompute both source and readiness bindings; never a dispatch check."""
     if type(report) is not PaperEvidenceReport or report.outcome is not (
         ReadinessOutcome.READY_FOR_FUTURE_AUTHORIZATION
     ):
         return False
-    current = bridge_paper_observations(request, inputs, policy, evaluated_at=evaluated_at)
+    current = bridge_paper_observations(
+        request, inputs, policy, evaluated_at=evaluated_at, order_terms=order_terms
+    )
     return (
         current.outcome is ReadinessOutcome.READY_FOR_FUTURE_AUTHORIZATION
         and report.input_fingerprint == current.input_fingerprint
         and current.evidence is not None
         and readiness_is_current(
-            report.readiness, request, current.evidence, policy, evaluated_at=evaluated_at
+            report.readiness,
+            request,
+            current.evidence,
+            policy,
+            evaluated_at=evaluated_at,
+            order_terms=order_terms,
         )
     )
