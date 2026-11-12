@@ -26,7 +26,9 @@ from alphaforge.ibkr.callback_bridge import (
 type Operation = Literal[
     "connect", "reqAccountSummary", "reqPositions", "reqAllOpenOrders", "disconnect"
 ]
-type Stage = Literal["new", "handshake", "summary", "positions", "orders", "complete", "invalid"]
+type Stage = Literal[
+    "new", "handshake", "handshake_ready", "summary", "positions", "orders", "complete", "invalid"
+]
 _GENERATIONS = count(1)
 _GENERATION_LOCK = RLock()
 
@@ -183,8 +185,11 @@ class PaperReadOnlyCollector:
         *,
         transport: SyntheticTransport | None = None,
         clock: Callable[[], int] = monotonic_ns,
+        handshake_only: bool = False,
     ) -> None:
         obs.require(type(config) is CollectorConfig, "invalid_config")
+        obs.require(type(handshake_only) is bool, "invalid_handshake_mode")
+        self._handshake_only = handshake_only
         selected = SyntheticTransport() if transport is None else transport
         obs.require(type(selected) is SyntheticTransport, "synthetic_transport_required")
         with _GENERATION_LOCK:
@@ -215,6 +220,9 @@ class PaperReadOnlyCollector:
         return self._callbacks
 
     def _send(self, operation: Operation, raw: Observation) -> None:
+        if self._handshake_only and operation not in {"connect", "disconnect"}:
+            self._invalidate("handshake_query_forbidden", raw)
+            raise obs.ObservationError("handshake_query_forbidden")
         args: tuple[str | int, ...] = ()
         if operation == "connect":
             endpoint = self._config.endpoint
@@ -307,6 +315,15 @@ class PaperReadOnlyCollector:
                 self._invalidate("invalid_routing_fields", raw)
 
     def _route(self, name: str, fields: dict[str, object], raw: Observation) -> None:
+        if self._handshake_only and name not in {
+            "connectAck",
+            "nextValidId",
+            "managedAccounts",
+            "error",
+            "connectionClosed",
+        }:
+            self._invalidate("unexpected_handshake_callback", raw)
+            return
         if name == "connectionClosed":
             self._invalidate("connection_closed", raw)
             return
@@ -322,8 +339,11 @@ class PaperReadOnlyCollector:
                 obs.require(fields["accountsList"] == self._config.account, "account_pin")
                 self._managed = True
             if self._stage == "handshake" and self._ack and self._next_id and self._managed:
-                self._stage = "summary"
-                self._send("reqAccountSummary", raw)
+                if self._handshake_only:
+                    self._stage = "handshake_ready"  # Never a complete financial snapshot.
+                else:
+                    self._stage = "summary"
+                    self._send("reqAccountSummary", raw)
             return
         expected = {
             "accountSummary": "summary",

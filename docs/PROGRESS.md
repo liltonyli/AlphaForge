@@ -1,5 +1,78 @@
 # Progress
 
+## IBKR Paper handshake-only activation V1
+
+Verified exact local/remote main
+`edfab63831ae52a0a8235b98e5e2a50e9824d4e2`, clean main and the merged PR #42–46
+chain. Reused their implementation/audit evidence and the real-connection preflight.
+Created independent `feature/ibkr-paper-handshake-only-v1` at
+`/private/tmp/alphaforge-ibkr-handshake-v1`; main, prior documentation/worktrees and
+all three original stashes remain unchanged. Independent Astra High acceptance
+of this new revision is pending; developer results below are not that acceptance.
+
+Added a dedicated mode in the existing Collector, selected through a small Runtime
+construction seam. Valid native connectAck/nextValidId/exact managedAccounts reach
+handshake_ready without preparing any summary/position/order request. Direct
+application query preparation is denied. Original full-snapshot marker/reducer
+requirements and default full acquisition remain unchanged. The new adapter
+reuses the actual SDK Wire, Reader/Decoder, CallbackBridge, reducer and lease;
+no transport, Collector, financial reducer or execution state machine is duplicated.
+
+The private single-use approval handoff requires explicit operator approval and
+fresh UTC operator preflight claims scoped to the complete configuration. It
+binds process, handshake-only purpose, one generation, deadline and lease epoch.
+The underlying Wire capsule cannot be claimed for full-snapshot acquisition.
+Coordinator, SDK operation and final message-ID gates independently prevent data,
+market/configuration queries, order/cancel/binding and whatIf operations. Only
+protocol hello/startApi and physical disconnect are allowed. No public real issuer,
+launcher, CLI or environment activation switch is shipped; tests use a private
+controlled-fake issuer. Caller claims, hashes and seals do not authenticate Paper.
+
+The existing framed transport optionally records exact connect-attempt/return and
+physical-close attempt/confirmation/failure events in its bounded acquisition trace.
+Trace/clock failure cannot prevent physical close. OBSERVED requires supported
+handshake evidence, exactly one connection attempt/return, successful recorded
+physical close, native SDK shutdown callback, lease release and no faults. Nested
+snapshot status remains INCOMPLETE; Paper/Read-Only remain UNKNOWN and execution
+authorization false. Failed close conservatively retains the lease. Unexpected,
+late, stale-generation/epoch and unsupported protobuf callbacks remain evidence and
+cannot yield false observation acceptance. A later query stage needs fresh separate
+authorization; there is no reconnect or Live fallback.
+
+Investigated official configuration readback and retained the existing limit:
+reqConfigProtoBuf requires negotiated server >=219; readOnlyApi is presence-aware.
+Missing/false/true and unsolicited responses are tested without issuing the request.
+Configuration reads/updates remain forbidden in this stage. Actual TWS build,
+server, Paper account/session and Read-Only configuration remain unobserved.
+
+Final developer verification in the unchanged locked environment:
+
+- `uv run --offline --locked --no-sync pytest -q tests/test_ibkr_handshake.py`:
+  **37 passed**, 1 existing dependency warning.
+- All seven IBKR suites plus credential/local-inventory security and
+  pinned/durable/fake execution regression: **917 passed**, 63 existing warnings.
+- Full `uv run --offline --locked --no-sync pytest -q`: **5330 passed**, 2527
+  existing NumPy/exchange_calendars dependency warnings, 174.83 seconds. Full
+  regression was justified by shared Collector, Runtime, Wire and activation/
+  transport changes, and was rerun after final purpose-isolation changes.
+- Official staged SDK 1052.1 / Python 3.12.16 / protobuf 7.36.2, verified 235-file
+  source/setup hashes: new handshake suite **21 passed**; existing Wire **30**,
+  Runtime **7**, Bridge **5** passed. Runs used the existing external macOS
+  network/credential-denial profile, scrubbed environment, isolated Python and
+  a process socket audit denial installed before SDK import. No real Socket/TWS,
+  credential or account access occurred; received payloads were synthetic.
+- `uv run --offline --locked --no-sync ruff check .`: passed.
+- `uv run --offline --locked --no-sync ruff format --check .`: **203 files** passed.
+- `git diff --check`: passed. No SDK install, dependency/lockfile, risk, ledger,
+  execution, Alpaca or observation-reducer changes.
+
+All uv invocations set PYTHONPATH=src, use the existing main development venv via
+UV_PROJECT_ENVIRONMENT and a private /tmp UV cache. No dependency sync/install
+occurred. See docs/IBKR_HANDSHAKE_ONLY_V1.md for exact boundaries, the future
+operator checklist, raw-evidence handling, real-world limitations and reproducible
+offline SDK command. Commit locally only, with no push/PR/merge. Stop for independent
+Astra High audit. IBKR Paper execution and all Live trading remain **NO-GO**.
+
 ## IBKR Paper read-only wire adapter V1, 2026-11-11
 
 Verified latest origin/main exactly

@@ -329,6 +329,8 @@ class WireReport:
 class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
     """Public construction/polling is inert. No public socket activation exists."""
 
+    _activation_purpose = "snapshot"
+
     def __init__(
         self,
         config: CollectorConfig,
@@ -353,7 +355,7 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
         require(
             type(activation) is _Activation and self._activation is None, "wire_activation_required"
         )
-        activation.claim(self._config)
+        activation.claim(self._config, purpose=self._activation_purpose, generation=self.generation)
         self._activation = activation
         super().start_offline()
 

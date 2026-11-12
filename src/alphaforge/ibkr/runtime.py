@@ -70,7 +70,7 @@ class ReadOnlyRuntimeAdapter:
         clock: Callable[[], int] = monotonic_ns,
     ) -> None:
         self._config = config
-        self._collector = PaperReadOnlyCollector(config, clock=clock)
+        self._collector = self._make_collector(config, clock)
         self._last_report = self._collector.poll()
         self._client_type = sdk_client_type
         self._wrapper_type = sdk_wrapper_type
@@ -98,6 +98,11 @@ class ReadOnlyRuntimeAdapter:
 
     def connect(self) -> None:
         raise ObservationError("real_connection_not_authorized_or_authenticated")
+
+    def _make_collector(
+        self, config: CollectorConfig, clock: Callable[[], int]
+    ) -> PaperReadOnlyCollector:
+        return PaperReadOnlyCollector(config, clock=clock)
 
     def _make_wrapper(self) -> object:
         # Reuse the audited signature validation and complete EWrapper inventory.
