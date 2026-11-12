@@ -130,7 +130,7 @@ class ReadOnlyRuntimeAdapter:
             )
             self._started = True
             try:
-                self._lease = LocalClientLease(self._config.client_id)
+                self._lease = self._acquire_lease()
                 self._wrapper = self._make_wrapper()
                 self._port = self._make_boundary()
                 self._collector.start()
@@ -139,6 +139,9 @@ class ReadOnlyRuntimeAdapter:
                 self._faults.add("runtime_start_failed")
                 self._finish()
                 raise
+
+    def _acquire_lease(self) -> LocalClientLease:
+        return LocalClientLease(self._config.client_id)
 
     def _make_boundary(self) -> OfflineSDKBoundary:
         """Protected construction seam; the public runtime remains memory-only."""

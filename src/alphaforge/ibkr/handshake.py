@@ -1,9 +1,7 @@
-"""Default-disabled, one-shot handshake acquisition around the audited wire.
+"""One-shot handshake acquisition; activation_gate owns the explicit human gate.
 
-No real approval issuer or public activation entry point is shipped. Private
-handoff types describe a future explicitly approved run; only a controlled-fake
-issuer exists here. Operator attestations are evidence claims, not authenticated
-Paper/Read-Only proof or a sandbox for arbitrary injected Python.
+Operator attestations remain claims, not authenticated Paper/Read-Only proof or
+a sandbox for arbitrary injected Python. Default adapter entry points stay inert.
 """
 
 import os
@@ -82,6 +80,7 @@ class _HandshakeApproval:
         activation: _Activation,
         issued_ns: int,
         expires_ns: int,
+        lease_epoch: str | None = None,
     ) -> None:
         require(seal is _APPROVAL_SEAL, "handshake_approval_required")
         require(operator_approved is True, "explicit_operator_approval_required")
@@ -99,6 +98,7 @@ class _HandshakeApproval:
         self._preflight, self._activation = preflight, activation
         self._issued, self._expires = issued_ns, expires_ns
         self._pid, self._used, self._epoch = os.getpid(), False, None
+        self._expected_epoch = lease_epoch
         self._lock = RLock()
 
     def _claim(self, config: CollectorConfig, generation: int, now: int) -> None:
@@ -121,6 +121,10 @@ class _HandshakeApproval:
         with self._lock:
             require(self._used and self._epoch is None, "handshake_lease_binding")
             lease.check()
+            require(
+                self._expected_epoch is None or lease.epoch == self._expected_epoch,
+                "handshake_lease_binding",
+            )
             self._epoch = lease.epoch
 
     def _check(self, lease: LocalClientLease, now: int) -> None:
@@ -203,6 +207,7 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
         require(config.limits.timeout_ns <= 10_000_000_000, "handshake_timeout_bound")
         self._approval: _HandshakeApproval | None = None
         self._handshake: CollectorReport | None = None
+        self._reserved_lease: LocalClientLease | None = None
         super().__init__(config, sdk=sdk, clock=clock)
 
     def _make_collector(
@@ -213,15 +218,31 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
     def _start_with_activation(self, activation: _Activation) -> None:
         raise ObservationError("handshake_operator_approval_required")
 
-    def _start_with_approval(self, approval: _HandshakeApproval) -> None:
+    def _start_with_approval(
+        self, approval: _HandshakeApproval, *, reserved_lease: LocalClientLease | None = None
+    ) -> None:
         with self._lock:
             require(
                 type(approval) is _HandshakeApproval and self._approval is None,
                 "handshake_approval_required",
             )
             approval._claim(self._config, self.generation, self._clock())
+            if reserved_lease is not None:
+                require(
+                    type(reserved_lease) is LocalClientLease
+                    and reserved_lease.client_id == self._config.client_id,
+                    "handshake_reserved_lease",
+                )
+                reserved_lease.check()
+                self._reserved_lease = reserved_lease
             self._approval = approval
             PaperReadOnlyWireAdapter._start_with_activation(self, approval._activation)
+
+    def _acquire_lease(self) -> LocalClientLease:
+        if self._reserved_lease is None:
+            return super()._acquire_lease()
+        self._reserved_lease.check()
+        return self._reserved_lease
 
     def _make_boundary(self) -> _HandshakeBoundary:
         require(self._approval is not None, "handshake_approval_required")
@@ -318,7 +339,7 @@ def _controlled_handshake_approval(
     operator_approved: bool,
     socket_factory: Callable,
 ) -> _HandshakeApproval:
-    """Test-only issuer. No real activation issuer or public launcher exists."""
+    """Test-only issuer; the production activation gate never uses this helper."""
     now = adapter._clock()
     return _HandshakeApproval(
         _APPROVAL_SEAL,
