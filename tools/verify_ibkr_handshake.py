@@ -196,11 +196,15 @@ def check_handshake(sdk, config) -> int:
                 self.assertEqual(self.until(adapter).status, "INCOMPLETE")
                 self.assertEqual(len(peer.frames), 2)
 
-        def test_protobuf_bootstrap_is_retained_and_stops_without_dual_suppression(self):
+        def test_supported_protobuf_pair_alone_cannot_complete_handshake(self):
             for code, message, callback in (
                 (209, NextValidId(orderId=300), "nextValidIdProtoBuf"),
                 (215, ManagedAccounts(accountsList=config.account), "managedAccountsProtoBuf"),
-                (204, ErrorMessage(id=-1, errorCode=2104, errorMsg="Synthetic"), "errorProtoBuf"),
+                (
+                    204,
+                    ErrorMessage(id=-1, errorTime=1, errorCode=2104, errorMsg="Synthetic"),
+                    "errorProtoBuf",
+                ),
             ):
 
                 def reply(peer, operation, code=code, message=message):
@@ -208,7 +212,13 @@ def check_handshake(sdk, config) -> int:
                         code, message.SerializeToString(deterministic=True)
                     )
 
-                adapter, peer, _ = self.make(FakeSocket(226, reply=reply))
+                clock = [100]
+                adapter, peer, _ = self.make(
+                    FakeSocket(226, reply=reply), clock=lambda c=clock: c[0]
+                )
+                self.until(adapter, lambda r: r.wire.current.capture_count >= 3)
+                self.assertEqual(adapter.poll().status, "PENDING")
+                clock[0] += config.limits.timeout_ns
                 self.assertEqual(self.until(adapter).status, "INCOMPLETE")
                 captures = adapter._collector._bridge.observation().captures
                 self.assertIn(callback, [capture.name for capture in captures])

@@ -115,7 +115,13 @@ bridge does not guess which explanation is true or perform a repair.
 
 Independent official-source inspection confirmed that protobuf decoder paths call
 both a `*ProtoBuf` hook and, when decodable, the classic hook. All protobuf hooks
-currently block COMPLETE, even if an accompanying classic callback is supported.
+block COMPLETE in the default snapshot path, even if an accompanying classic
+callback is supported. The handshake-only adapter now has a private opt-in for
+exact generated NextValidId/ManagedAccounts/ErrorMessage pairs from one acquired
+packet; it retains both captures, validates presence and agreement, and folds
+only the classic half. See [handshake compatibility](IBKR_HANDSHAKE_ONLY_V1.md).
+Capture packet_id/message_id are provenance metadata; original source bytes are
+unchanged. Other protobuf callbacks remain unsupported in every mode.
 This prevents absent protobuf fields or decoder defaults from being mistaken for
 complete native evidence. The verification tool exercises actual SDK dual dispatch
 offline. Other unsupported callbacks include updateAccountValue, updatePortfolio,

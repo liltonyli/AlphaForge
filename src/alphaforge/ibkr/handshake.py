@@ -16,7 +16,7 @@ from alphaforge.ibkr.collector import CollectorConfig, CollectorReport, PaperRea
 from alphaforge.ibkr.observations import ObservationError, integer, require, text
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, SDKBindings, WireReport, _WireBoundary
-from alphaforge.ibkr.wire_transport import _Activation, _controlled_activation, _scope
+from alphaforge.ibkr.wire_transport import Packet, _Activation, _controlled_activation, _scope
 
 type SettingEvidence = Literal["OPERATOR_ATTESTED", "UNKNOWN", "BLOCKED"]
 _APPROVAL_SEAL = object()
@@ -215,6 +215,18 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
     ) -> PaperReadOnlyCollector:
         return PaperReadOnlyCollector(config, clock=clock, handshake_only=True)
 
+    def _make_wrapper(self) -> object:
+        self._collector._bridge._enable_bootstrap(self._wrapper_type)
+        return super()._make_wrapper()
+
+    def _decode_packet(self, packet: Packet) -> None:
+        bridge = self._collector._bridge
+        bridge._begin_packet(self._port._message(packet)[0])
+        try:
+            super()._decode_packet(packet)
+        finally:
+            bridge._end_packet()
+
     def _start_with_activation(self, activation: _Activation) -> None:
         raise ObservationError("handshake_operator_approval_required")
 
@@ -263,23 +275,46 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
             raise ObservationError("handshake_operation_forbidden")
         super()._call(operation, args)
 
-    def _drain(self) -> None:
-        super()._drain()
-        if not self._finished and not self._busy:
-            report = self._inspect()
-            if report.stage == "handshake_ready" and not self._faults:
+    def pump(self) -> HandshakeReport:
+        # The SDK can dispatch two native callbacks from one protobuf message.
+        # Acceptance belongs after the complete packet and bounded queue drain,
+        # never reentrantly inside the first/last callback of a decoder call.
+        with self._lock:
+            super().pump()
+            if not self._finished and not self._busy and self._packet_inflight is None:
+                report = self._inspect()
+                port = self._port
+                ready = (
+                    report.stage == "handshake_ready"
+                    and not self._faults
+                    and port is not None
+                    and not port.queue.pending()
+                    and not port.connection.has_buffered_bytes
+                )
+                if not ready:
+                    return self.poll()
                 try:
                     self._approval._check(self._lease, self._clock())
                 except ObservationError:
                     self._faults.add("handshake_approval_invalid")
                     self._finish()
-                    return
+                    return self.poll()
                 self._handshake = report
                 self._finish()  # No candidate: full-snapshot requirements remain intact.
+            return self.poll()
 
     def poll(self) -> HandshakeReport:
         with self._lock:
             wire = super().poll()
+            # The expected local close invalidates the live Collector, but may
+            # not hide evidence loss or another callback problem during close.
+            if self._handshake is not None and set(wire.current.problems) - {
+                "connection_closed",
+                "local_disconnect",
+                "reducer:incomplete_stream",
+            }:
+                self._faults.add("handshake_evidence_incomplete")
+                wire = super().poll()
             port = self._port
             records = port.trace.records if port else ()
             counts = {

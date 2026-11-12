@@ -263,7 +263,57 @@ def main():
                     finally:
                         lease.close()
 
-                def test_protobuf_callback_is_retained_without_acceptance(self):
+                def test_protobuf_bootstrap_through_operator_gate_stays_read_only(self):
+                    from ibapi.protobuf.ErrorMessage_pb2 import ErrorMessage
+                    from ibapi.protobuf.ManagedAccounts_pb2 import ManagedAccounts
+                    from ibapi.protobuf.NextValidId_pb2 import NextValidId
+
+                    def reply(peer, code):
+                        self.assertEqual(code, 271)
+                        return b"".join(
+                            sdk.comm.make_msg_proto(message_id, message.SerializeToString())
+                            for message_id, message in (
+                                (209, NextValidId(orderId=300)),
+                                (
+                                    204,
+                                    ErrorMessage(
+                                        id=-1,
+                                        errorTime=1,
+                                        errorCode=2104,
+                                        errorMsg="Synthetic ready",
+                                    ),
+                                ),
+                                (
+                                    204,
+                                    ErrorMessage(
+                                        id=-1,
+                                        errorTime=2,
+                                        errorCode=2106,
+                                        errorMsg="Synthetic ready",
+                                    ),
+                                ),
+                                (215, ManagedAccounts(accountsList="DUR1234567")),
+                            )
+                        )
+
+                    result, peer, directory, _ = self.run_gate(
+                        FakeSocket(226, reply=reply, fragment=4096),
+                        Console(pin="DUR1234567"),
+                        manifest(account="DUR1234567"),
+                    )
+                    self.assertEqual(result["status"], "OBSERVED", result)
+                    self.assertEqual(result["callback_count"], 10)
+                    self.assertEqual(result["account_match"], "MATCH")
+                    self.assertEqual(result["problems"], ())
+                    self.assertEqual([code for code, _ in peer.frames], ["hello", 271])
+                    self.assertTrue(result["transport_closed"] and result["lease_released"])
+                    self.assertEqual(result["paper_identity"], "UNKNOWN")
+                    self.assertEqual(result["readonly_api"], "UNKNOWN")
+                    self.assertFalse(result["financial_complete"] or result["execution_authorized"])
+                    raw = json.loads((directory / "raw.json").read_bytes())
+                    self.assertEqual(raw["callbacks"][-1]["name"], "connectionClosed")
+
+                def test_protobuf_next_id_alone_cannot_complete_handshake(self):
                     from ibapi.protobuf.NextValidId_pb2 import NextValidId
 
                     def reply(peer, code):

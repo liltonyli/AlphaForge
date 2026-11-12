@@ -271,7 +271,7 @@ class _WireBoundary(OfflineSDKBoundary):
             self.connecting = False
             self._active = None
 
-    def decode(self, packet: Packet) -> None:
+    def _message(self, packet: Packet) -> tuple[int, bytes]:
         body = packet.data
         if self.negotiated_version >= 201:
             require(len(body) >= 4, "wire_message_id")
@@ -281,6 +281,10 @@ class _WireBoundary(OfflineSDKBoundary):
             code, payload = body.split(b"\0", 1)
             require(code.isdigit(), "wire_message_id")
             message_id = int(code)
+        return message_id, payload
+
+    def decode(self, packet: Packet) -> None:
+        message_id, payload = self._message(packet)
         if message_id > 200:
             self._client.decoder.processProtoBuf(payload, message_id - 200)
         else:
@@ -425,7 +429,7 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                     self._packet_inflight = packet
                     before = self._collector._bridge.observation().captures
                     try:
-                        port.decode(packet)
+                        self._decode_packet(packet)
                         require(
                             len(self._collector._bridge.observation().captures) > len(before),
                             "sdk_packet_no_callback",
@@ -440,6 +444,9 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                     if self._finished:
                         break
             return self.poll()
+
+    def _decode_packet(self, packet: Packet) -> None:
+        self._port.decode(packet)
 
     def poll(self) -> WireReport:
         with self._lock:
