@@ -1,5 +1,116 @@
 # Progress
 
+## IBKR Paper read-only runtime integration boundary V1, 2026-11-11
+
+Verified latest origin/main exactly
+`b80aa7024bf843f4db835a510114de3792baf6e2` using a read-only remote-ref
+query. Created independent `feature/ibkr-paper-readonly-runtime-v1` at
+`/private/tmp/alphaforge-ibkr-runtime-v1`. Main was clean; existing documentation,
+all three stashes and all prior worktrees were preserved.
+
+Stage A established a defensible offline SDK boundary, not authorization for a
+real connection. The actual EClient lifecycle creates Connection, negotiates,
+starts EReader, sends startApi then connectAck; nextValidId/managedAccounts alone
+cannot authenticate Paper. SDK 1052.1 also exposes reqConfigProtoBuf, requiring
+MIN_SERVER_VER_CONFIG=219, and a presence-bearing
+ConfigResponse.api.settings.readOnlyApi field. The opt-in verifier asserts missing,
+true and explicit-false semantics. This is possible future configuration readback
+from an established endpoint, not independent Paper/runtime authentication. No
+configuration query or update is allowed here; those callbacks remain INCOMPLETE.
+The requested TWS Stable 10.50.1g version and Read-Only setting were not observed.
+The documented generic instruction to disable Read-Only is inapplicable and was
+not followed. Actual connection remains blocked without invented evidence.
+
+Stage B composes the unchanged Collector/CallbackBridge/Observation Reducer.
+The runtime prepares actual supplied EClient method dispatch into an exclusively
+bounded memory sink, with independent SDK-method/context and protocol-ID gates.
+It calls startApi, the three approved queries, their two subscription cleanups
+and disconnect; never connect, run, order/cancel/binding/whatIf or configuration
+modification. A prepared Collector request is insufficient: incoming query facts
+require an observed matching memory frame. Monotonic deadlines are rechecked at
+the outbound boundary, including SDK encoding time. Account/position subscriptions
+are cancelled before advancing; outstanding cleanup is attempted on failure or
+interruption, then the port is fenced before ownership release. Failed cleanup
+and swallowed SDK denial exceptions cannot produce COMPLETE. No native callback,
+server acknowledgement, field or orderStatus is invented.
+
+Added canonical per-user, per-client flock ownership across cooperating AlphaForge
+processes/worktrees, secure directory/file/inode checks, persistent lock inodes,
+fresh random lease epochs, PID/fork fences and idempotent stale release. The leased
+client scopes the one native summary reqId. It does not reserve external IBKR
+clients or contain hostile same-UID Python code. Library SDK classes and clocks
+remain trusted code, not a sandbox. The official-SDK verifier was additionally
+run under macOS Seatbelt network denial, a scrubbed environment, isolated Python
+and a process socket audit denial installed before SDK imports.
+
+Public runtime reports remain redacted, offline and non-authorizing. COMPLETE
+only identifies an immutable initial observation prefix with successful offline
+dispatch/cleanup; current session state is invalidated on close. Later callbacks,
+expiry or prohibited SDK calls make the current report INCOMPLETE without changing
+that history. Paper/Read-Only verification and network/session-open flags are always
+false. Real request issuance, cancellation/drain, authenticated Paper identity,
+freshness, account-wide exposure and financial/trading readiness are not claimed.
+See `IBKR_READONLY_RUNTIME_V1.md` for Stage A findings, exact capabilities,
+unsupported real patterns, limits, sandbox profile and first-connection blockers.
+
+Implementation/verification findings were corrected rather than bypassed:
+classic SDK OUT constants are IntEnum (protobuf ID addition is int), so only the
+protocol message-ID boundary admits native IntEnum as well as exact int; native
+account/order/request validation is unchanged. A concurrent create/open ENOENT
+reproduced both inside and outside the development sandbox; exclusive creation
+plus a separate safe open-existing path resolved the tested race. A test path
+comparison was normalized across /tmp and /private/tmp. sandbox_apply initially
+failed inside the outer sandbox; explicit escalation launched the more restrictive
+network-denied child. Wider source inspection identified configuration readback,
+and documentation/tests explicitly avoid claiming that the SDK lacks that field.
+
+Actual final-source verification used the committed lock and existing environment:
+
+```sh
+export PYTHONPATH=src
+export UV_PROJECT_ENVIRONMENT=/Users/tonyli/Desktop/AlphaForge/AlphaForge/.venv
+export UV_CACHE_DIR=/private/tmp/alphaforge-uv-cache
+# uv below is /Users/tonyli/.local/bin/uv.
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_runtime.py tests/test_ibkr_runtime_lease.py
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_runtime.py tests/test_ibkr_runtime_lease.py tests/test_ibkr_collector.py tests/test_ibkr_callback_bridge.py tests/test_ibkr_observations.py
+uv run --offline --locked --no-sync pytest -q tests/test_ibkr_runtime.py tests/test_ibkr_runtime_lease.py tests/test_ibkr_collector.py tests/test_ibkr_callback_bridge.py tests/test_ibkr_observations.py tests/test_financial_content.py tests/test_readonly_smoke.py tests/test_alpaca_readonly.py tests/test_durable_paper.py tests/test_durable_execution.py tests/test_fake_execution.py tests/test_paper.py tests/test_owner_session.py tests/test_owner_session_safety.py tests/test_evidence_bridge.py tests/test_paper_financial_session.py
+uv run --offline --locked --no-sync pytest -q
+uv run --offline --locked --no-sync ruff check .
+uv run --offline --locked --no-sync ruff format --check .
+git diff --check
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-ibkr-runtime-evidence/offline.sb /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 /Users/tonyli/Desktop/AlphaForge/AlphaForge/.venv/bin/python -I tools/verify_ibkr_runtime.py --sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+```
+
+- New runtime/lease tests: **86 passed**, one existing warning, 2.12 seconds.
+  Includes actual overlapping local processes, process-death lock release, fork
+  fences, unsafe filesystem paths, request/callback provenance, timeouts inside
+  SDK calls, interruption/failure cleanup, source integrity, replay and redaction.
+- All IBKR regression: **428 passed**, one existing warning, 2.20 seconds.
+- Affected selection above: **1,563 passed**, 32 existing dependency warnings,
+  37.25 seconds. Original Contract A/B, risk, Owner Session and execution gates
+  were not modified; their tests remain in the full regression.
+- Full Pytest: **5,275 passed**, 2,527 existing NumPy/pandas/calendar deprecation
+  warnings, 178.91 seconds. Warnings were not suppressed.
+- Real official-SDK verifier under network denial: **7 unittest tests passed**,
+  0.041 seconds. Classic and protobuf request encoders, cleanup, native object
+  callbacks, decoder dual dispatch, config field presence and forbidden operations
+  were asserted. Source hash/import location, Python 3.12.16, SDK 1052.1 and protobuf
+  7.36.2 matched the independently validated supplied sources. These are synthetic
+  values and memory payloads, not broker observations or TCP request issuance.
+- Ruff lint and format checks passed (194 files already formatted); diff checks
+  passed. Existing Collector/Bridge/Reducer and tests, Alpaca, risk/execution,
+  SDK source, dependencies and uv.lock are unchanged.
+
+No TWS connection, broker credentials, real account access, order action, paid
+service or purchase occurred. New spending: USD 0. The first real Paper read-only
+socket still requires separate explicit authorization and independent audit, a
+reviewed real transport/reader and OS/outbound controls, verified endpoint/process
+and Paper runtime identity, enabled Read-Only API, actual version/field-presence
+compatibility and proof of request transmission, bounded freshness and cleanup.
+No independent audit approval of this adapter is claimed. Commit locally only;
+no push, PR or merge. Stop for Astra High audit of the delivered exact HEAD.
+**IBKR Paper Execution and all Live Trading remain NO-GO.**
+
 ## IBKR Paper read-only collector boundary V1, 2026-11-11
 
 Verified latest origin/main exactly
