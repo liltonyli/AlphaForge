@@ -1,5 +1,60 @@
 # Progress
 
+## IBKR DUR Paper account compatibility correction
+
+Baseline: local and GitHub main both verified at
+`db3a6d42435e09fe9f324a5c010d0156f1be9a3d`; main was clean. Work is isolated on
+`feature/ibkr-paper-dur-account-compatibility` in its own worktree. All three
+existing stashes and prior worktrees are preserved. Before modification, isolated
+offline probes independently reproduced `invalid_account` for fictional
+`DUR1234567` in both the observation policy and activation preflight parser.
+
+The operator supplied evidence that Client Portal separately labels a DUR value
+as the Paper Trading Account Number, distinct from the Paper Trading Username.
+No Portal/account/credential access or real TWS connection was used to inspect
+that evidence. The sole production change extends the shared policy validator
+from ASCII `DU[0-9]+` to `DU[0-9]+` or `DUR[0-9]+`, retaining its 32-character
+bound and nonempty digit suffix without inventing a fixed digit count. No account
+is normalized, rewritten, truncated or inferred. The complete literal account
+pin, including its prefix and any leading zeroes, remains exact configuration.
+
+Synthetic tests cover both formats through complete reducer/Bridge/Collector
+snapshots, replay/incremental equivalence, each account-bearing callback,
+same-digits/different-prefix mismatch, foreign/Live/malformed/username-like IDs,
+additional managed accounts and unchanged SDK-shaped inputs. Preflight tests
+verify the full account remains bound to the configuration hash. Handshake tests
+retain default-disabled approval gates and no-query progression. The official
+SDK fake-socket verifier adds DUR success, operator/native mismatches, private raw
+source retention and redacted public evidence. Successful fake observation still
+leaves Paper/Read-Only UNKNOWN and financial completeness/execution permission
+false. Format admission or exact matching alone never authenticates Paper.
+
+Developer verification (not independent acceptance), using the committed lock,
+existing Python 3.12.16/protobuf 7.36.2 environment and no dependency installation:
+
+- Focused observation/Bridge/Collector/handshake/activation suites: **528 passed**,
+  1 existing dependency warning.
+- Eight IBKR suites plus credential/local-inventory security and pinned/durable/
+  fake execution regression: **1066 passed**, 63 existing dependency warnings.
+- Official SDK 1052.1 activation-gate verifier: **12 unittest tests passed** under
+  the macOS deny-network/deny-credential profile, scrubbed environment and Python
+  socket audit denial. All connection attempts used the controlled fake socket;
+  outbound frames stayed hello/startApi only, with no account/config/order query.
+- Full Pytest: **5479 passed**, 2527 existing dependency warnings, 179.84 seconds;
+  justified because the policy validator is shared by every observation/admission
+  path. This includes the unchanged financial, execution and Kill Switch suites.
+- Ruff lint, Ruff format check (**210 files**) and `git diff --check`: passed.
+
+Activation/approval, exact callback identity, Collector, Runtime, Wire, SDK pins,
+financial/execution and Kill Switch production code are unchanged. Operator
+attestations are not authenticated Paper/Read-Only proof. Real TWS interoperability,
+protobuf dual bootstrap and all previously documented runtime limitations remain
+unverified/unchanged. No push, PR, merge, real TWS connection, credential/account
+access or order operation is authorized or performed. Stop after the local commit
+for Astra High independent targeted audit; that acceptance is pending. The first
+real handshake still requires separate explicit authorization. Paper execution
+and Live trading remain **NO-GO**.
+
 ## Activation gate F1 targeted remediation
 
 Baseline: exact audited branch HEAD

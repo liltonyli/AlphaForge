@@ -487,6 +487,23 @@ def test_paper_acceptance_rejects_nonpaper_policy_account(account):
         "DU１２３４５６７",
         "DU١٢٣٤٥٦٧",
         "DU" + "1" * 31,
+        "DUR",
+        "DURusername",
+        "DUR123ABC",
+        "DURR1234567",
+        "dur1234567",
+        "Dur1234567",
+        " DUR1234567",
+        "DUR1234567 ",
+        "DUR1234567\n",
+        "DUR+1234567",
+        "DUR-1234567",
+        "DUR123.4567",
+        "DUR1234567,DUR7654321",
+        "DUR1234567,",
+        "DUR１２３４５６７",
+        "DUR١٢٣٤٥٦٧",
+        "DUR" + "1" * 30,
     ],
 )
 def test_malformed_policy_identity_rejected_before_any_event(account):
@@ -499,7 +516,9 @@ def test_malformed_policy_identity_rejected_before_any_event(account):
         reduce(Snapshot(policy), source[0])
 
 
-@pytest.mark.parametrize("account", ["DU1234567", "DU111519"])
+@pytest.mark.parametrize(
+    "account", ["DU1234567", "DU111519", "DUR1234567", "DUR111519", "DUR01234567"]
+)
 def test_valid_synthetic_paper_pin_preserved_exactly(account):
     policy, source = account_trace(account)
     full = replay(policy, source)
@@ -516,38 +535,63 @@ def test_valid_synthetic_paper_pin_preserved_exactly(account):
     assert full.summary_end and full.orders_end and full.positions_end
 
 
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
 @pytest.mark.parametrize("index", [1, 2, 3, 5])
 @pytest.mark.parametrize(
     "account",
     [
         "DU7654321",
+        "DUR7654321",
         "U1234567",
         "1234567",
         "LIVE",
         "DUSYNTHETIC",
+        "DURusername",
         "DU1234567,DU7654321",
         "DU1234567,",
+        "DUR1234567,DU7654321",
+        "DUR1234567,",
     ],
 )
-def test_callback_account_requires_exact_paper_pin(index, account):
-    source = list(stream())
+def test_callback_account_requires_exact_paper_pin(pin, index, account):
+    policy, original = account_trace(pin)
+    source = list(original)
     callback = source[index].callback
     field = "accountsList" if type(callback) is ManagedAccounts else "account"
     source[index] = replace(source[index], callback=replace(callback, **{field: account}))
     with pytest.raises(ObservationError):
-        replay(POLICY, source)
-    state = replay(POLICY, source[:index], complete=False)
+        replay(policy, source)
+    state = replay(policy, source[:index], complete=False)
     with pytest.raises(ObservationError):
         reduce(state, source[index])
 
 
-def test_all_callbacks_cannot_replace_pin_and_status_cannot_rebind_it():
-    other_policy, other_source = account_trace("DU7654321")
-    assert other_policy.account != POLICY.account
+@pytest.mark.parametrize("index", [1, 2, 3, 5])
+@pytest.mark.parametrize(
+    ("pin", "foreign"), [("DU1234567", "DUR1234567"), ("DUR1234567", "DU1234567")]
+)
+def test_prefix_is_part_of_exact_callback_account_identity(index, pin, foreign):
+    policy, original = account_trace(pin)
+    source = list(original)
+    field = "accountsList" if index == 1 else "account"
+    source[index] = replace(
+        source[index], callback=replace(source[index].callback, **{field: foreign})
+    )
+    with pytest.raises(ObservationError):
+        replay(policy, source)
+
+
+@pytest.mark.parametrize(
+    ("pin", "foreign"), [("DU1234567", "DUR1234567"), ("DUR1234567", "DU1234567")]
+)
+def test_all_callbacks_cannot_replace_pin_and_status_cannot_rebind_it(pin, foreign):
+    policy, source = account_trace(pin)
+    other_policy, other_source = account_trace(foreign)
+    assert other_policy.account != policy.account
     with pytest.raises(ObservationError, match="foreign_or_ambiguous_account"):
-        replay(POLICY, other_source)
-    state = replay(POLICY, stream()[:4], complete=False)
+        replay(policy, other_source)
+    state = replay(policy, source[:4], complete=False)
     # orderStatus has no account field: reconstruction must retain the original
     # managedAccounts/openOrder binding even if a valid-shaped pin is substituted.
     with pytest.raises(ObservationError, match="foreign_or_ambiguous_account"):
-        reduce(replace(state, policy=other_policy), stream()[4])
+        reduce(replace(state, policy=other_policy), source[4])

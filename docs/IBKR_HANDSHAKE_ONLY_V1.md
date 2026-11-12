@@ -133,8 +133,9 @@ Configuration-update examples do not apply; Read-Only must remain enabled.
 1. Obtain independent acceptance of this revision and review the real approval
    issuer/launcher. No private test helper is a real-runtime approval mechanism.
 2. Record fresh operator evidence of the actual logged-in Paper TWS session and
-   exact single DU account; bind the complete configuration hash to that pin.
-   A DU prefix, port number or successful socket handshake alone is insufficient.
+   exact single DU/DUR account number, never the Paper Trading Username; bind the
+   complete configuration hash to that pin. A DU/DUR prefix, port number or
+   successful socket handshake alone is insufficient.
 3. Confirm actual TWS build, enabled Read-Only API, API Socket support at
    127.0.0.1:7497, no automatic binding, and appropriate master-client/automatic
    open-order-download settings. Unexpected automatic data must be retained and

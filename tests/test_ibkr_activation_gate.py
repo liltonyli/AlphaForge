@@ -6,6 +6,7 @@ import subprocess
 import sys
 import textwrap
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from alphaforge.ibkr import activation_gate as gate
 from alphaforge.ibkr.activation_io import OperatorTerminal, PrivateEvidence, read_preflight
 from alphaforge.ibkr.observations import ObservationError
 from alphaforge.ibkr.sdk_source import SOURCE_HASH, _source_bytes
+from alphaforge.ibkr.wire_transport import _scope
 
 
 def manifest(**changes):
@@ -52,6 +54,11 @@ def private_root(tmp_path):
         {"client_id": 0},
         {"client_id": True},
         {"account": "U1234567"},
+        {"account": "DURusername"},
+        {"account": "DUR"},
+        {"account": "DUR1234567 "},
+        {"account": "DUR１２３４５６７"},
+        {"account": "DUR1234567,DU1234567"},
         {"operation": "reqPositions"},
         {"timeout_ns": 10_000_000_001},
         {"readonly_api": "UNKNOWN"},
@@ -67,6 +74,23 @@ def private_root(tmp_path):
 def test_bad_scope_and_preflight_fail_before_activation(changes):
     with pytest.raises((ObservationError, ValueError, TypeError)):
         gate._parse(manifest(**changes))
+
+
+@pytest.mark.parametrize("account", ["DU1234567", "DUR1234567", "DUR01234567"])
+def test_exact_preflight_pin_keeps_full_scope_and_does_not_activate(account, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Parsing a pin must not activate the runtime or SDK")
+
+    monkeypatch.setattr(gate, "stage_sdk", forbidden)
+    monkeypatch.setattr(gate, "_run_gate", forbidden)
+    config, preflight = gate._parse(manifest(account=account))
+    assert config.account == config.policy(1).account == account
+    assert preflight.config_sha256 == _scope(config)
+    other = "DU1234567" if account.startswith("DUR") else "DUR1234567"
+    changed = replace(config, account=other)
+    assert _scope(config) != _scope(changed)
+    with pytest.raises(ObservationError, match="preflight_config_scope"):
+        preflight._validate(changed, datetime.now(UTC))
 
 
 def test_stale_duplicate_and_invalid_manifest():

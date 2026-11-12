@@ -147,17 +147,28 @@ calculation, order intent, order submission, or execution authorization.
 
 `Policy.account` pins the exact expected native broker account ID; it is not
 an IBKR login username, password or other login credential. V1 admits only the
-ASCII `DU[0-9]+` Paper ID profile, within the existing 32-character bound.
-The supplied official SDK's local samples use this shape: Testbed/Program.py
+ASCII `DU[0-9]+` or `DUR[0-9]+` Paper ID profiles, within the existing
+32-character bound, with a nonempty digit suffix and no fixed digit count.
+The supplied official SDK's local samples use the DU shape: Testbed/Program.py
 uses `DU111519`, and Testbed/FaAllocationSamples.py uses `DU6202167` and
 `DU6202168`. These are source examples read offline, not observed accounts;
 they do not establish a universal fixed digit count. No network documentation
 lookup, SDK installation, credential lookup or account discovery was performed.
 
+DUR support uses the operator's supplied evidence that Client Portal explicitly
+labels a DUR-prefixed value as the Paper Trading Account Number, separately from
+the Paper Trading Username. This evidence was not independently inspected through
+a Portal login or a real TWS connection. It justifies adding this one literal
+prefix; it does not establish a complete IBKR account-format specification.
+New tests use fictional DU/DUR numbers, for example `DUR1234567`. Usernames and
+other prefixes remain outside the supported profile. No identifier is normalized,
+truncated, rewritten or inferred; leading zeroes and the entire prefix remain significant.
+
 The policy is validated before any replay event, including partial replay and
 incremental reduce. managedAccounts must equal that one validated pin exactly;
 accountSummary, openOrder and position must also equal it. A different valid
-DU ID, extra managed accounts, a live U ID, numeric-only ID or caller label
+DU/DUR ID (including the same digits with a different prefix), extra managed
+accounts, a live U ID, numeric-only ID or caller label
 cannot substitute for the pin. orderStatus has no native account field: its
 existing clientId/orderId/permId binding to a prior pinned-account openOrder is
 preserved, and reduce reconstructs the original policy/event binding. The pin

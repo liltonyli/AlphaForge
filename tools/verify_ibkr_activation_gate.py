@@ -132,6 +132,55 @@ def main():
                     )
                     self.assertEqual(len(peer.frames), 2)
 
+                def test_dur_pin_retained_without_permission_elevation(self):
+                    pin = "DUR1234567"  # Fictional account number, never a username.
+                    result, peer, directory, console = self.run_gate(
+                        FakeSocket(account=pin), Console(pin=pin), manifest(account=pin)
+                    )
+                    self.assertEqual(result["status"], "OBSERVED", result)
+                    self.assertEqual(result["account_match"], "MATCH")
+                    self.assertEqual(result["paper_identity"], "UNKNOWN")
+                    self.assertEqual(result["readonly_api"], "UNKNOWN")
+                    self.assertFalse(result["financial_complete"] or result["execution_authorized"])
+                    self.assertEqual(result["connect_attempts"], 1)
+                    self.assertTrue(result["transport_closed"] and result["lease_released"])
+                    self.assertEqual([code for code, _ in peer.frames], ["hello", 71])
+                    self.assertNotIn(pin, json.dumps(result) + repr(console.prompts))
+                    self.assertEqual(
+                        json.loads((directory / "intent.json").read_bytes())["config"]["account"],
+                        pin,
+                    )
+                    self.assertIn(pin.encode().hex(), (directory / "raw.json").read_text())
+
+                def test_dur_pin_rejects_foreign_native_and_operator_identity(self):
+                    for pin, foreign in (
+                        ("DU1234567", "DUR1234567"),
+                        ("DUR1234567", "DU1234567"),
+                        ("DUR1234567", "DUR7654321"),
+                        ("DUR1234567", "U1234567"),
+                        ("DUR1234567", "DURusername"),
+                        ("DUR1234567", "DUR1234567 "),
+                        ("DUR1234567", "DUR1234567,DU1234567"),
+                    ):
+                        with self.subTest(pin=pin, foreign=foreign):
+                            peer = FakeSocket(account=pin)
+                            with self.assertRaisesRegex(
+                                ObservationError, "operator_account_mismatch"
+                            ):
+                                self.run_gate(peer, Console(pin=foreign), manifest(account=pin))
+                            self.assertIsNone(peer.endpoint)
+                            self.assertEqual(peer.frames, [])
+                            result, _, directory, _ = self.run_gate(
+                                FakeSocket(account=foreign), Console(pin=pin), manifest(account=pin)
+                            )
+                            self.assertEqual(result["status"], "INCOMPLETE")
+                            self.assertEqual(result["account_match"], "MISMATCH")
+                            self.assertTrue(result["transport_closed"] and result["lease_released"])
+                            self.assertFalse(result["execution_authorized"])
+                            self.assertIn(
+                                foreign.encode().hex(), (directory / "raw.json").read_text()
+                            )
+
                 def test_missing_boolean_or_replayed_human_approval_does_not_connect(self):
                     result, _, _, old = self.run_gate()
                     self.assertEqual(result["status"], "OBSERVED")

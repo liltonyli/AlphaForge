@@ -27,7 +27,7 @@ An explicitly supplied PaperEndpoint accepts only `127.0.0.1:7497`, profile
 `paper_tws`, required Read-Only API and disabled automatic binding. Custom ports,
 DNS hostnames, remote addresses, IPv6 and Gateway profiles are outside V1 scope;
 Live defaults 7496/4001 are rejected. This allowlist prevents configuration
-mistakes, **not** a real Live TWS configured on 7497. Labels, ports, DU format and
+mistakes, **not** a real Live TWS configured on 7497. Labels, ports, DU/DUR format and
 managedAccounts are not independent runtime authentication. Reports always carry
 `evidence_kind="synthetic"` and `runtime_verified=False`.
 

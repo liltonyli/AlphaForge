@@ -42,7 +42,7 @@ def make(config=CONFIG, *, transport=None):
     return collector, selected, clock
 
 
-def source():
+def source(account=PIN):
     contract = Record(
         conId=756733,
         symbol="SPY",
@@ -56,7 +56,7 @@ def source():
         orderId=12,
         clientId=5,
         permId=998877,
-        account=PIN,
+        account=account,
         totalQuantity=D("3"),
         parentId=0,
         action="BUY",
@@ -67,10 +67,10 @@ def source():
     return [
         ("connectAck", ()),
         ("nextValidId", (300,)),
-        ("managedAccounts", (PIN,)),
-        ("accountSummary", (41, PIN, "NetLiquidation", "2000.125", "USD")),
+        ("managedAccounts", (account,)),
+        ("accountSummary", (41, account, "NetLiquidation", "2000.125", "USD")),
         ("accountSummaryEnd", (41,)),
-        ("position", (PIN, contract, D("1.25"), 410.125)),
+        ("position", (account, contract, D("1.25"), 410.125)),
         ("positionEnd", ()),
         ("openOrder", (12, contract, order, state)),
         ("orderStatus", (12, "Submitted", D("0"), D("3"), 0.0, 998877, 0, 0.0, 5, "", 0.0)),
@@ -97,13 +97,14 @@ def invalid(collector, code=None):
     return report
 
 
-def test_default_constructor_start_and_each_callback_prepare_only_synthetic_requests():
-    collector, transport, _ = make()
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
+def test_default_constructor_start_and_each_callback_prepare_only_synthetic_requests(pin):
+    collector, transport, _ = make(replace(CONFIG, account=pin))
     assert collector.poll().status == "INCOMPLETE" and transport.requests == ()
     collector.start()
     assert operations(transport) == ["connect"]
     assert transport.requests[0].args == ("127.0.0.1", 7497, 5)
-    callbacks = source()
+    callbacks = source(pin)
     deliver(collector, callbacks[:2])
     assert operations(transport) == ["connect"]  # nextValidId is not authorization.
     deliver(collector, callbacks[2:3])
@@ -132,6 +133,8 @@ def test_default_constructor_start_and_each_callback_prepare_only_synthetic_requ
     assert raw.snapshot.orders[0].permId == 998877
     assert raw.snapshot.orders[0].clientId == 5
     assert raw.snapshot.orders[0].contract.conId == 756733
+    assert raw.snapshot.policy.account == raw.snapshot.orders[0].account == pin
+    assert raw.snapshot.summaries[0].account == raw.snapshot.positions[0].account == pin
 
 
 @pytest.mark.parametrize("handshake", [(0, 1, 2), (0, 2, 1), (1, 0, 2)])

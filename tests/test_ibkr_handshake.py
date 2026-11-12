@@ -34,20 +34,22 @@ def preflight(config=CONFIG, **changes):
     )
 
 
-def test_default_public_paths_remain_disabled_without_sdk_or_socket(monkeypatch):
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
+def test_default_public_paths_remain_disabled_without_sdk_or_socket(monkeypatch, pin):
     def denied(*args, **kwargs):
         pytest.fail("Default handshake adapter attempted a real socket or DNS")
 
     for name in ("socket", "create_connection", "getaddrinfo"):
         monkeypatch.setattr(socket, name, denied)
-    adapter = PaperHandshakeOnlyAdapter(CONFIG, clock=Clock())
+    config = replace(CONFIG, account=pin)
+    adapter = PaperHandshakeOnlyAdapter(config, clock=Clock())
     report = adapter.poll()
     assert report.status == "DISABLED" and report.connect_attempts == 0
     for action in (adapter.connect, adapter.start_offline, adapter.__enter__):
         with pytest.raises(ObservationError):
             action()
     with pytest.raises(ObservationError, match="operator_approval_required"):
-        adapter._start_with_activation(_controlled_activation(CONFIG, lambda: None))
+        adapter._start_with_activation(_controlled_activation(config, lambda: None))
     for approval in (None, True, {"approved": True}):
         with pytest.raises(ObservationError, match="handshake_approval_required"):
             adapter._start_with_approval(approval)
@@ -56,12 +58,15 @@ def test_default_public_paths_remain_disabled_without_sdk_or_socket(monkeypatch)
     assert not report.execution_authorized
 
 
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
 @pytest.mark.parametrize("order", [(0, 1, 2), (0, 2, 1)])
-def test_handshake_collector_never_prepares_queries_or_complete_snapshot(order):
-    collector = PaperReadOnlyCollector(CONFIG, clock=Clock(), handshake_only=True)
+def test_handshake_collector_never_prepares_queries_or_complete_snapshot(order, pin):
+    collector = PaperReadOnlyCollector(
+        replace(CONFIG, account=pin), clock=Clock(), handshake_only=True
+    )
     collector.start()
     for index in order:
-        name, args = source()[index]
+        name, args = source(pin)[index]
         collector.callbacks.emit(name, *args)
     report = collector.poll()
     assert report.stage == "handshake_ready"

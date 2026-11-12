@@ -64,7 +64,7 @@ def make(*, policy=POLICY, limits=DEFAULT_LIMITS, scope="api_client"):
     return bridge, bridge.wrapper(EWrapper), clock
 
 
-def payload():
+def payload(account=PIN):
     contract = Record(
         conId=756733,
         symbol="SPY",
@@ -78,7 +78,7 @@ def payload():
         orderId=12,
         clientId=5,
         permId=998877,
-        account=PIN,
+        account=account,
         totalQuantity=D("3"),
         parentId=0,
         action="BUY",
@@ -89,16 +89,16 @@ def payload():
     return contract, order, state
 
 
-def calls():
-    contract, order, state = payload()
+def calls(account=PIN):
+    contract, order, state = payload(account)
     return [
         ("connectAck", ()),
         ("nextValidId", (300,)),
-        ("managedAccounts", (PIN,)),
-        ("accountSummary", (41, PIN, "NetLiquidation", "2000.125", "USD")),
+        ("managedAccounts", (account,)),
+        ("accountSummary", (41, account, "NetLiquidation", "2000.125", "USD")),
         ("openOrder", (12, contract, order, state)),
         ("orderStatus", (12, "Submitted", D("0"), D("3"), 0.0, 998877, 0, 0.0, 5, "", 0.0)),
-        ("position", (PIN, contract, D("1.25"), 410.125)),
+        ("position", (account, contract, D("1.25"), 410.125)),
         ("accountSummaryEnd", (41,)),
         ("openOrderEnd", ()),
         ("positionEnd", ()),
@@ -118,14 +118,19 @@ def incomplete(bridge, code):
     return report
 
 
-def test_complete_pinned_snapshot_exact_native_identity_and_full_source():
-    bridge, wrapper, _ = make()
-    source = calls()
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
+def test_complete_pinned_snapshot_exact_native_identity_and_full_source(pin):
+    policy = replace(POLICY, account=pin)
+    bridge, wrapper, _ = make(policy=policy)
+    source = calls(pin)
     deliver(wrapper, source)
     report = bridge.observation()
     assert report.status == "COMPLETE" and report.problems == ()
-    assert report.snapshot == replay(POLICY, report.events)
-    assert report.snapshot.orders[0].account == PIN
+    assert report.snapshot == replay(policy, report.events)
+    assert report.snapshot.orders[0].account == pin
+    assert report.snapshot.summaries[0].account == report.snapshot.positions[0].account == pin
+    assert source[4][1][2].account == pin  # SDK-shaped input remains unchanged.
+    assert bridge.observation() == report  # Deterministic replay preserves raw captures.
     assert report.snapshot.orders[0].orderId == 12
     assert report.snapshot.orders[0].clientId == 5
     assert report.snapshot.orders[0].permId == 998877
@@ -144,11 +149,12 @@ def test_complete_pinned_snapshot_exact_native_identity_and_full_source():
     assert len(report.events) == 9  # nextValidId is source-only, never authority.
 
 
+@pytest.mark.parametrize("pin", ["DU1234567", "DUR1234567"])
 @pytest.mark.parametrize("index", [2, 3, 4, 6])
-@pytest.mark.parametrize("account", ["DU7654321", "U1234567", "DU1234567,DU7654321"])
-def test_all_native_account_bearers_require_exact_pin(index, account):
-    bridge, wrapper, _ = make()
-    source = calls()
+@pytest.mark.parametrize("account", ["DU7654321", "DUR7654321", "U1234567", "DU1234567,DUR1234567"])
+def test_all_native_account_bearers_require_exact_pin(pin, index, account):
+    bridge, wrapper, _ = make(policy=replace(POLICY, account=pin))
+    source = calls(pin)
     name, args = source[index]
     args = list(args)
     if index == 4:

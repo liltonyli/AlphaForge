@@ -235,8 +235,14 @@ def _policy(policy: Policy) -> None:
     require(type(policy) is Policy, "invalid_policy")
     text(policy.account, 32)
     # text() has enforced ASCII and the existing 32-character bound. The pin
-    # must be DU followed by digits; its shape does not authenticate a session.
-    require(policy.account.startswith("DU") and policy.account[2:].isdecimal(), "invalid_account")
+    # must be DU or DUR followed by digits; its shape does not authenticate a session.
+    require(
+        any(
+            policy.account.startswith(prefix) and policy.account[len(prefix) :].isdecimal()
+            for prefix in ("DU", "DUR")
+        ),
+        "invalid_account",
+    )
     integer(policy.generation, 1)
     integer(policy.reqId)
     require(type(policy.clientIds) is tuple and 0 < len(policy.clientIds) <= 16, "invalid_clients")
