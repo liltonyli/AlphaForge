@@ -1,5 +1,79 @@
 # Progress
 
+## IBKR Paper read-only wire adapter V1, 2026-11-11
+
+Verified latest origin/main exactly
+`911979e3b03638e3d17e6438a434e3e692f7ffbf` before creating independent branch
+`feature/ibkr-paper-readonly-wire-v1` at `/private/tmp/alphaforge-ibkr-wire-v1`.
+Main remained clean and all existing documentation, prior worktrees and three
+stashes were preserved. This milestone is local implementation and developer
+verification only; independent Astra High audit is pending. No push/PR/merge,
+real TWS connection, credentials, real account access or order operations occurred.
+
+Stage A GO was limited to a disabled real SDK wire seam with controlled fake
+Socket validation. The actual official EClient.connect bytecode, encoders,
+EReader and Decoder now have an owned bounded transport path. It supplies complete
+writes, one-frame handshake reads without dropping coalesced remainder, negotiated
+version validation, bounded queue/pump, original raw acquisition evidence and
+physical descriptor fencing. Minimal Runtime changes add protected boundary
+construction, truthful dispatch outcomes and one genuine local SDK shutdown
+callback. Collector, CallbackBridge, Observation Reducer and client lease logic
+are unchanged; no second financial or execution state machine was introduced.
+
+Default construction is inert; public connection/start/context entry remains
+blocked. The single-use private handoff binds the complete configuration and
+does not ship a real activation issuer or operator evidence. Socket code exists
+for future review, but developer tests only supply socket-shaped objects under
+both macOS network/credential denial and a Python socket audit denial. SDK code
+and injected callables remain trusted, not an OS sandbox. Local clientId leases
+exclude cooperating AlphaForge processes only, not unrelated IBKR clients.
+
+Requests retain the original six-operation method/message/size gates. Received
+packets must be acquired within the matching completed-write window; decoder
+timing cannot launder previously queued data into request provenance. This is
+deterministic acquisition correlation, not proof of server causality for callbacks
+without reqId. Cleanup, lost ownership, late updates, unsupported callbacks,
+remaining bytes at shutdown and actual physical-close failure all prevent false
+COMPLETE. Reader failure fences the Socket even without further caller pumping.
+SDK utils.decode/OrderDecoder and dispatcher logging are bound to private quiet
+globals, with DEBUG-level identity/balance/order redaction verified and official
+module globals unchanged. Raw evidence stays private, bounded and out of Git.
+
+Classic callbacks include the handshake, account summary, positions, nonempty
+open orders/status/end markers, native errors and disconnect. Missing OrderStatus
+remains INCOMPLETE. Normal native protobuf/classic dual dispatch, config callbacks,
+unsupported account callbacks, duplicate account declarations and some asynchronous
+subscription patterns remain explicit compatibility blockers. API-order query scope
+does not establish account-wide exposure. Config readback needs server >=219;
+actual protobuf missing/present-false/present-true semantics are verified, but
+config queries are not allowed in V1 and no actual TWS build or Read-Only setting
+was observed. Paper/Read-Only verification and execution authorization stay false.
+
+Developer verification using the unchanged locked Python 3.12.16 environment:
+
+- `uv run --offline --locked --no-sync pytest -q tests/test_ibkr_wire.py`:
+  **18 passed**, 1 dependency warning. Final full-suite coverage includes these.
+- Affected suites (all six IBKR files, pinned/durable/fake execution, credential
+  security and local inventory security): **880 passed**, 63 dependency warnings.
+- `uv run --offline --locked --no-sync pytest -q`: **5293 passed**, 2527 existing
+  NumPy/exchange_calendars dependency warnings; final run 178.30 seconds.
+- Official staged SDK 1052.1 / protobuf 7.36.2, unchanged 235-file source/setup
+  hashes: `verify_ibkr_wire.py` **30 passed**, existing `verify_ibkr_runtime.py`
+  **7 passed**, existing `verify_ibkr_callback_bridge.py` **5 passed**. Each ran
+  with isolated Python, scrubbed environment, OS network/credential denial and
+  process socket audit denial. These are developer tests, not independent audit.
+- `uv run --offline --locked --no-sync ruff check .`: passed.
+- `uv run --offline --locked --no-sync ruff format --check .`: **199 files** passed.
+- `git diff --check`: passed. No SDK, dependency or lockfile changes.
+
+All uv commands set `PYTHONPATH=src`, the existing main development venv through
+`UV_PROJECT_ENVIRONMENT`, and a private `/tmp` UV cache; no dependency sync or
+network install occurred. See `docs/IBKR_READONLY_WIRE_V1.md` for exact SDK staging,
+the network-denied command/profile, resource bounds, native compatibility limits
+and evidence required for a separately reviewed first real Paper connection.
+IBKR Paper execution and all Live trading remain **NO-GO**. Stop for independent
+Astra High audit; developer verification does not grant that audit's approval.
+
 ## IBKR Paper read-only runtime integration boundary V1, 2026-11-11
 
 Verified latest origin/main exactly

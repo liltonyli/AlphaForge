@@ -26,7 +26,13 @@ class Dispatch:
     operation: str
     after_callback: int
     observed_ns: int
-    outcome: Literal["encoded_in_memory", "failed", "memory_port_closed"]
+    outcome: Literal[
+        "encoded_in_memory",
+        "written_to_transport",
+        "failed",
+        "memory_port_closed",
+        "transport_closed",
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +82,8 @@ class ReadOnlyRuntimeAdapter:
         self._cursor = 0
         self._busy = False
         self._finished = False
+        self._native_close_seen = False
+        self._closing = False
         self._started = False
         self._summary_pending = False
         self._positions_pending = False
@@ -119,20 +127,24 @@ class ReadOnlyRuntimeAdapter:
             try:
                 self._lease = LocalClientLease(self._config.client_id)
                 self._wrapper = self._make_wrapper()
-                self._port = OfflineSDKBoundary(
-                    self._client_type,
-                    self._wrapper,
-                    self._lease,
-                    deadline_ns=self._collector._bridge.observation().deadline_ns,
-                    server_version=self._server_version,
-                    clock=self._clock,
-                )
+                self._port = self._make_boundary()
                 self._collector.start()
                 self._drain()
             except BaseException:
                 self._faults.add("runtime_start_failed")
                 self._finish()
                 raise
+
+    def _make_boundary(self) -> OfflineSDKBoundary:
+        """Protected construction seam; the public runtime remains memory-only."""
+        return OfflineSDKBoundary(
+            self._client_type,
+            self._wrapper,
+            self._lease,
+            deadline_ns=self._collector._bridge.observation().deadline_ns,
+            server_version=self._server_version,
+            clock=self._clock,
+        )
 
     def _inspect(self) -> CollectorReport:
         report = self._collector.poll()
@@ -160,6 +172,14 @@ class ReadOnlyRuntimeAdapter:
                     raise
                 raise ObservationError("callback_capture_failed") from None
             if self._finished:
+                if (
+                    name == "connectionClosed"
+                    and self._closing
+                    and not self._native_close_seen
+                    and getattr(self._port, "native_close_expected", False)
+                ):
+                    self._native_close_seen = True
+                    return  # Actual SDK local shutdown callback; never synthesized.
                 self._faults.add("callback_after_finish")
                 return
             expected = {
@@ -213,7 +233,7 @@ class ReadOnlyRuntimeAdapter:
                 operation,
                 report.capture_count,
                 report.observed_ns,
-                "encoded_in_memory",
+                getattr(self._port, "delivery_outcome", "encoded_in_memory"),
             )
         )
 
@@ -286,13 +306,14 @@ class ReadOnlyRuntimeAdapter:
         if self._port is not None:
             current = self._last_report  # Fencing must not depend on a working clock.
             try:
+                self._closing = True
                 self._port.close()
                 self._dispatches.append(
                     Dispatch(
                         "disconnect",
                         current.capture_count,
                         current.observed_ns,
-                        "memory_port_closed",
+                        getattr(self._port, "close_outcome", "memory_port_closed"),
                     )
                 )
             except BaseException:
@@ -305,6 +326,8 @@ class ReadOnlyRuntimeAdapter:
                         "failed",
                     )
                 )
+            finally:
+                self._closing = False
             if self._port.violated:
                 self._faults.add("sdk_boundary_violation")
             require(self._port.closed, "sdk_port_not_fenced")
