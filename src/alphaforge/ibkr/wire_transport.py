@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from threading import RLock
+from typing import Literal
 
 from alphaforge.ibkr.collector import CollectorConfig
 from alphaforge.ibkr.observations import ObservationError, require
@@ -40,8 +41,19 @@ class _Activation:
         operator_evidence_sha256: str | None,
         *,
         test_factory: Callable | None,
+        purpose: Literal["snapshot", "handshake_only"] = "snapshot",
+        generation: int | None = None,
     ) -> None:
         require(seal is _SEAL, "wire_activation_required")
+        require(
+            type(purpose) is str and purpose in {"snapshot", "handshake_only"},
+            "wire_activation_purpose",
+        )
+        require(
+            (purpose == "snapshot" and generation is None)
+            or (purpose == "handshake_only" and type(generation) is int and generation > 0),
+            "wire_activation_generation",
+        )
         if test_factory is None:
             require(
                 type(operator_evidence_sha256) is str
@@ -50,6 +62,7 @@ class _Activation:
                 "operator_evidence_required",
             )
         self._scope = _scope(config)
+        self._purpose, self._generation = purpose, generation
         self._operator_evidence_sha256 = operator_evidence_sha256
         self._factory = test_factory
         self._claimed = False
@@ -60,10 +73,15 @@ class _Activation:
     def controlled_test(self) -> bool:
         return self._factory is not None
 
-    def claim(self, config: CollectorConfig) -> None:
+    def claim(
+        self, config: CollectorConfig, *, purpose: str = "snapshot", generation: int | None = None
+    ) -> None:
         with self._lock:
             require(
-                self._scope == _scope(config) and not self._claimed,
+                self._scope == _scope(config)
+                and not self._claimed
+                and purpose == self._purpose
+                and (self._generation is None or self._generation == generation),
                 "wire_activation_scope_or_reuse",
             )
             self._claimed = True
@@ -82,8 +100,16 @@ class _Activation:
         return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
-def _controlled_activation(config: CollectorConfig, socket_factory: Callable) -> _Activation:
-    return _Activation(_SEAL, config, None, test_factory=socket_factory)
+def _controlled_activation(
+    config: CollectorConfig,
+    socket_factory: Callable,
+    *,
+    purpose: Literal["snapshot", "handshake_only"] = "snapshot",
+    generation: int | None = None,
+) -> _Activation:
+    return _Activation(
+        _SEAL, config, None, test_factory=socket_factory, purpose=purpose, generation=generation
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +216,18 @@ class FramedConnection:
         self.writes: dict[str, tuple[int, bool]] = {}
         self._write_lock = RLock()
 
+    def _lifecycle(self, operation: str, *, complete: bool = True) -> bool:
+        """Optional owned evidence hook; its failure must never prevent close."""
+        record = getattr(self.owner, "record_lifecycle", None)
+        if record is None:
+            return True
+        try:
+            record(operation, complete=complete)
+            return True
+        except BaseException:
+            self.owner.fail("wire_lifecycle_evidence_failed")
+            return False
+
     def _failure(self, exc: BaseException, fallback: str) -> None:
         self.owner.fail(fallback)
         # Never copy arbitrary exception text (which may contain account data)
@@ -226,7 +264,9 @@ class FramedConnection:
         self.fenced = False
         try:
             self._socket.settimeout(self._remaining())
+            require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
             self._socket.connect((self.host, self.port))
+            require(self._lifecycle("connect_returned"), "wire_lifecycle_evidence_failed")
             self._remaining()
             self._connected = True
         except BaseException as exc:
@@ -356,9 +396,12 @@ class FramedConnection:
         if self._socket is None:
             return
         try:
+            self._lifecycle("physical_close_attempt")
             self._socket.close()
             require(self._socket.fileno() < 0, "wire_socket_not_fenced")
             self.fenced = True
+            self._lifecycle("physical_close_confirmed")
         except BaseException:
             self.owner.fail("wire_socket_close_failed")
+            self._lifecycle("physical_close_failed", complete=False)
             raise

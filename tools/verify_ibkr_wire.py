@@ -211,6 +211,11 @@ class FakeSocket:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-source", required=True, type=Path)
+    parser.add_argument(
+        "--handshake-only",
+        action="store_true",
+        help="Run handshake-only assertions using the same verified SDK stage",
+    )
     args = parser.parse_args()
     sys.addaudithook(deny_socket)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -262,6 +267,11 @@ def main() -> int:
             server_versions.MIN_CLIENT_VER,
             server_versions.MAX_CLIENT_VER,
         )
+
+        if args.handshake_only:
+            from verify_ibkr_handshake import check_handshake
+
+            return check_handshake(sdk, config)
 
         class WireSDK(unittest.TestCase):
             def make(self, peer=None, *, cfg=config, clock=None, start=True):
