@@ -31,7 +31,7 @@ The verified supplied source is SDK 1052.1, Python 3.12.16, protobuf 7.36.2.
    A lease is never inferred from a PID file or callback. Restart acquires a fresh
    epoch; inherited/forked ownership is not valid authority.
 4. The inspected handshake/summary API has no authenticated Paper-environment or
-   Read-Only API attestation. DU shape, account pin, ports, application labels,
+   Read-Only API attestation. DU/DUR shape, account pin, ports, application labels,
    serverVersion and nextValidId cannot supply it. Independent operator/runtime
    evidence for identity and enabled Read-Only API is a **real-connection blocker**.
    No booleans or caller labels upgrade verification. Generic trading setup docs

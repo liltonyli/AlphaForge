@@ -55,7 +55,8 @@ Live fallback in this launcher.
 ## Operator preflight for a future authorized attempt
 
 The operator must independently inspect the actual current Paper TWS session,
-exact single DU account, actual TWS build, enabled Read-Only API, disabled automatic
+exact single DU/DUR account number (never the Paper Trading Username), actual TWS
+build, enabled Read-Only API, disabled automatic
 order binding, configured 127.0.0.1:7497 endpoint and selected nonzero clientId.
 Check unrelated clients and master/automatic-order-download settings; the local
 lease excludes cooperating AlphaForge processes only. Stop if any fact is unknown,
@@ -136,7 +137,7 @@ INCOMPLETE and needs investigation plus fresh approval before any later attempt.
 TTY presence and a typed nonce are an operator-control boundary, not cryptographic
 human identity or an OS sandbox against hostile same-user Python/PTY automation.
 The pinned local environment and launcher are trusted. Operator-confirmed build,
-Paper session and Read-Only settings are claims; a port, DU prefix, SDK handshake,
+Paper session and Read-Only settings are claims; a port, DU/DUR prefix, SDK handshake,
 MATCH or OBSERVED result alone cannot authenticate Paper. Public Paper/Read-Only
 states remain UNKNOWN, financial completeness and execution permission false.
 

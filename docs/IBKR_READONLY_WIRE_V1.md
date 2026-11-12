@@ -174,7 +174,7 @@ Paper or authorize trading. A future readback extension requires separate review
 
 Before a separately authorized real read-only connection, an independently
 reviewed activation issuer/launcher must establish fresh operator evidence of the
-actual Paper session, exact pinned DU account, actual TWS build, configured local
+actual Paper session, exact pinned DU/DUR account, actual TWS build, configured local
 endpoint and enabled Read-Only API/no automatic binding. It must stage and verify
 the pinned SDK/protobuf/Python environment, deny conflicting runtime facts, reserve
 a nonzero cooperative client lease and one generation, define pump/deadline and
