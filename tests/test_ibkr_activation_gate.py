@@ -2,6 +2,9 @@
 
 import json
 import os
+import subprocess
+import sys
+import textwrap
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -97,6 +100,77 @@ def test_private_preflight_exact_permissions_and_symlink_hardlink_rejection(tmp_
         read_preflight(hard)
     with pytest.raises(ObservationError):
         read_preflight(root / ".env")
+
+
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+def test_special_preflight_rejects_promptly_before_read_sdk_or_approval(tmp_path, kind):
+    root = private_root(tmp_path)
+    path = root / "preflight.json"
+    if kind == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        path.mkdir(mode=0o700)
+    # A child makes the regression bounded even if blocking open is reintroduced.
+    script = textwrap.dedent("""
+        import errno, json, os, sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        opened, closed, calls = [], [], []
+        def no_socket(event, args):
+            if event.startswith("socket."):
+                calls.append("socket")
+                raise AssertionError("No socket operation is permitted")
+        sys.addaudithook(no_socket)
+        from alphaforge.ibkr import activation_gate as gate, activation_io as io
+        original_open, original_close = os.open, os.close
+        def opening(*args, **kwargs):
+            fd = original_open(*args, **kwargs)
+            opened.append(fd)
+            return fd
+        def closing(fd):
+            closed.append(fd)
+            return original_close(fd)
+        def forbidden(*args, **kwargs):
+            calls.append("read_or_activation")
+            raise AssertionError("Invalid input reached a read or activation")
+        class Terminal:
+            read = forbidden
+            def close(self):
+                pass
+        io.os.open, io.os.close, io.os.read = opening, closing, forbidden
+        gate.OperatorTerminal = Terminal
+        gate.stage_sdk = gate._run_gate = forbidden
+        result = gate.main(["--preflight", sys.argv[2], "--sdk-source", "unused",
+                            "--evidence-dir", "unused"])
+        assert result == 1
+        assert calls == [], calls
+        assert len(opened) == 2 and sorted(opened) == sorted(closed), (opened, closed)
+        for fd in opened:
+            try:
+                os.fstat(fd)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+            else:
+                raise AssertionError("Preflight descriptor leaked")
+        print(json.dumps({"rejected": True, "opened": len(opened), "closed": len(closed)}))
+    """)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            script,
+            str(Path(__file__).parents[1] / "src"),
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    result = json.loads(completed.stdout.splitlines()[-1])
+    assert result == {"rejected": True, "opened": 2, "closed": 2}
 
 
 def test_private_input_and_evidence_bounds_and_no_overwrite(tmp_path):

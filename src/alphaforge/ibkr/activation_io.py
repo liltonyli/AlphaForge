@@ -39,7 +39,9 @@ def read_preflight(path: Path) -> bytes:
     directory = _private_directory(path.parent)
     fd = None
     try:
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory
+        )
         info = os.fstat(fd)
         require(
             stat.S_ISREG(info.st_mode)

@@ -1,5 +1,35 @@
 # Progress
 
+## Activation gate F1 targeted remediation
+
+Baseline: exact audited branch HEAD
+`481f5d43a6eef617f2917ab3ebd364f39b725c5c`, clean feature/main worktrees and
+unchanged three stashes. Independently reproduced F1 before production changes:
+a synthetic 0600 FIFO with no writer blocked read_preflight for two seconds;
+the child was killed/reaped. The new FIFO regression also failed on that original
+source with a five-second subprocess timeout before the fix was applied.
+
+The only production correction adds O_NONBLOCK to the existing O_RDONLY,
+O_NOFOLLOW and O_CLOEXEC open. The opened descriptor is still fstat-checked for a
+regular file, current owner, 0600 permissions and one link before any read. Size,
+suffix/directory protections and unconditional descriptor cleanup are unchanged.
+No approval, identity, SDK restriction, Collector, risk or execution code changed.
+
+After correction the independent FIFO probe rejected in 0.466 seconds with
+private_preflight_file. New bounded child-process regressions cover FIFO and
+directory rejection before read/approval/SDK/socket calls and verify both opened
+descriptors are closed. Existing valid-file, symlink, hardlink, permission, size
+and malformed-content checks remain passing. Developer verification: focused
+activation gate **27 passed**, 1 existing warning; affected IBKR/security/execution
+regression **944 passed**, 63 existing warnings; Ruff lint and format (**210 files**)
+and git diff checks passed. No full-suite or SDK verifier rerun was necessary for
+this isolated open-flag correction; no real SDK/socket/credential/TWS operation
+was invoked by the new regression. All fixtures are synthetic.
+
+Commit this incremental fix locally only; stop for Astra High targeted re-review.
+No push/PR/merge or real TWS connection. Paper execution and Live trading remain
+NO-GO. Main, unrelated documents, existing worktrees and all stashes are preserved.
+
 ## IBKR Paper handshake activation gate V1
 
 Verified exact local/remote main
