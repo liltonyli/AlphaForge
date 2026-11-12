@@ -141,8 +141,10 @@ Paper session and Read-Only settings are claims; a port, DU/DUR prefix, SDK hand
 MATCH or OBSERVED result alone cannot authenticate Paper. Public Paper/Read-Only
 states remain UNKNOWN, financial completeness and execution permission false.
 
-Native protobuf bootstrap dual callbacks, unsupported automatic account/order
-callbacks, exact-account formatting differences, missing nextValidId, delayed
+Only reviewed NextValidId/ManagedAccounts/ErrorMessage protobuf/classic pairs are
+supported by the [handshake adapter](IBKR_HANDSHAKE_ONLY_V1.md); missing fields,
+inconsistent halves and all other protobuf callbacks still fail closed.
+Unsupported automatic account/order callbacks, exact-account differences, missing nextValidId, delayed
 callbacks and pending ingress at close can still prevent OBSERVED. Fake sockets
 prove offline behavior only. Negotiated server version is bounded by SDK 100..226;
 actual TWS compatibility and server-side causality remain unverified.

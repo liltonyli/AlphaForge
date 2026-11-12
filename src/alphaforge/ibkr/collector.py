@@ -252,8 +252,11 @@ class PaperReadOnlyCollector:
 
     def _check(self) -> Observation:
         raw = self._bridge.observation()
+        provisional = {"missing_next_valid_id", "reducer:incomplete_stream"}
+        if self._handshake_only and self._bridge._active_packet is not None:
+            provisional.add("bootstrap_pair_pending")
         for problem in raw.problems:
-            if problem not in {"missing_next_valid_id", "reducer:incomplete_stream"}:
+            if problem not in provisional:
                 self._invalidate(problem, raw)
         # A fatal error/closure can produce only incomplete_stream in the bridge's
         # complete replay. Ask the original reducer for its partial fault flag;
@@ -295,6 +298,8 @@ class PaperReadOnlyCollector:
                 self._invalidate("callback_before_start", raw)
             if self._faults:
                 return
+            if self._handshake_only and name in self._bridge._bootstrap_types:
+                return  # Provisional evidence; only its validated classic half routes.
             # Only request-routing fields are inspected here. No order/financial
             # validation, event folding or callback reordering occurs here.
             if name not in FIELDS:

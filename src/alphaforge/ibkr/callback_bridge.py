@@ -17,6 +17,13 @@ from types import SimpleNamespace
 from typing import Literal
 
 from alphaforge.ibkr import observations as obs
+from alphaforge.ibkr.bootstrap import (
+    BOOTSTRAP,
+    ProtobufEvidence,
+    bind_bootstrap,
+    bootstrap_fields,
+    bootstrap_types,
+)
 
 # Exact classic EWrapper 1052.1 parameter names, including its new errorTime.
 FIELDS = {
@@ -76,6 +83,8 @@ class Capture:
     name: str
     source: bytes
     problem: str | None = None
+    packet_id: int | None = None
+    message_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +157,7 @@ def _encode(value: object, limit: int) -> bytes:
                 emit(",")
                 visit(child, depth + 1)
         elif kind.__module__.endswith("_pb2"):
-            # Presence-preserving evidence only; protobuf projection is unsupported.
+            # Presence-preserving source; only the handshake opt-in checks known pairs.
             if item.ByteSize() * 2 > limit - len(output):
                 raise _SourceBound
             string("protobuf")
@@ -192,6 +201,8 @@ def _decode(source: bytes) -> object:
         if kind in {"tuple", "list"}:
             items = [restore(value) for value in values]
             return tuple(items) if kind == "tuple" else items
+        if kind == "protobuf":
+            return ProtobufEvidence(values[0], bytes.fromhex(values[1]))
         value = values[0]
         return {
             "str": lambda: value,
@@ -206,7 +217,7 @@ def _decode(source: bytes) -> object:
     return restore(json.loads(source))
 
 
-def _project(name: str, source: bytes) -> obs.Callback | None:
+def _fields(name: str, source: bytes) -> dict:
     if name not in FIELDS:
         raise obs.ObservationError("unsupported_callback")
     args, kwargs = _decode(source)
@@ -220,7 +231,11 @@ def _project(name: str, source: bytes) -> obs.Callback | None:
     )
     bound = signature.bind(*args, **kwargs)
     bound.apply_defaults()
-    fields = bound.arguments
+    return bound.arguments
+
+
+def _project(name: str, source: bytes) -> obs.Callback | None:
+    fields = _fields(name, source)
     if name == "nextValidId":
         obs.integer(fields["orderId"])
         return None  # Acquisition evidence only; never an execution capability.
@@ -294,6 +309,27 @@ class CallbackBridge:
         self._bytes = 0
         self._failures: set[str] = set()  # Fixed internal codes, never payload text.
         self._lock = RLock()
+        self._bootstrap_types: dict[str, type] = {}
+        self._active_packet: tuple[int, int] | None = None
+        self._packet_count = 0
+
+    def _enable_bootstrap(self, wrapper_type: type) -> None:
+        with self._lock:
+            obs.require(not self._captures and not self._bootstrap_types, "bootstrap_already_used")
+            self._bootstrap_types = bootstrap_types(wrapper_type)
+
+    def _begin_packet(self, message_id: int) -> None:
+        with self._lock:
+            obs.require(self._active_packet is None, "bootstrap_packet_overlap")
+            obs.integer(message_id, 1)
+            self._packet_count += 1
+            obs.require(self._packet_count <= self._policy.max_events, "bootstrap_packet_bound")
+            self._active_packet = self._packet_count, message_id
+
+    def _end_packet(self) -> None:
+        with self._lock:
+            obs.require(self._active_packet is not None, "bootstrap_packet_missing")
+            self._active_packet = None
 
     def _time(self) -> int:
         now = self._clock()
@@ -337,6 +373,14 @@ class CallbackBridge:
             except _SourceBound:
                 source = b""
                 problem = "source_bound_or_unsupported_evidence_loss"
+            if name in self._bootstrap_types:
+                try:
+                    message = bind_bootstrap(name, args, kwargs)
+                    obs.require(
+                        type(message) is self._bootstrap_types[name], "bootstrap_message_type"
+                    )
+                except (TypeError, obs.ObservationError):
+                    problem = problem or "bootstrap_message_type"
             if problem:
                 self._failures.add(problem)
             self._bytes += len(source)
@@ -348,6 +392,7 @@ class CallbackBridge:
                     name,
                     source,
                     problem,
+                    *(self._active_packet or (None, None)),
                 )
             )
 
@@ -363,11 +408,60 @@ class CallbackBridge:
             problems = sorted(self._failures)
             events: list[obs.Event] = []
             next_id = False
+            pending = None
+            paired: set[int] = set()
+            next_value = None
             for capture in captures:
                 if capture.problem:
                     problems.append(capture.problem)
                     continue
                 try:
+                    if capture.name in self._bootstrap_types:
+                        wire_id, classic, _, _, _ = BOOTSTRAP[capture.name]
+                        obs.require(
+                            capture.packet_id is not None and capture.message_id == wire_id,
+                            "bootstrap_packet_mismatch",
+                        )
+                        obs.require(
+                            pending is None and capture.packet_id not in paired,
+                            "bootstrap_pair_duplicate",
+                        )
+                        args, kwargs = _decode(capture.source)
+                        source = bind_bootstrap(capture.name, args, kwargs)
+                        fields = bootstrap_fields(
+                            capture.name, source, self._bootstrap_types[capture.name]
+                        )
+                        pending = capture, classic, fields
+                        continue  # Source evidence only; the classic half folds once.
+                    if pending is not None:
+                        proto, classic, expected = pending
+                        obs.require(
+                            capture.name == classic
+                            and capture.packet_id == proto.packet_id
+                            and capture.message_id == proto.message_id,
+                            "bootstrap_pair_mismatch",
+                        )
+                        fields = _fields(capture.name, capture.source)
+                        obs.require(
+                            fields.keys() == expected.keys()
+                            and all(
+                                type(fields[k]) is type(v) and fields[k] == v
+                                for k, v in expected.items()
+                            ),
+                            "bootstrap_representation_conflict",
+                        )
+                        paired.add(proto.packet_id)
+                        pending = None
+                    elif self._bootstrap_types and capture.message_id in {209, 215, 204}:
+                        obs.require(
+                            capture.name == "connectionClosed", "bootstrap_unpaired_callback"
+                        )
+                    if self._bootstrap_types and capture.name == "nextValidId":
+                        value = _fields(capture.name, capture.source)["orderId"]
+                        obs.require(
+                            next_value is None or next_value == value, "bootstrap_next_id_conflict"
+                        )
+                        next_value = value
                     callback = _project(capture.name, capture.source)
                     if callback is None:
                         next_id = True
@@ -393,6 +487,12 @@ class CallbackBridge:
                         else "missing_or_invalid_fields"
                     )
                     problems.append(code)
+            if pending is not None:
+                problems.append(
+                    "bootstrap_pair_pending"
+                    if self._active_packet == (pending[0].packet_id, pending[0].message_id)
+                    else "bootstrap_pair_missing"
+                )
             if not next_id:
                 problems.append("missing_next_valid_id")
             snapshot = None

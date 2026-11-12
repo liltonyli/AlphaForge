@@ -1,5 +1,90 @@
 # Progress
 
+## Server-226 protobuf handshake compatibility correction
+
+Base: local main and origin/main both at
+`0dc8dba43a118b2007a6d6c901a1553a5d4782ea`, clean main, all three stashes and
+existing worktrees preserved. Work is isolated on
+`feature/ibkr-protobuf-handshake-compatibility`. No network lookup was needed.
+
+Read the two existing real handshake evidence sets locally without modifying or
+exporting them. Both retained the diagnosed callback sequence: connectAck,
+nextValidIdProtoBuf, connectionClosed, nextValidId; acquired frame types included
+209, 215 and 204. Both recorded physical closure and lease release. These are
+existing observations, not connections made by this task. No private paths,
+account numbers, approval tokens or raw broker payloads are fixtures or Git files.
+
+Before production modification, reproduced that exact failure offline against
+the pinned official SDK 1052.1 and a controlled fake peer using fictional data:
+unsupported protobuf invalidated the Collector, closed inside the SDK's first
+callback, left acquired ingress pending and caused its classic half to arrive
+after finish. Assertions reproduced collector_invalid, callback_after_finish,
+wire_pending_ingress_at_close and sdk_boundary_violation, with hello/startApi
+only, successful physical close and lease release. This last problem is a
+generic boundary flag also set by wire ingress faults, not proof of order/query
+transmission. The reproduction script remains outside Git.
+
+Production changes are limited to bootstrap source-consistency helpers, Bridge
+capture/projection, the existing Collector's provisional-pair handling, a Wire
+packet-dispatch hook and handshake acceptance timing. Only the handshake adapter
+opts into actual generated NextValidId/ManagedAccounts/ErrorMessage types from
+official EWrapper annotations. Required field presence, unknown fields, exact
+protobuf/classic values/types and same-packet pairing are checked. Both original
+captures survive; only the classic half is routed and folded once through the
+existing contracts. Default snapshot protobuf behavior and the audited reducer
+are unchanged.
+
+Handshake acceptance now follows the complete SDK packet and the bounded drain
+of acquired ingress. There is no new protocol/Collector/reducer, arbitrary sleep,
+quiet-period guarantee, deadline extension, request permission, retry or fallback.
+Pending bytes at physical close still prevent acceptance. Paper and Read-Only
+remain UNKNOWN; financial completeness and execution authorization remain false.
+
+New developer finding, reproduced by a failing fake-SDK assertion and corrected:
+loss of the native close callback at the event cap could previously leave the
+retained handshake prefix looking OBSERVED. A separate original-main reproduction
+with a fictional classic peer and max_events=3 confirmed OBSERVED alongside
+event_bound_evidence_loss before this correction. The final handshake now rejects
+post-close evidence problems except the expected connection_closed,
+local_disconnect and reducer:incomplete_stream diagnostics. Capacity exhaustion
+cannot produce false acceptance. Physical close and retained-lease failure
+behavior remain unchanged.
+
+Developer verification, separate from pending Astra High independent review:
+
+- Focused Bridge/Collector/handshake/Wire/activation plus new provenance suite:
+  **303 passed**, 1 existing dependency warning.
+- Nine IBKR suites plus credential/local-inventory security and pinned/durable/
+  fake execution regression: **1076 passed**, 63 existing dependency warnings.
+- Official-SDK opt-in verification under the existing OS deny-network/credential
+  profile, scrubbed environment and Python socket denial: bootstrap **20**, native
+  handshake **21**, activation gate **13**, full Wire **30**, default Bridge **5**
+  unittest tests passed (**89 total**, subcases not added to these counts).
+- Full Pytest: **5489 passed**, 2527 existing dependency warnings, 181.49 seconds;
+  justified by shared Bridge/Collector/Wire changes.
+- Ruff lint, Ruff format check (**213 files**) and `git diff --check`: passed.
+
+The new SDK verifier includes DU/DUR pins and order variations; every required
+field missing; conflicting halves/next IDs; foreign/additional/malformed accounts;
+benign/fatal errors; missing/duplicate/wrong-type/stale callbacks; unknown messages
+and fields; deadlines; partial/racing/pending ingress; queue/event bounds; physical
+close failure retaining the lease; immutable source replay; and forbidden SDK
+operations. Assertions also verify successful full bootstrap with no query,
+permission elevation, retry or reconnect. Existing SDK sources, dependencies,
+approval/account pinning, Risk, Kill Switch, Contract A/B and financial/execution
+production modules are unchanged.
+
+Remaining limitations: real corrected TWS behavior has not been observed; all
+other protobuf variants and unsolicited data/config callbacks remain INCOMPLETE.
+Queue-empty is not a server-side completion marker; a close-time ingress race
+still deliberately rejects. Missing mandatory protobuf fields are rejected even
+if the SDK could synthesize defaults. Local leases cannot exclude unrelated
+clients; trusted Python restrictions are not an OS sandbox. This commit requires
+Astra High independent review before any separately authorized fresh preflight
+and per-attempt real handshake. No new connection, credential/account query,
+order, push, PR or merge was performed. Paper execution and Live trading remain
+**NO-GO**.
+
 ## IBKR DUR Paper account compatibility correction
 
 Baseline: local and GitHub main both verified at

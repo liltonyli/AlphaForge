@@ -105,9 +105,52 @@ nothing. A later config-read phase needs its own request ownership and approval.
 
 Supported input is the existing classic connectAck, nextValidId, managedAccounts
 and reviewed native error handling, plus actual local connectionClosed. Official
-protobuf bootstrap hooks (nextValidIdProtoBuf, managedAccountsProtoBuf,
-errorProtoBuf) followed by classic callbacks remain explicitly INCOMPLETE. No
-dual-callback suppression or fabricated missing fields weaken the audited Bridge.
+protobuf bootstrap hooks nextValidIdProtoBuf (209), managedAccountsProtoBuf (215)
+and errorProtoBuf (204) are supported only by this handshake adapter's narrow
+Bridge opt-in. It obtains the actual generated message types from the verified
+official EWrapper annotations, checks exact object types and field presence, and
+rejects unknown protobuf fields. Both original callback captures are retained,
+including packet/message IDs and arrival order; the classic representation folds
+once through the existing reducer after exact value/type agreement with the
+protobuf representation. A pair must be complete and adjacent within one decoded
+packet. Missing, duplicate, conflicting, stale or unpaired halves fail closed.
+No global protobuf support or synthetic alias callback is introduced.
+
+Required fields are orderId; accountsList; and error id, errorTime, errorCode and
+errorMsg. Only optional advancedOrderRejectJson uses the SDK's documented empty
+default; its original presence remains in the serialized source. Account numbers
+are never normalized or inferred. The existing reducer retains its precise
+informational-error policy (2104/2106/2158 with reqId=-1 and empty reject detail).
+
+Acceptance occurs in pump after the complete current SDK decoder call and the
+bounded acquired queue drain, not inside a callback. At most 64 packets are
+decoded per pump, within the unchanged event/byte limits and at-most-ten-second
+approval deadline. An incomplete current pair is provisional only while its own
+packet dispatch is active. Queue/buffer data still outstanding at physical close
+prevents OBSERVED; there is no sleep or quiet-period claim. Unexpected evidence
+loss during the native close callback also prevents OBSERVED, even if the earlier
+handshake prefix was valid. Physical-close/lease protection is unchanged.
+
+The developer reproduced the original server-226 failure against official SDK
+1052.1 with fictional fake-wire messages before modification: the first protobuf
+half caused unsupported_callback/collector_invalid and premature close, followed
+by callback_after_finish, pending ingress and a generic boundary-violation flag.
+The SDK verifier now asserts successful full paired bootstrap, including acquired
+ManagedAccounts and informational errors, without any data/config/order query:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-ibkr-runtime-evidence/offline.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  /absolute/path/to/locked/python -I tools/verify_ibkr_bootstrap.py \
+  --sdk-source '/absolute/path/to/verified/pythonclient'
+```
+
+Use the documented OS/Python-denied verifier environment; all fixtures are
+fictional and no private broker payload is a test fixture. Successful fake-wire
+verification is developer evidence, not independent acceptance or a new real
+connection authorization. Paper and Read-Only remain UNKNOWN; financial
+completeness and execution authorization remain false.
+
 Unsolicited account/order/position callbacks, duplicate managedAccounts, missing
 nextValidId, pre-handshake news, unsupported packets and truncated frames also
 prevent acceptance. Identical duplicate nextValidId is supported by existing policy.
