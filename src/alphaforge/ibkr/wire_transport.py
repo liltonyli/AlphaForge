@@ -1,0 +1,364 @@
+"""Bounded framed I/O for the private, not-yet-activated Paper wire path.
+
+Socket code is real, but no reviewed activation issuer is shipped. Controlled
+tests supply socket-shaped objects under OS/Python network denial. This module
+does not authenticate Paper and is not a sandbox for hostile Python.
+"""
+
+import hashlib
+import json
+import socket
+from collections import deque
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from threading import RLock
+
+from alphaforge.ibkr.collector import CollectorConfig
+from alphaforge.ibkr.observations import ObservationError, require
+
+_SEAL = object()
+
+
+def _scope(config: CollectorConfig) -> str:
+    return hashlib.sha256(
+        json.dumps(asdict(config), sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+class _Activation:
+    """Private handoff for a future independently reviewed operator authority.
+
+    No public issuer, CLI or environment activation exists. The seal is an API
+    boundary, not cryptographic identity or containment of arbitrary Python.
+    """
+
+    def __init__(
+        self,
+        seal: object,
+        config: CollectorConfig,
+        operator_evidence_sha256: str | None,
+        *,
+        test_factory: Callable | None,
+    ) -> None:
+        require(seal is _SEAL, "wire_activation_required")
+        if test_factory is None:
+            require(
+                type(operator_evidence_sha256) is str
+                and len(operator_evidence_sha256) == 64
+                and all(c in "0123456789abcdef" for c in operator_evidence_sha256),
+                "operator_evidence_required",
+            )
+        self._scope = _scope(config)
+        self._operator_evidence_sha256 = operator_evidence_sha256
+        self._factory = test_factory
+        self._claimed = False
+        self._opened = False
+        self._lock = RLock()
+
+    @property
+    def controlled_test(self) -> bool:
+        return self._factory is not None
+
+    def claim(self, config: CollectorConfig) -> None:
+        with self._lock:
+            require(
+                self._scope == _scope(config) and not self._claimed,
+                "wire_activation_scope_or_reuse",
+            )
+            self._claimed = True
+
+    def open_socket(self):
+        with self._lock:
+            require(self._claimed, "wire_activation_not_claimed")
+            require(not self._opened, "wire_activation_socket_reuse")
+            self._opened = True  # Failure never grants a second connection attempt.
+        if self._factory is not None:
+            result = self._factory()
+            require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
+            return result
+        # Reachable only from a future reviewed private activation issuer. Tests
+        # never take this branch; no caller flags/environment can enable it.
+        return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+
+def _controlled_activation(config: CollectorConfig, socket_factory: Callable) -> _Activation:
+    return _Activation(_SEAL, config, None, test_factory=socket_factory)
+
+
+@dataclass(frozen=True, slots=True)
+class WireRecord:
+    sequence: int
+    direction: str
+    operation: str
+    acquired_ns: int
+    acquired_utc: str
+    data: bytes = field(repr=False)
+    written_bytes: int | None = None
+    complete: bool = True
+
+
+class WireTrace:
+    def __init__(self, clock: Callable[[], int], *, max_records: int, max_bytes: int) -> None:
+        self.clock = clock
+        self.max_records = max_records
+        self.max_bytes = max_bytes
+        self.records: list[WireRecord] = []
+        self.total = 0
+        self.last_ns = 0
+        self._lock = RLock()
+
+    def now(self) -> int:
+        with self._lock:
+            now = self.clock()
+            require(type(now) is int and now >= self.last_ns, "wire_clock_invalid")
+            self.last_ns = now
+            return now
+
+    def add(
+        self,
+        direction: str,
+        operation: str,
+        data: bytes,
+        *,
+        written: int | None = None,
+        complete: bool = True,
+    ) -> int:
+        with self._lock:
+            now = self.now()
+            require(
+                type(data) is bytes
+                and len(self.records) < self.max_records
+                and self.total + len(data) <= self.max_bytes,
+                "wire_evidence_bound",
+            )
+            self.last_ns = now
+            self.total += len(data)
+            sequence = len(self.records) + 1
+            self.records.append(
+                WireRecord(
+                    sequence,
+                    direction,
+                    operation,
+                    now,
+                    datetime.now(UTC).isoformat(),
+                    data,
+                    written,
+                    complete,
+                )
+            )
+            return sequence
+
+    def digest(self) -> str:
+        digest = hashlib.sha256()
+        with self._lock:
+            for record in self.records:
+                for part in (
+                    record.direction.encode(),
+                    record.operation.encode(),
+                    record.data,
+                    str(record.written_bytes).encode(),
+                    str(record.complete).encode(),
+                ):
+                    digest.update(len(part).to_bytes(8, "big"))
+                    digest.update(part)
+        return digest.hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class Packet:
+    data: bytes = field(repr=False)
+    first_record: int
+    last_record: int
+
+
+class FramedConnection:
+    """Exactly one bounded frame per recvMsg; never drop handshake remainder."""
+
+    def __init__(self, owner, host: str, port: int) -> None:
+        self.owner = owner
+        self.host, self.port = host, port
+        self._socket = None
+        self._connected = False
+        self.fenced = True
+        self._buffer = bytearray()
+        self._segments: deque[tuple[int, int]] = deque()
+        self._hello = False
+        self._negotiated = False
+        self._pending: tuple[str, bytes] | None = None
+        self.last_packet: Packet | None = None
+        self.writes: dict[str, tuple[int, bool]] = {}
+        self._write_lock = RLock()
+
+    def _failure(self, exc: BaseException, fallback: str) -> None:
+        self.owner.fail(fallback)
+        # Never copy arbitrary exception text (which may contain account data)
+        # into diagnostics. These are fixed local protocol/clock findings.
+        if type(exc) is ObservationError and str(exc) in {
+            "wire_deadline",
+            "wire_clock_invalid",
+            "wire_frame_length",
+            "wire_buffer_bound",
+            "wire_handshake_shape",
+            "wire_server_version",
+            "wire_read_shape",
+            "wire_short_write_failure",
+            "wire_evidence_bound",
+        }:
+            self.owner.fail(str(exc))
+
+    def _remaining(self, *, cleanup: bool = False) -> float:
+        self.owner.lease.check()
+        now = self.owner.trace.now()
+        end = (
+            self.owner.cleanup_deadline
+            if cleanup
+            else (self.owner.deadline if self._negotiated else self.owner.connect_deadline)
+        )
+        require(now < end, "wire_deadline")
+        return (end - now) / 1_000_000_000
+
+    def connect(self) -> None:
+        require(self._socket is None, "wire_connection_reuse")
+        endpoint = self.owner.config.endpoint
+        require((self.host, self.port) == (endpoint.host, endpoint.port), "wire_endpoint_conflict")
+        self._socket = self.owner.activation.open_socket()
+        self.fenced = False
+        try:
+            self._socket.settimeout(self._remaining())
+            self._socket.connect((self.host, self.port))
+            self._remaining()
+            self._connected = True
+        except BaseException as exc:
+            self._failure(exc, "socket_connect_failed")
+            self.disconnect()
+            raise
+
+    def isConnected(self) -> bool:
+        return self._connected and not self.fenced
+
+    @property
+    def has_buffered_bytes(self) -> bool:
+        return bool(self._buffer)
+
+    def expect(self, operation: str, packet: bytes) -> None:
+        require(self._pending is None, "wire_overlapping_write")
+        self._pending = operation, packet
+
+    def sendMsg(self, packet: bytes) -> int:
+        with self._write_lock:
+            require(type(packet) is bytes and self.isConnected(), "wire_not_connected")
+            if not self._hello:
+                require(packet == self.owner.api_hello, "wire_api_hello_denied")
+                operation = "api_hello"
+                self._hello = True
+            else:
+                require(
+                    self._pending is not None and self._pending[1] == packet,
+                    "wire_unapproved_packet",
+                )
+                operation = self._pending[0]
+                self._pending = None
+            cleanup = operation in {"cancelAccountSummary", "cancelPositions"}
+            written = 0
+            # A begin record establishes an acquisition window, not proof that
+            # TWS caused a response. Completion/partial writes remain distinct.
+            begin = self.owner.trace.add("write_begin", operation, b"")
+            try:
+                while written < len(packet):
+                    self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
+                    n = self._socket.send(packet[written:])
+                    require(
+                        type(n) is int and 0 < n <= len(packet) - written,
+                        "wire_short_write_failure",
+                    )
+                    written += n
+                self._remaining(cleanup=cleanup)
+                self.owner.trace.add("outbound", operation, packet, written=written)
+                self.writes[operation] = begin, True
+                return written
+            except BaseException as exc:
+                self.writes[operation] = begin, False
+                self._failure(exc, "wire_write_failed")
+                self.owner.trace.add("outbound", operation, packet, written=written, complete=False)
+                raise
+
+    def _packet(self) -> bytes | None:
+        if len(self._buffer) < 4:
+            return None
+        length = int.from_bytes(self._buffer[:4], "big")
+        require(0 < length <= 65_536, "wire_frame_length")
+        if len(self._buffer) < length + 4:
+            return None
+        packet = bytes(self._buffer[: length + 4])
+        del self._buffer[: length + 4]
+        first = self._segments[0][1]
+        remaining, last = len(packet), first
+        while remaining:
+            n, mark = self._segments.popleft()
+            last = mark
+            if n > remaining:
+                self._segments.appendleft((n - remaining, mark))
+                remaining = 0
+            else:
+                remaining -= n
+        self.last_packet = Packet(packet[4:], first, last)
+        if not self._negotiated:
+            fields = packet[4:].split(b"\0")
+            require(
+                len(fields) == 3
+                and fields[-1] == b""
+                and fields[0].isdigit()
+                and 0 < len(fields[1]) <= 128,
+                "wire_handshake_shape",
+            )
+            version = int(fields[0])
+            require(
+                self.owner.sdk.minimum_version <= version <= self.owner.sdk.maximum_version,
+                "wire_server_version",
+            )
+            self.owner.negotiated_version = version
+            self._negotiated = True
+        return packet
+
+    def recvMsg(self) -> bytes:
+        try:
+            while self.isConnected():
+                self._remaining()
+                packet = self._packet()
+                if packet is not None:
+                    return packet
+                self._socket.settimeout(min(0.05, self._remaining()))
+                try:
+                    chunk = self._socket.recv(4096)
+                except TimeoutError:
+                    continue
+                require(type(chunk) is bytes and len(chunk) <= 4096, "wire_read_shape")
+                if not chunk:
+                    if not self.owner.closing:
+                        self.owner.fail(
+                            "wire_truncated_frame" if self._buffer else "wire_peer_closed"
+                        )
+                    self.disconnect()
+                    return b""
+                mark = self.owner.trace.add("inbound", "raw_receive", chunk)
+                self._buffer.extend(chunk)
+                require(len(self._buffer) <= 69_636, "wire_buffer_bound")
+                self._segments.append((len(chunk), mark))
+            return b""
+        except BaseException as exc:
+            if not self.owner.closing:
+                self._failure(exc, "wire_receive_failed")
+            raise
+
+    def disconnect(self) -> None:
+        self._connected = False
+        if self._socket is None:
+            return
+        try:
+            self._socket.close()
+            require(self._socket.fileno() < 0, "wire_socket_not_fenced")
+            self.fenced = True
+        except BaseException:
+            self.owner.fail("wire_socket_close_failed")
+            raise
