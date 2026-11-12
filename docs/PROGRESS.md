@@ -1,5 +1,108 @@
 # Progress
 
+## Activation gate F1 targeted remediation
+
+Baseline: exact audited branch HEAD
+`481f5d43a6eef617f2917ab3ebd364f39b725c5c`, clean feature/main worktrees and
+unchanged three stashes. Independently reproduced F1 before production changes:
+a synthetic 0600 FIFO with no writer blocked read_preflight for two seconds;
+the child was killed/reaped. The new FIFO regression also failed on that original
+source with a five-second subprocess timeout before the fix was applied.
+
+The only production correction adds O_NONBLOCK to the existing O_RDONLY,
+O_NOFOLLOW and O_CLOEXEC open. The opened descriptor is still fstat-checked for a
+regular file, current owner, 0600 permissions and one link before any read. Size,
+suffix/directory protections and unconditional descriptor cleanup are unchanged.
+No approval, identity, SDK restriction, Collector, risk or execution code changed.
+
+After correction the independent FIFO probe rejected in 0.466 seconds with
+private_preflight_file. New bounded child-process regressions cover FIFO and
+directory rejection before read/approval/SDK/socket calls and verify both opened
+descriptors are closed. Existing valid-file, symlink, hardlink, permission, size
+and malformed-content checks remain passing. Developer verification: focused
+activation gate **27 passed**, 1 existing warning; affected IBKR/security/execution
+regression **944 passed**, 63 existing warnings; Ruff lint and format (**210 files**)
+and git diff checks passed. No full-suite or SDK verifier rerun was necessary for
+this isolated open-flag correction; no real SDK/socket/credential/TWS operation
+was invoked by the new regression. All fixtures are synthetic.
+
+Commit this incremental fix locally only; stop for Astra High targeted re-review.
+No push/PR/merge or real TWS connection. Paper execution and Live trading remain
+NO-GO. Main, unrelated documents, existing worktrees and all stashes are preserved.
+
+## IBKR Paper handshake activation gate V1
+
+Verified exact local/remote main
+`8b11d79f13239c87f02ba5d5063fd5de55012075`, clean main and all three existing
+stashes. Reused merged PR #42–47 and the reviewed private handshake handoff.
+Created independent `feature/ibkr-paper-handshake-activation-gate-v1` at
+`/private/tmp/alphaforge-ibkr-activation-gate-v1`. Main, unrelated documentation,
+stashes and prior worktrees remain unchanged. This is OFFLINE development;
+independent Astra High acceptance of this revision is pending.
+
+Added the dedicated isolated launcher tools/ibkr_handshake_once.py and its
+activation_gate module. The production path requires explicit private preflight
+JSON, the pinned Python/protobuf environment and verified official SDK 1052.1
+source/setup bytes, an already reserved nonzero clientId lease, hidden exact-account
+confirmation and an exact one-attempt phrase from the controlling terminal. Its
+random attempt ID/scope digest binds full configuration, operation, preflight,
+SDK pin, lease epoch and expiry. No --yes, environment, boolean or saved approval
+file can activate the CLI. Missing, expired or replayed responses do not connect.
+SDK provisioning stages verified bytes without installation or setup execution.
+
+After human confirmation, the existing one-shot receipt and handshake adapter
+receive the same reserved lease, bind its epoch/generation and enforce the shorter
+handshake deadline. A small Runtime lease-acquisition seam preserves default
+behavior while avoiding release/reacquisition across approval. The existing
+Collector/Wire/Bridge/reducer and their operation/message gates remain the sole
+acquisition implementation. Only protocol hello/startApi/disconnect are allowed;
+no data, market, configuration, order, cancellation, binding or whatIf requests
+are issued. There is no retry, reconnect or Live fallback.
+
+Private acquisition IO uses explicit owned 0700 directories outside Git and
+exclusive 0600 bounded, durable JSON files. Original callback sources and Wire
+bytes/times/order are retained privately; public diagnostics expose redacted
+attempt/version/identity-match/closure/lease information and never full account
+IDs or arbitrary exception strings. A failed physical close retains the adapter
+and lease and blocks new runs. The CLI stays alive for manual intervention,
+including after terminal loss. Explicit operator process termination closes OS
+descriptors; process-local flock ownership cannot survive process exit/crash.
+
+OBSERVED/MATCH still do not authenticate Paper, verify Read-Only, establish a
+complete financial snapshot or authorize trading. Operator session/build/settings
+are fresh attestations, not cryptographic facts. Modern protobuf dual bootstrap,
+unsupported/late callbacks and pending ingress can still produce INCOMPLETE.
+The actual TWS session/build/account/Read-Only state remain unobserved. TTY/Python
+restrictions are not an OS sandbox against hostile same-user code/automation.
+
+Final developer verification, separate from independent acceptance:
+
+- `uv run --offline --locked --no-sync pytest -q tests/test_ibkr_activation_gate.py`:
+  **25 passed**, 1 existing dependency warning.
+- Eight IBKR suites plus credential/local-inventory security and pinned/durable/
+  fake execution regression: **942 passed**, 63 existing dependency warnings.
+- Full `uv run --offline --locked --no-sync pytest -q`: **5355 passed**, 2527
+  existing NumPy/exchange_calendars warnings, 176.63 seconds. Full regression was
+  justified by the shared Runtime/handshake lease handoff and new entry point.
+- `verify_ibkr_activation_gate.py`: **10 passed**, using the actual production
+  SDK provisioner, official SDK and controlled fake sockets/human responses.
+  Existing official-source suites: handshake **21**, Runtime **7**, Wire **30**
+  passed. SDK runs used Python 3.12.16, protobuf 7.36.2, verified SDK 1052.1
+  source/setup pins, scrubbed environment, isolated Python, the existing external
+  macOS network/credential-denial profile and pre-import socket audit denial.
+- Ruff lint passed; Ruff format **210 files** passed; `git diff --check` passed.
+
+All uv commands set PYTHONPATH=src, UV_PROJECT_ENVIRONMENT to the existing main
+development venv and UV_CACHE_DIR to a private /tmp cache. No SDK/dependency install
+or project dependency/lockfile changes occurred. No real terminal approval flow,
+TWS connection, credentials, real account access/query or order operation occurred.
+The controlled fixtures are explicitly synthetic. No raw evidence or audit scratch
+files are committed. See docs/IBKR_HANDSHAKE_ACTIVATION_GATE_V1.md for the strict
+preflight schema, future operator procedure, retained-lease behavior, offline
+verification command and remaining runtime limits. Commit locally only; do not
+push/PR/merge. Stop for independent Astra High audit. A real handshake still needs
+separate explicit authorization. Paper execution and all Live trading remain NO-GO.
+
 ## IBKR Paper handshake-only activation V1
 
 Verified exact local/remote main
