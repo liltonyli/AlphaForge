@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": false,
+    "outDir": ".test-build",
+    "types": ["node"]
+  },
+  "include": ["tests", "src/components", "src/pages", "src/model.ts", "src/locales", "src/preferences.ts"]
+}
