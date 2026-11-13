@@ -58,6 +58,34 @@ Actual local checks before commit:
 
 ## Remote evidence and required review
 
+Actual GitHub evidence now supersedes the pre-push snapshot below:
+[CI #88](https://github.com/liltonyli/AlphaForge/actions/runs/43361893063)
+completed SUCCESS for workflow commit
+`d33e6ecf5999d251c0d2f8cb495eae4be8116878`, tested as temporary PR merge
+`dfe9014c968cb320f6eef272c3a602cd038778dd` against the unchanged base.
+
+| GitHub job / check | Actual result |
+| --- | --- |
+| Frontend verification | SUCCESS |
+| Ubuntu / Node / npm | Ubuntu 24.04 / v24.22.2 / 11.19.1 |
+| Clean locked install with scripts/audit/funding disabled | PASS; 25 packages installed |
+| package.json and package-lock.json SHA-256 checks | Both OK; unchanged |
+| Frontend typecheck | PASS |
+| Frontend tests | 10 passed, 0 failed |
+| Frontend production build | PASS |
+| Offline source boundary guard | PASS |
+| Tests and Ruff | SUCCESS |
+| Ruff lint / formatting | PASS / PASS (216 files) |
+| Python offline tests | 5489 passed, 2528 warnings; 317.87 seconds |
+
+These results were read from job status and logs, not inferred from local tests.
+This documentation-only follow-up leaves workflow/application bytes unchanged;
+its refreshed PR HEAD and repeat run are verified separately in the PR delivery
+record. The new job closes frontend install/typecheck/test/build CI coverage, not
+independent browser automation or independent workflow acceptance. Targeted review
+of the amended workflow remains required before human merge.
+
+
 At this pre-push documentation snapshot, the amended GitHub job has not yet run;
 its success is not inferred from local checks. Actual refreshed PR HEAD, workflow
 run link, both job conclusions, install/hash checks and frontend steps will be

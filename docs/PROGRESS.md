@@ -6059,3 +6059,20 @@ The amended workflow requires targeted review before human merge; no independent
 acceptance or audit upgrade is claimed. Independent browser automation remains
 NOT VERIFIED and the LOW overlay/CSP limitation remains nonblocking. No new PR,
 merge, auto-merge, other-worktree or stash operation is authorized/performed here.
+
+
+#### Stage 1G actual GitHub results
+
+CI #88 (`43361893063`) completed SUCCESS for
+`d33e6ecf5999d251c0d2f8cb495eae4be8116878`. Frontend verification passed on
+Ubuntu 24.04 / Node v24.22.2: clean locked install (25 packages, scripts disabled),
+both manifest hashes unchanged, typecheck, 10 tests, production build and offline
+guard. Tests and Ruff also succeeded: 5489 Python tests passed with 2528 warnings;
+both Ruff checks passed. Job logs confirm the correct PR temporary merge/base.
+
+This docs-only follow-up records actual remote evidence in Dashboard verification
+and README, distinct from prior local checks and Python-only CI #87. It changes no
+workflow or application logic. Its refreshed HEAD will receive a repeat CI run;
+actual final results are reported on PR #51. Targeted review of the amended
+workflow remains mandatory before human merge; no independent acceptance,
+browser-automation coverage, merge or auto-merge is claimed.

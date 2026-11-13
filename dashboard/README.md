@@ -89,8 +89,9 @@ External Actions are fixed to full commit SHAs; cache/auth configuration is not
 added. See `VERIFICATION.md` for developer pin review and local checks.
 
 Prior local frontend results and prior Python-only CI #87 are historical evidence;
-actual amended-run conclusions are recorded on PR #51 after the refreshed HEAD
-runs. No remote pass is claimed before execution. This workflow amendment requires
+CI #88 actually passed both jobs, including clean frontend installation, manifest
+hash checks, typecheck, 10 tests, build and the offline guard. Detailed remote
+evidence is in `VERIFICATION.md`; latest HEAD/run status is recorded on PR #51. This workflow amendment requires
 targeted review before human merge and has no independent acceptance claim.
 
 ## Stage 1E verification and lock provenance (historical)
