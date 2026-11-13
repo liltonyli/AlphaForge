@@ -124,7 +124,7 @@ def test_partial_writes_complete_exact_hello_and_approved_bytes_only():
     conn.expect("startApi", packet)
     assert conn.sendMsg(packet) == len(packet)
     assert bytes(peer.sent) == owner.api_hello + packet
-    assert conn.writes["startApi"][1]
+    assert conn.writes["startApi"].completed_record is not None
     with pytest.raises(ObservationError, match="unapproved_packet"):
         conn.sendMsg(frame(b"3\0placeOrder\0"))
     assert not problems
@@ -140,7 +140,7 @@ def test_invalid_write_results_are_retained_without_success(bad_send):
     with pytest.raises(ObservationError, match="short_write_failure"):
         conn.sendMsg(owner.api_hello)
     assert "wire_write_failed" in problems
-    assert not conn.writes["api_hello"][1]
+    assert conn.writes["api_hello"].completed_record is None
     record = owner.trace.records[-1]
     assert not record.complete and record.written_bytes == 0
     conn.disconnect()

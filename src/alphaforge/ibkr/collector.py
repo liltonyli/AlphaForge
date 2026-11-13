@@ -253,7 +253,7 @@ class PaperReadOnlyCollector:
     def _check(self) -> Observation:
         raw = self._bridge.observation()
         provisional = {"missing_next_valid_id", "reducer:incomplete_stream"}
-        if self._handshake_only and self._bridge._active_packet is not None:
+        if self._bridge._active_packet is not None:
             provisional.add("bootstrap_pair_pending")
         for problem in raw.problems:
             if problem not in provisional:
@@ -288,8 +288,8 @@ class PaperReadOnlyCollector:
         """Synthetic ingress. Original arguments are captured before any checks.
 
         Callback names are the actual EWrapper names, not normalized aliases.
-        Unknown/protobuf/account-bearing observations remain evidence and block
-        completion. A stale route cannot add projected facts to this generation.
+        Unsupported observations remain evidence and block completion. Protobuf
+        pairs require an owned wire opt-in; a stale route adds no projected facts.
         """
         with self._lock:
             self._bridge.receive(generation, name, *args, **kwargs)
@@ -298,7 +298,7 @@ class PaperReadOnlyCollector:
                 self._invalidate("callback_before_start", raw)
             if self._faults:
                 return
-            if self._handshake_only and name in self._bridge._bootstrap_types:
+            if name in self._bridge._bootstrap_types:
                 return  # Provisional evidence; only its validated classic half routes.
             # Only request-routing fields are inspected here. No order/financial
             # validation, event folding or callback reordering occurs here.
@@ -400,6 +400,8 @@ class PaperReadOnlyCollector:
                         capture.received_ns,
                         capture.name,
                         capture.problem,
+                        capture.packet_id,
+                        capture.message_id,
                     ),
                     separators=(",", ":"),
                 ).encode()

@@ -1,7 +1,7 @@
-"""Disabled Paper wire integration; activation must be reviewed separately.
+"""Default-inert Paper wire substrate; explicit operator gates own activation.
 
 Uses official SDK connect/reader/encoders/decoder, with owned bounded I/O.
-There is no public activation issuer, connection flag, CLI or environment switch.
+This raw adapter has no public activation flag or environment switch.
 Supplied Python SDK classes are trusted; this is not an OS security sandbox.
 """
 
@@ -15,6 +15,7 @@ from time import monotonic_ns
 from types import FunctionType, MethodType, SimpleNamespace
 from typing import Literal
 
+from alphaforge.ibkr.bootstrap import PAIRS
 from alphaforge.ibkr.collector import CollectorConfig, CollectorReport
 from alphaforge.ibkr.observations import ObservationError, require
 from alphaforge.ibkr.runtime import Dispatch, ReadOnlyRuntimeAdapter
@@ -44,6 +45,18 @@ def _bound(function: Callable, **overrides: object) -> Callable:
     )
     result.__kwdefaults__ = function.__kwdefaults__
     return result
+
+
+def _consuming_process(original: Callable) -> Callable:
+    """Reuse SDK parsing, but require exhaustion of its actual field iterator."""
+
+    def checked(decoder, fields):
+        fields = iter(fields)
+        original(decoder, fields)
+        end = object()
+        require(next(fields, end) is end, "wire_classic_trailing_fields")
+
+    return checked
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +148,7 @@ class _WireBoundary(OfflineSDKBoundary):
         self.connection: FramedConnection | None = None
         self.closing = False
         self.connecting = False
+        self._decoding = False
         self.problems: set[str] = set()
         self.queue = _PacketQueue(self)
         self.reader = None
@@ -220,6 +234,8 @@ class _WireBoundary(OfflineSDKBoundary):
                 entry = copy(original)
                 if original.processMeth is not None:
                     entry.processMeth = methods[original.processMeth.__name__]
+                    if table == "msgId2handleInfo":
+                        entry.processMeth = _consuming_process(entry.processMeth)
                 entries[key] = entry
             methods[table] = entries
         return type("QuietOfficialDecoder", (native,), methods)(wrapper, version)
@@ -238,6 +254,8 @@ class _WireBoundary(OfflineSDKBoundary):
         self.connection.sendMsg(packet)
 
     def invoke(self, operation: str, args: tuple = ()) -> None:
+        if self._decoding and operation not in {"cancelAccountSummary", "cancelPositions"}:
+            self._deny("wire_dispatch_during_decode")
         if operation != "startApi":
             super().invoke(operation, args)
             return
@@ -284,12 +302,26 @@ class _WireBoundary(OfflineSDKBoundary):
         return message_id, payload
 
     def decode(self, packet: Packet) -> None:
-        message_id, payload = self._message(packet)
-        if message_id > 200:
-            self._client.decoder.processProtoBuf(payload, message_id - 200)
-        else:
-            require(payload.endswith(b"\0"), "wire_field_termination")
-            self._client.decoder.interpret(self.sdk.comm.read_fields(payload), message_id)
+        require(not self._decoding, "wire_decode_overlap")
+        self._decoding = True
+        try:
+            message_id, payload = self._message(packet)
+            if message_id > 200:
+                self._client.decoder.processProtoBuf(payload, message_id - 200)
+            else:
+                require(payload.endswith(b"\0"), "wire_field_termination")
+                fields = self.sdk.comm.read_fields(payload)
+                decoder = self._client.decoder
+                handler = decoder.msgId2handleInfo.get(message_id)
+                if handler is not None and handler.wrapperMeth is not None:
+                    require(
+                        handler.wrapperParams is not None
+                        and len(fields) == len(handler.wrapperParams),
+                        "wire_classic_field_count",
+                    )
+                decoder.interpret(fields, message_id)
+        finally:
+            self._decoding = False
 
     def close(self) -> None:
         self._closed = True  # Fence encoder entry before any external close work.
@@ -355,6 +387,18 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
     def start_offline(self) -> None:
         raise ObservationError("wire_activation_required")
 
+    def _make_wrapper(self) -> object:
+        self._collector._bridge._enable_bootstrap(
+            self._wrapper_type, snapshot=self._activation_purpose == "snapshot"
+        )
+        return super()._make_wrapper()
+
+    def _drain(self) -> None:
+        # Callback routing can prepare intents, but a packet is the atomic
+        # validation boundary. Reentrant receive/poll cannot emit acquisition.
+        if self._packet_inflight is None:
+            super()._drain()
+
     def _start_with_activation(self, activation: _Activation) -> None:
         require(
             type(activation) is _Activation and self._activation is None, "wire_activation_required"
@@ -387,6 +431,7 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
             )
             if self._packet_inflight is None and not lifecycle:
                 self._faults.add("callback_without_wire_packet")
+            canonical = PAIRS[name][1] if type(name) is str and name in PAIRS else name
             required = (
                 {
                     "nextValidId": "startApi",
@@ -398,17 +443,17 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                     "openOrder": "reqAllOpenOrders",
                     "orderStatus": "reqAllOpenOrders",
                     "openOrderEnd": "reqAllOpenOrders",
-                }.get(name)
-                if type(name) is str
+                }.get(canonical)
+                if type(canonical) is str
                 else None
             )
             if required is not None:
                 write = port.connection.writes.get(required) if port.connection else None
                 if (
                     write is None
-                    or not write[1]
+                    or write.completed_record is None
                     or self._packet_inflight is None
-                    or self._packet_inflight.first_record <= write[0]
+                    or self._packet_inflight.first_record <= write.completed_record
                 ):
                     self._faults.add("callback_without_acquired_request_window")
         super().receive(generation, name, *args, **kwargs)
@@ -441,12 +486,18 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                             raise
                     finally:
                         self._packet_inflight = None
+                    self._drain()
                     if self._finished:
                         break
             return self.poll()
 
     def _decode_packet(self, packet: Packet) -> None:
-        self._port.decode(packet)
+        bridge = self._collector._bridge
+        bridge._begin_packet(self._port._message(packet)[0])
+        try:
+            self._port.decode(packet)
+        finally:
+            bridge._end_packet()
 
     def poll(self) -> WireReport:
         with self._lock:

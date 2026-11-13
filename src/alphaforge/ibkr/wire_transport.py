@@ -1,6 +1,6 @@
-"""Bounded framed I/O for the private, not-yet-activated Paper wire path.
+"""Bounded framed I/O behind explicit, single-use Paper operator activation.
 
-Socket code is real, but no reviewed activation issuer is shipped. Controlled
+Socket code is real; operator gates own exact authorization. Controlled
 tests supply socket-shaped objects under OS/Python network denial. This module
 does not authenticate Paper and is not a sandbox for hostile Python.
 """
@@ -9,10 +9,11 @@ import hashlib
 import json
 import socket
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from threading import RLock
+from threading import Condition, RLock, get_ident
 from typing import Literal
 
 from alphaforge.ibkr.collector import CollectorConfig
@@ -28,9 +29,9 @@ def _scope(config: CollectorConfig) -> str:
 
 
 class _Activation:
-    """Private handoff for a future independently reviewed operator authority.
+    """Private handoff for the explicit operator gates.
 
-    No public issuer, CLI or environment activation exists. The seal is an API
+    No flag or environment variable supplies approval. The seal is an API
     boundary, not cryptographic identity or containment of arbitrary Python.
     """
 
@@ -51,7 +52,7 @@ class _Activation:
         )
         require(
             (purpose == "snapshot" and generation is None)
-            or (purpose == "handshake_only" and type(generation) is int and generation > 0),
+            or (type(generation) is int and generation > 0),
             "wire_activation_generation",
         )
         if test_factory is None:
@@ -95,8 +96,8 @@ class _Activation:
             result = self._factory()
             require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
             return result
-        # Reachable only from a future reviewed private activation issuer. Tests
-        # never take this branch; no caller flags/environment can enable it.
+        # Only an operator gate issues a production handoff. Offline verification
+        # substitutes this module's constructor; it never opens a real socket.
         return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
@@ -198,6 +199,12 @@ class Packet:
     last_record: int
 
 
+@dataclass(frozen=True, slots=True)
+class WriteReceipt:
+    begin_record: int
+    completed_record: int | None
+
+
 class FramedConnection:
     """Exactly one bounded frame per recvMsg; never drop handshake remainder."""
 
@@ -213,8 +220,45 @@ class FramedConnection:
         self._negotiated = False
         self._pending: tuple[str, bytes] | None = None
         self.last_packet: Packet | None = None
-        self.writes: dict[str, tuple[int, bool]] = {}
-        self._write_lock = RLock()
+        self.writes: dict[str, WriteReceipt] = {}
+        # Socket send/recv AND their evidence commits share one ordering fence.
+        # A recv return cannot be recorded after a concurrent write completion.
+        self._io_condition = Condition(RLock())
+        self._io_owner: int | None = None
+        self._io_depth = 0
+        self._writers_waiting = 0
+
+    @contextmanager
+    def _ordered_io(self, *, writing: bool, cleanup: bool = False) -> Iterator[None]:
+        """Serialize socket calls with evidence; waiting writers precede new reads.
+
+        The reader's bounded recv cannot starve a queued request. Reentrancy is
+        retained for controlled fake callbacks; their early ingress still has
+        a sequence below completion and can never obtain a valid request window.
+        """
+        identity = get_ident()
+        with self._io_condition:
+            if writing:
+                self._writers_waiting += 1
+            try:
+                while self._io_owner not in {None, identity} or (
+                    self._io_owner is None and not writing and self._writers_waiting
+                ):
+                    self._io_condition.wait(timeout=min(0.05, self._remaining(cleanup=cleanup)))
+                self._io_owner = identity
+                self._io_depth += 1
+            finally:
+                if writing:
+                    self._writers_waiting -= 1
+                self._io_condition.notify_all()
+        try:
+            yield
+        finally:
+            with self._io_condition:
+                self._io_depth -= 1
+                if self._io_depth == 0:
+                    self._io_owner = None
+                self._io_condition.notify_all()
 
     def _lifecycle(self, operation: str, *, complete: bool = True) -> bool:
         """Optional owned evidence hook; its failure must never prevent close."""
@@ -286,7 +330,11 @@ class FramedConnection:
         self._pending = operation, packet
 
     def sendMsg(self, packet: bytes) -> int:
-        with self._write_lock:
+        cleanup = self._pending is not None and self._pending[0] in {
+            "cancelAccountSummary",
+            "cancelPositions",
+        }
+        with self._ordered_io(writing=True, cleanup=cleanup):
             require(type(packet) is bytes and self.isConnected(), "wire_not_connected")
             if not self._hello:
                 require(packet == self.owner.api_hello, "wire_api_hello_denied")
@@ -301,8 +349,8 @@ class FramedConnection:
                 self._pending = None
             cleanup = operation in {"cancelAccountSummary", "cancelPositions"}
             written = 0
-            # A begin record establishes an acquisition window, not proof that
-            # TWS caused a response. Completion/partial writes remain distinct.
+            # Only a demonstrably completed write establishes the lower bound
+            # for later acquisition. Neither record proves broker causality.
             begin = self.owner.trace.add("write_begin", operation, b"")
             try:
                 while written < len(packet):
@@ -314,11 +362,11 @@ class FramedConnection:
                     )
                     written += n
                 self._remaining(cleanup=cleanup)
-                self.owner.trace.add("outbound", operation, packet, written=written)
-                self.writes[operation] = begin, True
+                completed = self.owner.trace.add("outbound", operation, packet, written=written)
+                self.writes[operation] = WriteReceipt(begin, completed)
                 return written
             except BaseException as exc:
-                self.writes[operation] = begin, False
+                self.writes[operation] = WriteReceipt(begin, None)
                 self._failure(exc, "wire_write_failed")
                 self.owner.trace.add("outbound", operation, packet, written=written, complete=False)
                 raise
@@ -364,27 +412,28 @@ class FramedConnection:
     def recvMsg(self) -> bytes:
         try:
             while self.isConnected():
-                self._remaining()
-                packet = self._packet()
-                if packet is not None:
-                    return packet
-                self._socket.settimeout(min(0.05, self._remaining()))
-                try:
-                    chunk = self._socket.recv(4096)
-                except TimeoutError:
-                    continue
-                require(type(chunk) is bytes and len(chunk) <= 4096, "wire_read_shape")
-                if not chunk:
-                    if not self.owner.closing:
-                        self.owner.fail(
-                            "wire_truncated_frame" if self._buffer else "wire_peer_closed"
-                        )
-                    self.disconnect()
-                    return b""
-                mark = self.owner.trace.add("inbound", "raw_receive", chunk)
-                self._buffer.extend(chunk)
-                require(len(self._buffer) <= 69_636, "wire_buffer_bound")
-                self._segments.append((len(chunk), mark))
+                with self._ordered_io(writing=False):
+                    self._remaining()
+                    packet = self._packet()
+                    if packet is not None:
+                        return packet
+                    self._socket.settimeout(min(0.05, self._remaining()))
+                    try:
+                        chunk = self._socket.recv(4096)
+                    except TimeoutError:
+                        continue
+                    require(type(chunk) is bytes and len(chunk) <= 4096, "wire_read_shape")
+                    if not chunk:
+                        if not self.owner.closing:
+                            self.owner.fail(
+                                "wire_truncated_frame" if self._buffer else "wire_peer_closed"
+                            )
+                        self.disconnect()
+                        return b""
+                    mark = self.owner.trace.add("inbound", "raw_receive", chunk)
+                    self._buffer.extend(chunk)
+                    require(len(self._buffer) <= 69_636, "wire_buffer_bound")
+                    self._segments.append((len(chunk), mark))
             return b""
         except BaseException as exc:
             if not self.owner.closing:

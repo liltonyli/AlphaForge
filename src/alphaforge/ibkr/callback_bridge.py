@@ -18,7 +18,7 @@ from typing import Literal
 
 from alphaforge.ibkr import observations as obs
 from alphaforge.ibkr.bootstrap import (
-    BOOTSTRAP,
+    PAIRS,
     ProtobufEvidence,
     bind_bootstrap,
     bootstrap_fields,
@@ -157,7 +157,7 @@ def _encode(value: object, limit: int) -> bytes:
                 emit(",")
                 visit(child, depth + 1)
         elif kind.__module__.endswith("_pb2"):
-            # Presence-preserving source; only the handshake opt-in checks known pairs.
+            # Presence-preserving source; only an owned wire opt-in checks known pairs.
             if item.ByteSize() * 2 > limit - len(output):
                 raise _SourceBound
             string("protobuf")
@@ -313,10 +313,10 @@ class CallbackBridge:
         self._active_packet: tuple[int, int] | None = None
         self._packet_count = 0
 
-    def _enable_bootstrap(self, wrapper_type: type) -> None:
+    def _enable_bootstrap(self, wrapper_type: type, *, snapshot: bool = False) -> None:
         with self._lock:
             obs.require(not self._captures and not self._bootstrap_types, "bootstrap_already_used")
-            self._bootstrap_types = bootstrap_types(wrapper_type)
+            self._bootstrap_types = bootstrap_types(wrapper_type, snapshot=snapshot)
 
     def _begin_packet(self, message_id: int) -> None:
         with self._lock:
@@ -417,7 +417,7 @@ class CallbackBridge:
                     continue
                 try:
                     if capture.name in self._bootstrap_types:
-                        wire_id, classic, _, _, _ = BOOTSTRAP[capture.name]
+                        wire_id, classic, _, _, _ = PAIRS[capture.name]
                         obs.require(
                             capture.packet_id is not None and capture.message_id == wire_id,
                             "bootstrap_packet_mismatch",
@@ -442,17 +442,25 @@ class CallbackBridge:
                             "bootstrap_pair_mismatch",
                         )
                         fields = _fields(capture.name, capture.source)
-                        obs.require(
-                            fields.keys() == expected.keys()
-                            and all(
-                                type(fields[k]) is type(v) and fields[k] == v
-                                for k, v in expected.items()
-                            ),
-                            "bootstrap_representation_conflict",
-                        )
+                        for key, value in expected.items():
+                            path = key.split(".")
+                            actual = fields[path[0]]
+                            for attribute in path[1:]:
+                                actual = getattr(actual, attribute)
+                            same = type(actual) is type(value) and actual == value
+                            if same and type(value) is Decimal:
+                                same = actual.as_tuple() == value.as_tuple()
+                            elif same and type(value) is float:
+                                same = actual.hex() == value.hex()
+                            obs.require(
+                                same,
+                                "bootstrap_representation_conflict",
+                            )
                         paired.add(proto.packet_id)
                         pending = None
-                    elif self._bootstrap_types and capture.message_id in {209, 215, 204}:
+                    elif self._bootstrap_types and capture.message_id in {
+                        PAIRS[name][0] for name in self._bootstrap_types
+                    }:
                         obs.require(
                             capture.name == "connectionClosed", "bootstrap_unpaired_callback"
                         )

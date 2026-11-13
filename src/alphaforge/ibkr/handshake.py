@@ -16,7 +16,7 @@ from alphaforge.ibkr.collector import CollectorConfig, CollectorReport, PaperRea
 from alphaforge.ibkr.observations import ObservationError, integer, require, text
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, SDKBindings, WireReport, _WireBoundary
-from alphaforge.ibkr.wire_transport import Packet, _Activation, _controlled_activation, _scope
+from alphaforge.ibkr.wire_transport import _Activation, _controlled_activation, _scope
 
 type SettingEvidence = Literal["OPERATOR_ATTESTED", "UNKNOWN", "BLOCKED"]
 _APPROVAL_SEAL = object()
@@ -81,6 +81,7 @@ class _HandshakeApproval:
         issued_ns: int,
         expires_ns: int,
         lease_epoch: str | None = None,
+        purpose: Literal["handshake_only", "snapshot"] = "handshake_only",
     ) -> None:
         require(seal is _APPROVAL_SEAL, "handshake_approval_required")
         require(operator_approved is True, "explicit_operator_approval_required")
@@ -88,6 +89,10 @@ class _HandshakeApproval:
         integer(generation, 1)
         preflight._validate(config, datetime.now(UTC))
         require(type(activation) is _Activation, "handshake_activation_required")
+        require(
+            purpose in {"handshake_only", "snapshot"} and activation._purpose == purpose,
+            "approval_purpose_mismatch",
+        )
         require(
             type(issued_ns) is int
             and type(expires_ns) is int
@@ -99,9 +104,12 @@ class _HandshakeApproval:
         self._issued, self._expires = issued_ns, expires_ns
         self._pid, self._used, self._epoch = os.getpid(), False, None
         self._expected_epoch = lease_epoch
+        self._purpose = purpose
         self._lock = RLock()
 
-    def _claim(self, config: CollectorConfig, generation: int, now: int) -> None:
+    def _claim(
+        self, config: CollectorConfig, generation: int, now: int, *, purpose: str = "handshake_only"
+    ) -> None:
         with self._lock:
             require(not self._used, "handshake_approval_reused")
             self._used = True  # A failed claim/lease/start never grants a retry.
@@ -111,6 +119,7 @@ class _HandshakeApproval:
                 and self._generation == generation,
                 "handshake_approval_owner",
             )
+            require(self._purpose == purpose, "approval_purpose_mismatch")
             require(
                 type(now) is int and self._issued <= now < self._expires,
                 "handshake_approval_expired_or_clock",
@@ -127,14 +136,15 @@ class _HandshakeApproval:
             )
             self._epoch = lease.epoch
 
-    def _check(self, lease: LocalClientLease, now: int) -> None:
+    def _check(self, lease: LocalClientLease, now: int, *, cleanup: bool = False) -> None:
         lease.check()
         require(
             os.getpid() == self._pid and self._used and lease.epoch == self._epoch,
             "handshake_approval_owner",
         )
         require(
-            type(now) is int and self._issued <= now < self._expires,
+            type(now) is int
+            and self._issued <= now < self._expires + (250_000_000 if cleanup else 0),
             "handshake_approval_expired_or_clock",
         )
 
@@ -214,18 +224,6 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
         self, config: CollectorConfig, clock: Callable[[], int]
     ) -> PaperReadOnlyCollector:
         return PaperReadOnlyCollector(config, clock=clock, handshake_only=True)
-
-    def _make_wrapper(self) -> object:
-        self._collector._bridge._enable_bootstrap(self._wrapper_type)
-        return super()._make_wrapper()
-
-    def _decode_packet(self, packet: Packet) -> None:
-        bridge = self._collector._bridge
-        bridge._begin_packet(self._port._message(packet)[0])
-        try:
-            super()._decode_packet(packet)
-        finally:
-            bridge._end_packet()
 
     def _start_with_activation(self, activation: _Activation) -> None:
         raise ObservationError("handshake_operator_approval_required")

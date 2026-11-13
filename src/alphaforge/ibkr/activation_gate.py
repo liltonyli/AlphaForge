@@ -29,13 +29,13 @@ from alphaforge.ibkr.handshake import (
 from alphaforge.ibkr.observations import ObservationError, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.sdk_source import SOURCE_HASH, stage_sdk
-from alphaforge.ibkr.wire import SDKBindings
+from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, SDKBindings
 from alphaforge.ibkr.wire_transport import _SEAL, _Activation, _scope
 
 OPERATION = "ibkr_paper_handshake_only"
 # A failed physical close must retain strong ownership while this process lives.
 # The CLI stops here for operator intervention; it never retries/unlocks the run.
-_RETAINED: list[PaperHandshakeOnlyAdapter] = []
+_RETAINED: list[PaperReadOnlyWireAdapter] = []
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
@@ -95,7 +95,7 @@ def _parse(data: bytes) -> tuple[CollectorConfig, OperatorPreflight]:
     return config, preflight
 
 
-def _raw(adapter: PaperHandshakeOnlyAdapter) -> dict:
+def _raw(adapter: PaperReadOnlyWireAdapter) -> dict:
     observation = adapter._collector._bridge.observation()
     port = adapter._port
     return {
@@ -105,7 +105,7 @@ def _raw(adapter: PaperHandshakeOnlyAdapter) -> dict:
     }
 
 
-def _account_match(adapter: PaperHandshakeOnlyAdapter) -> str:
+def _account_match(adapter: PaperReadOnlyWireAdapter) -> str:
     matches = []
     for capture in adapter._collector._bridge.observation().captures:
         if capture.name == "managedAccounts" and capture.generation == adapter.generation:
@@ -265,10 +265,13 @@ def _hold_unfenced(terminal: OperatorTerminal) -> None:
             continue
 
 
-def main(argv: list[str] | None = None) -> int:
+def _launch_gate(
+    argv: list[str] | None, *, runner: Callable, description: str, success_status: str
+) -> int:
+    """Shared production CLI: real terminal, pinned SDK, private evidence, fence hold."""
     terminal = evidence = None
     try:
-        parser = _Parser(description="One explicitly approved IBKR Paper handshake only")
+        parser = _Parser(description=description)
         parser.add_argument("--preflight", type=Path, required=True)
         parser.add_argument("--sdk-source", type=Path, required=True)
         parser.add_argument("--evidence-dir", type=Path, required=True)
@@ -278,9 +281,9 @@ def main(argv: list[str] | None = None) -> int:
         attempt = uuid.uuid4().hex
         evidence = PrivateEvidence(args.evidence_dir, attempt)
         with stage_sdk(args.sdk_source) as sdk:
-            result = _run_gate(data, sdk, terminal, evidence, attempt)
+            result = runner(data, sdk, terminal, evidence, attempt)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "OBSERVED" else 1
+        return 0 if result["status"] == success_status else 1
     except (Exception, KeyboardInterrupt):
         failure = {
             "status": "BLOCKED",
@@ -304,6 +307,15 @@ def main(argv: list[str] | None = None) -> int:
             evidence.close()
         if terminal is not None:
             terminal.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    return _launch_gate(
+        argv,
+        runner=_run_gate,
+        description="One explicitly approved IBKR Paper handshake only",
+        success_status="OBSERVED",
+    )
 
 
 if __name__ == "__main__":
