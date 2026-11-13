@@ -1,7 +1,7 @@
-"""Disabled Paper wire integration; activation must be reviewed separately.
+"""Default-inert Paper wire substrate; explicit operator gates own activation.
 
 Uses official SDK connect/reader/encoders/decoder, with owned bounded I/O.
-There is no public activation issuer, connection flag, CLI or environment switch.
+This raw adapter has no public activation flag or environment switch.
 Supplied Python SDK classes are trusted; this is not an OS security sandbox.
 """
 

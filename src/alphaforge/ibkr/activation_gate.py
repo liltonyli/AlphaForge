@@ -265,10 +265,13 @@ def _hold_unfenced(terminal: OperatorTerminal) -> None:
             continue
 
 
-def main(argv: list[str] | None = None) -> int:
+def _launch_gate(
+    argv: list[str] | None, *, runner: Callable, description: str, success_status: str
+) -> int:
+    """Shared production CLI: real terminal, pinned SDK, private evidence, fence hold."""
     terminal = evidence = None
     try:
-        parser = _Parser(description="One explicitly approved IBKR Paper handshake only")
+        parser = _Parser(description=description)
         parser.add_argument("--preflight", type=Path, required=True)
         parser.add_argument("--sdk-source", type=Path, required=True)
         parser.add_argument("--evidence-dir", type=Path, required=True)
@@ -278,9 +281,9 @@ def main(argv: list[str] | None = None) -> int:
         attempt = uuid.uuid4().hex
         evidence = PrivateEvidence(args.evidence_dir, attempt)
         with stage_sdk(args.sdk_source) as sdk:
-            result = _run_gate(data, sdk, terminal, evidence, attempt)
+            result = runner(data, sdk, terminal, evidence, attempt)
         print(json.dumps(result, sort_keys=True))
-        return 0 if result["status"] == "OBSERVED" else 1
+        return 0 if result["status"] == success_status else 1
     except (Exception, KeyboardInterrupt):
         failure = {
             "status": "BLOCKED",
@@ -304,6 +307,15 @@ def main(argv: list[str] | None = None) -> int:
             evidence.close()
         if terminal is not None:
             terminal.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    return _launch_gate(
+        argv,
+        runner=_run_gate,
+        description="One explicitly approved IBKR Paper handshake only",
+        success_status="OBSERVED",
+    )
 
 
 if __name__ == "__main__":

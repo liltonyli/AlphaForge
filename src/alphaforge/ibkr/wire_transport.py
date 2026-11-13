@@ -1,6 +1,6 @@
-"""Bounded framed I/O for the private, not-yet-activated Paper wire path.
+"""Bounded framed I/O behind explicit, single-use Paper operator activation.
 
-Socket code is real, but no reviewed activation issuer is shipped. Controlled
+Socket code is real; operator gates own exact authorization. Controlled
 tests supply socket-shaped objects under OS/Python network denial. This module
 does not authenticate Paper and is not a sandbox for hostile Python.
 """
@@ -29,9 +29,9 @@ def _scope(config: CollectorConfig) -> str:
 
 
 class _Activation:
-    """Private handoff for a future independently reviewed operator authority.
+    """Private handoff for the explicit operator gates.
 
-    No public issuer, CLI or environment activation exists. The seal is an API
+    No flag or environment variable supplies approval. The seal is an API
     boundary, not cryptographic identity or containment of arbitrary Python.
     """
 
@@ -96,8 +96,8 @@ class _Activation:
             result = self._factory()
             require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
             return result
-        # Reachable only from a future reviewed private activation issuer. Tests
-        # never take this branch; no caller flags/environment can enable it.
+        # Only an operator gate issues a production handoff. Offline verification
+        # substitutes this module's constructor; it never opens a real socket.
         return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 

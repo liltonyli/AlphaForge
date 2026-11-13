@@ -1,4 +1,11 @@
-# IBKR Paper scoped read-only acquisition V1 — offline only
+# IBKR Paper scoped read-only acquisition V1 — rejected offline candidate history
+
+This document describes rejected candidate
+`9394f7dd32894942ff5d94b3149d193f60344ce3`, which received Security Acceptance
+FAIL, PR DELIVERY NO-GO and Real Scoped Acquisition NO-GO. The current remediation
+contract, production entry and verification are documented in
+`IBKR_SCOPED_REMEDIATION_V1.md`. Historical statements below do not describe the
+remediated entry or constitute approval.
 
 Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`.
 Branch: `feature/ibkr-paper-scoped-readonly-acquisition-v1`.

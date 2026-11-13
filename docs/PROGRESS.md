@@ -1,5 +1,110 @@
 # Progress
 
+## Scoped acquisition B1 entry and final targeted remediation (2026-11-12)
+
+Original Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`.
+Rejected candidate: `9394f7dd32894942ff5d94b3149d193f60344ce3`.
+First remediation commit: `58e7ef2ff5dcabc63b3a18292827ebd8741a5b0f`.
+Branch/worktree remain `feature/ibkr-paper-scoped-readonly-acquisition-v1` /
+`../AlphaForge-ibkr-scoped-ro`. The exact final HEAD is delivered in the local
+audit manifest and handoff after committing this record. The rejected candidate's
+Security Acceptance FAIL, PR DELIVERY NO-GO and Real Scoped Acquisition NO-GO
+are acknowledged. Independent Astra High re-audit is pending; no external
+acceptance or real Scoped Acquisition/Paper Execution GO is claimed.
+
+H1 and H2 were reproduced before fixing them with the pinned official SDK and
+fake transport: both exact counterexamples incorrectly reached COMPLETE. They
+now fail closed as INCOMPLETE with original packet evidence preserved. Classic
+processors must consume their actual SDK iterator fully; signature dispatch
+requires exact field count. No new acquisition dispatch precedes complete packet
+validation. WriteReceipt separates begin/completion; provenance requires first
+ingress strictly after the complete outbound record. Bounded writer-priority
+I/O admission serializes socket operations and evidence commits, preventing
+concurrent trace-order inversion and reader starvation. No broker-side causality
+or unread kernel-arrival time is inferred.
+
+B1 is implemented through a separate production-capable default-disabled
+`tools/ibkr_scoped_once.py` entry. It reuses the existing Handshake terminal,
+private preflight/evidence writer, pinned SDK provisioning, lease/approval and
+unfenced-run hold infrastructure. Scoped JSON requires a distinct operation and
+exact bounded summary/request/client scopes. Native config validation, a fresh
+UTC preflight, hidden exact account confirmation and a fresh scoped intent-hash
+phrase are mandatory. The `snapshot` approval purpose is distinct from
+`handshake_only`; previous handshake evidence/permission cannot authorize it.
+
+Production handoff uses the existing real socket constructor only after the
+private intent and approval persist. The boundary rechecks active scope,
+clientId, purpose, generation, activation identity, evidence, lease and deadline
+at invocation/capture; uncertainty latches denial. Method/message-ID allowlists,
+serial queries/end markers, native cancels, deadlines and cleanup remain narrow.
+Reports require physical closure/native close/lifecycle evidence/lease release
+and keep Paper/Read-Only UNKNOWN, financial completeness/execution authorization
+false. Public launcher accepts no factory, approval flag or environment permit.
+The existing offline callable still requires a controlled fake factory.
+
+No real entry run occurred. Production-issuer tests substitute only the
+module-local socket constructor with a fake, exercising the original production
+activation claim/open-once path after approval. No real socket is created. Tests
+reject scope/confirmation bypass, stale approval, post-approval request/client/
+message-ID escalation, absent evidence, ambiguous callbacks and failed physical
+close; unresolved closure retains the lease and blocks another run.
+
+Final actual verification from the designated worktree, committed uv.lock and
+stable external virtualenv `/private/tmp/alphaforge-scoped-final-venv`:
+
+- Full Pytest: **5515 passed**, 2528 warnings, 180.05 seconds; zero
+  skipped/errors/failures. Shared protocol/authorization changes required it.
+- All twelve IBKR suites: **668 passed**, 2 warnings, 3.27 seconds.
+- Official SDK: remediation **8**, scoped **19**, Wire **30**, Bootstrap **20**,
+  Handshake **21**, Activation Gate **13**, Bridge **5**, Runtime **7** unittest
+  tests passed: **123 total**. Parameter subcases and earlier milestone tests are
+  not added again. Python 3.12.16, SDK 1052.1 and protobuf 7.36.2, pinned 235-file
+  SDK/setup source integrity, OS network/private-directory denial and Python
+  socket audit denial were active. All account data and peers were synthetic.
+- Ruff lint and format check passed (**222 files**); git diff --check passed.
+- Preliminary before/after and final logs/JUnit remain outside Git under
+  `/private/tmp/alphaforge-remediation-*`; the final manifest binds their hashes.
+
+At expiry the autonomous reader may already have fenced the transport. The
+timeout test now requires either an evidenced cancel or an explicit
+subscription_cleanup_failed with INCOMPLETE and physical fencing. It never
+claims cancellation success from an attempt. In-window native cancellation
+remains mandatory in positive complete-sequence tests. Warnings are retained,
+including existing calendar/NumPy deprecations and the fork warning.
+
+Changed files relative to the rejected candidate (15):
+
+- `src/alphaforge/ibkr/activation_gate.py`
+- `src/alphaforge/ibkr/handshake.py`
+- `src/alphaforge/ibkr/scoped_acquisition.py`
+- `src/alphaforge/ibkr/wire.py`
+- `src/alphaforge/ibkr/wire_transport.py`
+- `tests/test_ibkr_io_ordering.py`
+- `tests/test_ibkr_scoped_activation.py`
+- `tests/test_ibkr_scoped_acquisition.py`
+- `tests/test_ibkr_wire.py`
+- `tools/ibkr_scoped_once.py`
+- `tools/verify_ibkr_remediation.py`
+- `tools/verify_ibkr_scoped.py`
+- `docs/IBKR_SCOPED_READONLY_ACQUISITION_V1.md` (marked historical/rejected)
+- `docs/IBKR_SCOPED_REMEDIATION_V1.md`
+- `docs/PROGRESS.md`
+
+Remaining limitations: independent security re-audit is required; real TWS
+behavior, Paper authentication and Read-Only settings remain unverified. Serial
+scoped snapshots are not atomic financial views or every manual order. Trusted
+Python seams/cooperative leases are not hostile-code containment. Bounded native
+evidence is buffered until final preservation and may be lost on abrupt death
+without a successful result. These are explicit limits, not authorization to
+connect, trade or promote a GO decision. No further implementation blocker was
+identified by developer verification; independent acceptance remains outstanding.
+
+No real TWS/Broker interaction, credentials/.env/existing private evidence access,
+Paper order/Live trading, paid purchase, Risk/Kill Switch/Contract A/B/execution
+core change, push, PR or merge occurred. main and existing stashes/other worktrees
+are preserved. New spending: USD 0. Stop after local handoff for Astra High
+re-audit. See `IBKR_SCOPED_REMEDIATION_V1.md` for the current contract.
+
 ## Scoped acquisition H1/H2 protocol remediation (2026-11-12)
 
 Original Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`.

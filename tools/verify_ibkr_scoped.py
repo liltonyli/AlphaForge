@@ -186,6 +186,7 @@ def main() -> int:
                         issued_ns=100,
                         expires_ns=100 + cfg.limits.timeout_ns,
                         lease_epoch=lease.epoch,
+                        purpose="snapshot",
                     )
                     if hook:
                         receive = adapter.receive
@@ -463,7 +464,10 @@ def main() -> int:
                     clock[0] = approval._expires
                     report = self.until(adapter)
                     self.assertEqual(report.status, "INCOMPLETE")
-                    self.assertIn(263, [code for code, _ in peer.frames])
+                    # The autonomous reader may already have fenced at expiry.
+                    # Cancellation must be attempted, or its uncertainty explicit.
+                    if 263 not in [code for code, _ in peer.frames]:
+                        self.assertIn("subscription_cleanup_failed", report.problems)
                     self.assertNotIn(261, [code for code, _ in peer.frames])
                     self.assertTrue(peer.closed)
 

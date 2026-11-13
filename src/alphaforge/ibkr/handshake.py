@@ -81,6 +81,7 @@ class _HandshakeApproval:
         issued_ns: int,
         expires_ns: int,
         lease_epoch: str | None = None,
+        purpose: Literal["handshake_only", "snapshot"] = "handshake_only",
     ) -> None:
         require(seal is _APPROVAL_SEAL, "handshake_approval_required")
         require(operator_approved is True, "explicit_operator_approval_required")
@@ -88,6 +89,10 @@ class _HandshakeApproval:
         integer(generation, 1)
         preflight._validate(config, datetime.now(UTC))
         require(type(activation) is _Activation, "handshake_activation_required")
+        require(
+            purpose in {"handshake_only", "snapshot"} and activation._purpose == purpose,
+            "approval_purpose_mismatch",
+        )
         require(
             type(issued_ns) is int
             and type(expires_ns) is int
@@ -99,9 +104,12 @@ class _HandshakeApproval:
         self._issued, self._expires = issued_ns, expires_ns
         self._pid, self._used, self._epoch = os.getpid(), False, None
         self._expected_epoch = lease_epoch
+        self._purpose = purpose
         self._lock = RLock()
 
-    def _claim(self, config: CollectorConfig, generation: int, now: int) -> None:
+    def _claim(
+        self, config: CollectorConfig, generation: int, now: int, *, purpose: str = "handshake_only"
+    ) -> None:
         with self._lock:
             require(not self._used, "handshake_approval_reused")
             self._used = True  # A failed claim/lease/start never grants a retry.
@@ -111,6 +119,7 @@ class _HandshakeApproval:
                 and self._generation == generation,
                 "handshake_approval_owner",
             )
+            require(self._purpose == purpose, "approval_purpose_mismatch")
             require(
                 type(now) is int and self._issued <= now < self._expires,
                 "handshake_approval_expired_or_clock",

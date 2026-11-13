@@ -96,13 +96,14 @@ def test_scoped_handoff_requires_exact_generation_scope_and_reserved_lease(chang
         issued_ns=100,
         expires_ns=100 + CONFIG.limits.timeout_ns,
         lease_epoch="synthetic",
+        purpose="snapshot",
     )
     if change == "generation":
         approval._generation += 1
     elif change == "scope":
         adapter._config = replace(CONFIG, summary_req_id=42)
     elif change == "real_transport":
-        approval._activation._factory = None
+        approval._activation._purpose = "handshake_only"
     with pytest.raises(ObservationError):
         adapter._start_with_approval(approval, reserved_lease=None)
     assert adapter._port is None
