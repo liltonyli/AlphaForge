@@ -1,5 +1,74 @@
 # Progress
 
+## Offline IBKR execution evidence/admission contracts V1 (2026-11-13)
+
+Base: `92973e611073e55c853f72585c8a70f28d8457e2`.
+Branch: `feature/ibkr-offline-execution-evidence-admission-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-execution-foundation-v1`.
+Exact committed HEAD is supplied in the local delivery report, avoiding a
+self-referential commit hash in this record. Main and all prior worktrees/stashes
+were preserved. Local `origin/main` equals Base; no fetch or other network action
+was performed because this task expressly forbids network access. Remote
+freshness is consequently unverified.
+
+Added bounded versioned offline records for session/account identity, restrictions,
+native contracts, USD financial tags, all-client orders, local cash/fee/share
+reservations, liability cutoffs, full-candidate fees, ownership and quotations.
+Provenance separates broker observations, operator attestations, persisted local
+claims, synthetic fixtures and unsupported claims. Every node binds exact
+account/session/clientId/owner/lease/database/revision/policy and original UTC
+acquisition times. Other-contract positions/reservations require explicit absence;
+unknown is never zero. Duplicate and mismatched claims fail closed.
+
+Added pure `ibkr_paper_simulated_budget_v1` BUY/SELL consistency assessment.
+Existing runtime graph validation, Decimal bounds/context, admission vocabulary,
+fee categories, intent/limits, content hashing and risk projection are reused.
+Cap is floorCent(min(explicit budget, cash, buying power)); BUY reserves limit
+notional plus the full fee budget, SELL reserves owned shares plus the full fee
+budget without borrowing proceeds. Unsupported/missing all-fill fee or liability
+coverage cannot pass. Derived amounts stay within existing numeric bounds.
+
+All reports permanently expose execution_authorized=false, funding_admitted=false,
+identity_admitted=false, authenticated=false and trading_authorized=false.
+CONSISTENT_UNVERIFIED is only supplied-claim consistency; reports reject Boolean
+use and public JSON excludes private identifiers, source material and amounts.
+Contract A/B, Alpaca funding, risk, Kill Switch, durable execution, idempotency,
+SQLite, Bridge/Collector/Runtime/Wire and all fake-only protections are unchanged.
+No launcher, permit issuer, orders, cancellation or SDK integration was added.
+
+Actual local verification with Python 3.12.16 and the existing environment
+(no installation or lockfile change), `PYTHONPATH=src`:
+
+- `python -m pytest -q tests/test_ibkr_execution_admission.py`: **174 passed**,
+  1 dependency deprecation warning, 0.87s.
+- Affected regression command: `python -m pytest -q tests/test_ibkr*.py
+  tests/test_financial*.py tests/test_paper_spending_cap.py tests/test_paper.py
+  tests/test_fake_execution.py tests/test_durable_execution.py
+  tests/test_owner_session.py tests/test_owner_session_safety.py
+  tests/test_reconciliation.py tests/test_readiness.py`: **2263 passed**,
+  60 dependency deprecation warnings, 42.96s (includes the 174 new cases).
+- `ruff check .`: passed; `ruff format --check .`: 229 files already formatted.
+- Shared contracts were not modified; the affected regressions cover their
+  financial, risk, execution, ownership, readiness and reconciliation consumers.
+  The full unrelated suite and official SDK verifier were not rerun: no SDK or
+  shared implementation was changed by this pure offline foundation.
+
+Negative coverage includes Live/UNKNOWN sessions; exact binding mismatches;
+wrong provenance roles; incomplete/stale financials; missing liabilities;
+borrowing; unsupported/missing/insufficient fees; unresolved/duplicate orders;
+invalid balances; conflicting reservations; insufficient SELL ownership;
+unsupported contracts/orders; future/reversed clocks; expiry; version/type/size
+bounds; rounding isolation; and risk integration. Fixtures are fictional; I/O and
+execution seams are trapped in the new tests.
+
+External blockers remain: independently authenticated Paper identity, complete
+liability/ownership/borrowing evidence, an applicable reviewed IBKR fee policy,
+trusted quotation/session evidence and current authorization/revocation authority.
+Positive funding admission, Paper Execution and Live Trading remain **NO-GO**.
+Independent Astra High audit is pending; no acceptance is claimed. No credentials,
+environment secrets, historical private Broker evidence or Broker interaction
+were accessed. No push, PR or merge was performed.
+
 ## Scoped acquisition B1 entry and final targeted remediation (2026-11-12)
 
 Original Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`.
