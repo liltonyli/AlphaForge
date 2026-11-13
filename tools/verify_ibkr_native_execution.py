@@ -544,6 +544,135 @@ def main() -> int:
                 self.assertEqual(result.status, "CONSISTENT_UNVERIFIED")
                 self.assertEqual(len(result.observation.snapshot.commissions), 1)
 
+            def test_persistence_replays_official_native_sources_without_decoder_or_requests(self):
+                from datetime import UTC, datetime, timedelta
+                from decimal import Decimal
+                from tempfile import TemporaryDirectory
+
+                from alphaforge.backtesting.models import OrderRequest, Side
+                from alphaforge.ibkr.execution_evidence import Binding, Provenance, SourceKind
+                from alphaforge.ibkr.native_persistence import (
+                    NativeEvidenceJournal,
+                    NativeJournalBinding,
+                    NativeReceipt,
+                    native_source_sha256,
+                )
+                from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
+                from alphaforge.paper.models import OrderIntent
+                from alphaforge.paper.storage import StorageError
+
+                at = datetime(2026, 1, 2, 20, tzinfo=UTC)
+                for protobuf in (False, True):
+                    with self.subTest(protobuf=protobuf), TemporaryDirectory() as directory:
+                        root = Path(directory).resolve()
+                        root.chmod(0o700)
+                        owner = Binding(
+                            identity.account,
+                            "fictional-session",
+                            5,
+                            "owner",
+                            1,
+                            "lease",
+                            "database",
+                            0,
+                            "p1",
+                        )
+                        intent = OrderIntent(
+                            OrderRequest("SPY", Side.BUY, 2), Decimal(100), Decimal(1)
+                        )
+                        binding = NativeJournalBinding(
+                            1,
+                            str(root / "native.sqlite3"),
+                            owner,
+                            PreparedOrder("local-1", "client-1", "key-1", intent, at),
+                            identity,
+                            Reservation(Decimal(200), 0, Decimal(1)),
+                            Transmission.POTENTIALLY_SENT,
+                            at,
+                            at,
+                            timedelta(seconds=30),
+                        )
+                        system = self.make()
+                        self.feed(
+                            system,
+                            211 if protobuf else 11,
+                            execution_message() if protobuf else self.classic(),
+                        )
+                        self.feed(
+                            system,
+                            255 if protobuf else 55,
+                            ExecutionDetailsEnd(reqId=41) if protobuf else b"1\x0041\0",
+                        )
+
+                        def entry(number, system=system, owner=owner):
+                            native = system[0].native_observation()
+                            return NativeReceipt(
+                                1,
+                                Provenance(
+                                    1,
+                                    f"evidence-{number}",
+                                    SourceKind.SYNTHETIC,
+                                    owner,
+                                    "fictional",
+                                    native_source_sha256(native),
+                                    "1052.1",
+                                    at,
+                                    at,
+                                    at + timedelta(seconds=20),
+                                ),
+                                native,
+                                True,
+                                at,
+                                at,
+                            )
+
+                        with NativeEvidenceJournal.create(
+                            binding, policy, wrapper_type=sdk.wrapper
+                        ) as journal:
+                            before = journal.record(entry(1), evaluated_at=at)
+                            self.assertEqual(before.status, "INCOMPLETE")
+                            self.assertIsNone(before.native.fee_for("fictional.fill.01"))
+                        with NativeEvidenceJournal.open(
+                            binding, policy, wrapper_type=sdk.wrapper
+                        ) as journal:
+                            self.assertEqual(
+                                journal.report(evaluated_at=at).native.observation,
+                                before.native.observation,
+                            )
+                            self.feed(
+                                system,
+                                259 if protobuf else 59,
+                                fee_message()
+                                if protobuf
+                                else b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0",
+                            )
+                            self.feed(
+                                system,
+                                211 if protobuf else 11,
+                                execution_message() if protobuf else self.classic(),
+                            )
+                            after = journal.record(entry(2), evaluated_at=at)
+                            self.assertEqual(after.status, "CONSISTENT_UNVERIFIED")
+                            self.assertEqual(len(after.native.observation.snapshot.executions), 1)
+                            self.assertEqual(len(after.native.observation.snapshot.commissions), 1)
+                            self.assertEqual(
+                                after.native.observation.captures,
+                                system[0].native_observation().observation.captures,
+                            )
+                            self.assertEqual(after.reservation_claim, binding.reservation)
+                            self.assertFalse(after.execution_authorized)
+                            self.assertTrue(after.execution_fenced)
+                        with NativeEvidenceJournal.open(
+                            binding, policy, wrapper_type=sdk.wrapper
+                        ) as journal:
+                            self.assertEqual(
+                                journal.report(evaluated_at=at).native.observation,
+                                after.native.observation,
+                            )
+                        if protobuf:
+                            with self.assertRaises(StorageError):
+                                NativeEvidenceJournal.open(binding, policy)
+
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(NativeSDK)
         )

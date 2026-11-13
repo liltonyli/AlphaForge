@@ -1,5 +1,85 @@
 # Progress
 
+## Offline IBKR native evidence persistence and recovery V1 (2026-11-13)
+
+Verified fetched `origin/main` and clean local main at exact Base
+`8ab6f60577ebaf41048c218fea7432c5385781fe`. PR #54 is merged at that SHA;
+post-merge CI [43434492925](https://github.com/liltonyli/AlphaForge/actions/runs/43434492925)
+completed SUCCESS, including Tests and Ruff and Frontend verification. No code
+changed before this gate passed. Created independent branch/worktree
+`feature/ibkr-native-evidence-persistence-v1` /
+`/private/tmp/alphaforge-ibkr-native-persistence-v1` from this Base. Exact local
+HEAD is reported after committing; no independent review of this candidate is
+claimed. Existing stashes, worktrees and all prior branches/history are preserved.
+
+Inspected storage/replay mechanisms before production changes. The implementation
+uses an isolated evidence-only profile of unchanged StateStore schema v2, codec,
+hash chain, transaction/checkpoint validation and exclusive file lease. No SQLite
+migration or execution profile is introduced. DurableExecutionCore stays Fake-only
+and rejects this profile. Existing PreparedOrder/idempotency key, Reservation,
+Transmission, native Binding/Provenance and order identity contracts are reused.
+The unchanged OrderRecord reservation projection checks supplied minimum claims;
+the SQL orders table stays empty. This is neither a new ledger nor a reservation
+owner, and never books fills or releases funds/shares/fees.
+
+Added versioned, bounded native capture receipts with immutable one-intent and
+account/client/session/owner/lease/database/policy registration, original source
+bytes and packet/timestamp ordering, source hashes and monotonic quarantine.
+The Bridge has an additive offline import helper; it reuses the existing native
+projection, raw Classic presence checks, Protobuf/Classic pairing and Reducer.
+Default Callback Bridge, read-only acquisition, H1/M1 behavior, financial contracts,
+Risk, Kill Switch, SQLite core and idempotency implementations are unchanged.
+Exact duplicate receipts are no-ops; duplicate callbacks fold semantically while
+captures remain retained. Conflicts, corrections, stale/mismatched evidence and
+rewritten prefixes fail closed. Missing fees stay unknown, delayed fees can be
+associated, and fee finality/history coverage remain unverified.
+
+Opening replays committed sources and compares the checkpoint. Real subprocess
+exit tests before/during/after a SQLite commit demonstrate old-or-committed state;
+interrupted replay does not append application records. SQLite can retain a
+non-hot rollback sidecar until its next write; no sidecar is manually removed.
+Reservations/transmission are immutable supplied claims, retained on every restart
+and partial/unknown outcome. All reports explicitly retain execution_authorized=false,
+execution_fenced=true and recovery_required=true; no resend/rearm/permit API exists.
+Private directories/files require 0700/0600 outside Git and a stable local lease;
+public reporting omits source bodies, identities, paths and amounts.
+
+Actual verification using the existing Python 3.12.16 environment matching the
+committed uv.lock (no install or dependency changes), with PYTHONPATH=src:
+
+- `python -m pytest -q tests/test_ibkr_native_persistence.py
+  tests/test_ibkr_native_execution.py`: **133 passed**, 1 dependency warning,
+  2.11s (54 new persistence cases plus 79 native regressions).
+- `python -m pytest -q tests/test_ibkr*.py tests/test_durable_execution.py
+  tests/test_fake_execution.py tests/test_pinned_execution.py`: **1312 passed**,
+  3 dependency warnings, 11.15s.
+- Full suite, justified by adding a shared Bridge replay entry:
+  `python -m pytest -q`: **5822 passed**, 2527 dependency deprecation warnings,
+  180.91s. No failures or skips.
+- Official SDK 1052.1/protobuf 7.36.2, pinned 235-file source, isolated `python -I`,
+  fictional FakeSocket packets and socket audit denial: Native **23**, Callback
+  Bridge **5**, Runtime **7**, Bootstrap **20**, Scoped **19**, prior remediation
+  **8**, Wire **30**, Handshake-only **21**, Activation Gate **13**: **146 passed**.
+  Each verifier uses `--sdk-source <official-pythonclient>`; Handshake is invoked
+  through `tools/verify_ibkr_wire.py --handshake-only` (its helper is not a CLI).
+  Native verification includes Classic/Protobuf persistence/restart, duplicate
+  folding, delayed fees and required replay capability. H1/M1 regressions pass.
+- `ruff check .` and `ruff format --check .`: PASS (235 Python files).
+
+Limitations: local source labels/hash chains are not authenticated Broker evidence;
+UTC clocks, history coverage, Paper identity, financial completeness, ownership
+of real reservations and final fees remain unverified. No cross-file/account-wide
+idempotency, hostile-filesystem/clone protection, fill booking, reconciliation
+completion or execution recovery authorization is supplied. Invalid/uncommitted
+input cannot be claimed as durably accepted. Further financial/execution integration
+requires separate design review and authorization. Details and API boundary are in
+`IBKR_NATIVE_PERSISTENCE_RECOVERY_V1.md`.
+
+Ready for independent Astra High audit of this offline evidence milestone only.
+No real TWS connection, Broker request, order, credentials/.env or historical private
+Broker evidence access occurred. No main modification, push, PR or merge. Paper
+Execution and Live Trading remain **NO-GO**.
+
 ## Native execution M1 final single-End correction (2026-11-13)
 
 Original Base: `460f2086f03363be91969ccc4c4ab2dcd1d1f7d7`.

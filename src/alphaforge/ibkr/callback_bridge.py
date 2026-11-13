@@ -833,3 +833,104 @@ class CallbackBridge:
                 self._native_classic_fields(message_id, fields, version)
             )
         return type("ReadOnlyCallbacks", (wrapper_type,), methods)()
+
+
+def replay_native_captures(
+    policy: obs.Policy,
+    *,
+    client_id: int,
+    limits: Limits,
+    started_ns: int,
+    observed_ns: int,
+    captures: tuple[Capture, ...],
+    problems: tuple[str, ...],
+    wrapper_type: type | None = None,
+) -> NativeObservation:
+    """Replay immutable private source through the existing projection/reducer.
+
+    This is an offline claim import, never acquisition or authentication. Decoder
+    failure/packet validation findings must travel with the captures; omission is
+    not proof of validation. No SDK decoder, client or transport is invoked.
+    """
+    obs.require(type(captures) is tuple and type(problems) is tuple, "native_replay_shape")
+    bridge = CallbackBridge(policy, client_id=client_id, limits=limits, clock=lambda: started_ns)
+    obs.require(bridge._native, "native_evidence_disabled")
+    obs.require(
+        type(observed_ns) is int and started_ns <= observed_ns < 2**63, "native_replay_clock"
+    )
+    obs.require(len(captures) <= policy.max_events and len(problems) <= 128, "native_replay_bound")
+    if wrapper_type is not None:
+        bridge._enable_bootstrap(wrapper_type, snapshot=True)
+    for problem in problems:
+        obs.text(problem, 128)
+    bridge._failures.update(problems)  # Findings can only narrow the imported claim.
+    total, last_time, last_packet = 0, started_ns, 0
+    raw_packets: set[int] = set()
+    packet_codes: dict[int, int] = {}
+    for sequence, capture in enumerate(captures, 1):
+        obs.require(
+            type(capture) is Capture
+            and type(capture.sequence) is int
+            and capture.sequence == sequence,
+            "native_replay_sequence",
+        )
+        obs.require(
+            type(capture.generation) is int and abs(capture.generation) < 2**63,
+            "native_replay_generation",
+        )
+        obs.require(
+            type(capture.received_ns) is int and last_time <= capture.received_ns <= observed_ns,
+            "native_replay_clock",
+        )
+        obs.require(
+            type(capture.source) is bytes and len(capture.source) <= limits.record_bytes,
+            "native_replay_source",
+        )
+        obs.text(capture.name, 128)
+        total += len(capture.source)
+        obs.require(total <= limits.total_bytes, "native_replay_bound")
+        last_time = capture.received_ns
+        if capture.generation != policy.generation:
+            bridge._failures.add("stale_generation")
+        if capture.problem is not None:
+            obs.text(capture.problem, 128)
+            bridge._failures.add(capture.problem)
+        if capture.packet_id is None:
+            obs.require(capture.message_id is None, "native_replay_packet")
+        else:
+            obs.require(
+                type(capture.packet_id) is int
+                and last_packet <= capture.packet_id < 2**31
+                and capture.packet_id > 0,
+                "native_replay_packet",
+            )
+            obs.integer(capture.message_id, 1)
+            obs.require(
+                packet_codes.setdefault(capture.packet_id, capture.message_id)
+                == capture.message_id,
+                "native_replay_packet",
+            )
+            last_packet = capture.packet_id
+        if capture.name == "nativeClassicFields":
+            try:
+                args, kwargs = _decode(capture.source)
+                obs.require(
+                    not kwargs and len(args) == 2 and capture.packet_id not in raw_packets,
+                    "native_classic_source_packet",
+                )
+                validate_native_classic_fields(capture.message_id, args[1], args[0])
+                raw_packets.add(capture.packet_id)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                bridge._failures.add("native_replay_classic_source")
+        elif capture.name in {*NATIVE_FIELDS, "orderStatus"} and capture.message_id in {
+            3,
+            11,
+            55,
+            59,
+        }:
+            if capture.packet_id not in raw_packets:
+                bridge._failures.add("native_classic_source_missing")
+    bridge._captures = list(captures)
+    bridge._bytes, bridge._last, bridge._packet_count = total, observed_ns, last_packet
+    bridge._clock = lambda: observed_ns
+    return bridge.native_observation()

@@ -1,0 +1,629 @@
+"""Fictional native sources in isolated SQLite files; no orders or network."""
+
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+from pathlib import Path
+
+import pytest
+from test_ibkr_native_execution import IDENTITY, POLICY, fee, fill, make, send
+
+from alphaforge.backtesting.models import OrderRequest, Side
+from alphaforge.ibkr.callback_bridge import NativeObservation, replay_native_captures
+from alphaforge.ibkr.execution_evidence import Binding, Provenance, SourceKind
+from alphaforge.ibkr.native_persistence import (
+    NativeEvidenceJournal,
+    NativeJournalBinding,
+    NativeReceipt,
+    native_source_sha256,
+)
+from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
+from alphaforge.paper.models import OrderIntent
+from alphaforge.paper.storage import StorageError
+
+T = datetime(2026, 1, 2, 20, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("offline native journal attempted network or execution")
+
+    from alphaforge.paper.fake_execution import FakeExecutionAdapter
+    from alphaforge.verification import alpaca
+
+    monkeypatch.setattr(socket, "create_connection", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(alpaca, "load_credentials", forbidden)
+    for name in ("dispatch", "authorize", "set_kill_switch"):
+        monkeypatch.setattr(FakeExecutionAdapter, name, forbidden)
+
+
+@pytest.fixture
+def binding(tmp_path):
+    return registration(tmp_path)
+
+
+def registration(tmp_path):
+    tmp_path.chmod(0o700)
+    return NativeJournalBinding(
+        1,
+        str(tmp_path / "native.sqlite3"),
+        Binding(
+            IDENTITY.account, "fictional-session", 5, "owner", 1, "lease-1", "database-1", 0, "p1"
+        ),
+        PreparedOrder(
+            "intent-1",
+            "client-1",
+            "key-1",
+            OrderIntent(OrderRequest("SPY", Side.BUY, 2), D(100), D(1)),
+            T - timedelta(seconds=2),
+        ),
+        IDENTITY,
+        Reservation(D(200), 0, D(1)),
+        Transmission.POTENTIALLY_SENT,
+        T - timedelta(seconds=1),
+        T - timedelta(seconds=2),
+        timedelta(seconds=30),
+    )
+
+
+def receipt(bridge, binding, number=1, *, coverage=True, **changes):
+    native = bridge.native_observation()
+    provenance = Provenance(
+        1,
+        f"evidence-{number}",
+        SourceKind.SYNTHETIC,
+        binding.owner,
+        "fictional-captures",
+        native_source_sha256(native),
+        "1052.1",
+        binding.acquisition_started_at,
+        T,
+        T + timedelta(seconds=20),
+    )
+    return NativeReceipt(
+        1,
+        provenance,
+        native,
+        coverage,
+        binding.history_from if coverage else None,
+        T if coverage else None,
+        **changes,
+    )
+
+
+def complete_bridge():
+    bridge = make()
+    fill(bridge)
+    fee(bridge)
+    return bridge
+
+
+def assert_fenced(report, binding):
+    assert report.execution_authorized is False
+    assert report.execution_fenced and report.recovery_required
+    assert report.reservation_claim == binding.reservation
+    assert report.transmission_claim is binding.transmission_claim
+    public = report.to_json()
+    for private in (IDENTITY.account, "fictional", "key-1", "intent-1", binding.path):
+        assert private not in public
+    assert json.loads(public)["reservation_released"] is False
+    assert json.loads(public)["history_coverage_verified"] is False
+    assert json.loads(public)["fee_finality_verified"] is False
+    with pytest.raises(TypeError):
+        bool(report)
+
+
+def test_roundtrip_missing_then_delayed_commission_and_restart(binding):
+    bridge = make()
+    fill(bridge, req_id=41)
+    send(bridge, "execDetailsEnd", 41)
+    first = receipt(bridge, binding)
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        before = journal.record(first, evaluated_at=T)
+        assert before.status == "INCOMPLETE"
+        assert before.native.fee_for("fictional.fill.01") is None
+        original = before.native.observation.captures
+        assert_fenced(before, binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        replayed = journal.report(evaluated_at=T)
+        assert replayed.native.observation.captures == original
+        assert replayed.native.missing_commissions == ("fictional.fill.01",)
+        fee(bridge, value=0.0)
+        after = journal.record(receipt(bridge, binding, 2), evaluated_at=T)
+        assert after.status == "CONSISTENT_UNVERIFIED"
+        assert after.native.fee_for("fictional.fill.01").commissionAndFees == 0.0
+        assert after.native.observation.captures[: len(original)] == original
+        assert before.native.fee_for("fictional.fill.01") is None
+        assert_fenced(after, binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert journal.report(evaluated_at=T).native.observation == after.native.observation
+        assert_fenced(journal.report(evaluated_at=T), binding)
+    with sqlite3.connect(binding.path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM orders").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM journal").fetchone() == (2,)
+
+
+def test_duplicate_callbacks_and_duplicate_receipt_never_multiply_events(binding):
+    bridge = complete_bridge()
+    fill(bridge, req_id=41)
+    fee(bridge)
+    entry = receipt(bridge, binding)
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        one = journal.record(entry, evaluated_at=T)
+        two = journal.record(entry, evaluated_at=T + timedelta(seconds=1))
+        assert one.receipts == two.receipts == 1
+        assert len(two.native.observation.snapshot.executions) == 1
+        assert len(two.native.observation.snapshot.commissions) == 1
+        assert one.native.observation.captures == two.native.observation.captures
+
+
+@pytest.mark.parametrize(
+    "fault", ["exec_conflict", "order", "fee", "correction", "late_details", "duplicate_end"]
+)
+def test_quarantine_survives_restart_and_cannot_be_cleared(binding, fault):
+    bridge = complete_bridge()
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        first = receipt(bridge, binding)
+        journal.record(first, evaluated_at=T)
+        if fault == "exec_conflict":
+            fill(bridge, price=98.0)
+        elif fault == "order":
+            fill(bridge, orderId=13)
+        elif fault == "fee":
+            fee(bridge, value=0.13)
+        elif fault == "correction":
+            fill(bridge, execId="fictional.fill.02")
+        else:
+            send(bridge, "execDetailsEnd", 41)
+            if fault == "late_details":
+                fill(bridge, req_id=41)
+            else:
+                send(bridge, "execDetailsEnd", 41)
+        result = journal.record(receipt(bridge, binding, 2), evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert (
+            result.native.observation.captures[: len(first.native.observation.captures)]
+            == first.native.observation.captures
+        )
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        replayed = journal.report(evaluated_at=T)
+        assert replayed.status == "QUARANTINED"
+        assert replayed.native.observation.captures == result.native.observation.captures
+        assert_fenced(replayed, binding)
+        # A rewritten, superficially consistent prefix cannot erase the fence.
+        clean = journal.record(
+            replace(first, provenance=replace(first.provenance, evidence_id="later")),
+            evaluated_at=T,
+        )
+        assert clean.status == "QUARANTINED"
+        assert "capture_prefix_conflict" in clean.quarantine
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "identity",
+        "client",
+        "owner",
+        "session",
+        "hash",
+        "operator",
+        "stale",
+        "generation",
+        "not_sent",
+    ],
+)
+def test_untrusted_or_stale_claims_persist_only_as_quarantined(binding, fault):
+    bridge = complete_bridge()
+    if fault == "not_sent":
+        binding = replace(binding, transmission_claim=Transmission.NOT_SENT)
+    entry = receipt(bridge, binding)
+    p = entry.provenance
+    if fault in {"identity", "client", "owner", "session"}:
+        changed = {
+            "identity": {"account": "DU7654321"},
+            "client": {"client_id": 6},
+            "owner": {"owner_epoch": 2},
+            "session": {"session": "other"},
+        }[fault]
+        entry = replace(entry, provenance=replace(p, binding=replace(p.binding, **changed)))
+    elif fault == "hash":
+        entry = replace(entry, provenance=replace(p, source_sha256="0" * 64))
+    elif fault == "operator":
+        entry = replace(entry, provenance=replace(p, kind=SourceKind.OPERATOR_ATTESTED))
+    elif fault == "generation":
+        source = entry.native.observation
+        captures = (replace(source.captures[0], generation=6), *source.captures[1:])
+        native = NativeObservation(replace(source, captures=captures))
+        entry = replace(
+            entry, native=native, provenance=replace(p, source_sha256=native_source_sha256(native))
+        )
+    now = T + timedelta(seconds=31) if fault == "stale" else T
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        result = journal.record(entry, evaluated_at=now)
+        assert result.status == "QUARANTINED"
+        assert_fenced(result, binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert journal.report(evaluated_at=now).status == "QUARANTINED"
+
+
+@pytest.mark.parametrize("coverage", [None, False, "gap", "future"])
+def test_missing_history_coverage_never_releases_reservations(binding, coverage):
+    entry = receipt(complete_bridge(), binding, coverage=coverage is not None)
+    if coverage is False:
+        entry = replace(entry, history_complete=False)
+    elif coverage == "gap":
+        entry = replace(entry, covered_from=T)
+    elif coverage == "future":
+        entry = replace(entry, covered_through=T + timedelta(seconds=1))
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        result = journal.record(entry, evaluated_at=T)
+        assert result.status == ("QUARANTINED" if coverage == "future" else "INCOMPLETE")
+        assert_fenced(result, binding)
+
+
+@pytest.mark.parametrize("change", ["key", "intent", "reservation", "owner", "path", "policy"])
+def test_registration_is_immutable_and_incompatible_with_reuse(binding, change):
+    with NativeEvidenceJournal.create(binding, POLICY):
+        pass
+    candidate, policy = binding, POLICY
+    if change == "key":
+        candidate = replace(binding, prepared=replace(binding.prepared, idempotency_key="other"))
+    elif change == "intent":
+        intent = replace(binding.prepared.intent, request=OrderRequest("SPY", Side.BUY, 1))
+        candidate = replace(binding, prepared=replace(binding.prepared, intent=intent))
+    elif change == "reservation":
+        candidate = replace(binding, reservation=Reservation(D(201), 0, D(1)))
+    elif change == "owner":
+        candidate = replace(binding, owner=replace(binding.owner, owner_epoch=2))
+    elif change == "path":
+        candidate = replace(binding, path=binding.path.replace("native.sqlite3", "missing.sqlite3"))
+    else:
+        policy = replace(POLICY, generation=8)
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(candidate, policy)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert_fenced(journal.report(evaluated_at=T), binding)
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.create(binding, POLICY)
+
+
+class Crash(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_crash_boundary_has_exact_old_or_committed_receipt(binding, committed):
+    journal = NativeEvidenceJournal.create(binding, POLICY)
+    append = journal._store.append
+
+    def interrupted(*args):
+        if committed:
+            append(*args)
+        raise Crash()
+
+    journal._store.append = interrupted
+    with pytest.raises(Crash):
+        journal.record(receipt(complete_bridge(), binding), evaluated_at=T)
+    assert journal.report(evaluated_at=T).status == "QUARANTINED"
+    journal.close()
+    with NativeEvidenceJournal.open(binding, POLICY) as recovered:
+        result = recovered.report(evaluated_at=T)
+        assert result.receipts == int(committed)
+        assert_fenced(result, binding)
+
+
+def test_interrupted_replay_does_not_write_and_releases_owner(binding, monkeypatch):
+    import alphaforge.ibkr.native_persistence as module
+
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        journal.record(receipt(complete_bridge(), binding), evaluated_at=T)
+    original = Path(binding.path).read_bytes()
+    replay = module.replay_native_captures
+    count = 0
+
+    def interrupt(*args, **kwargs):
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise Crash()
+        return replay(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "replay_native_captures", interrupt)
+        with pytest.raises(Crash):
+            NativeEvidenceJournal.open(binding, POLICY)
+    assert Path(binding.path).read_bytes() == original
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert_fenced(journal.report(evaluated_at=T), binding)
+
+
+@pytest.mark.parametrize(
+    "object_name,mode", [("directory", 0o755), ("database", 0o644), ("lock", 0o644)]
+)
+def test_private_permissions_required(binding, object_name, mode):
+    with NativeEvidenceJournal.create(binding, POLICY):
+        pass
+    path = {
+        "directory": Path(binding.path).parent,
+        "database": Path(binding.path),
+        "lock": Path(binding.path + ".lock"),
+    }[object_name]
+    path.chmod(mode)
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(binding, POLICY)
+
+
+def test_single_owner_lease_and_expiry_do_not_rejuvenate_evidence(binding):
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        journal.record(receipt(complete_bridge(), binding), evaluated_at=T)
+        with pytest.raises(StorageError):
+            NativeEvidenceJournal.open(binding, POLICY)
+        stale = journal.report(evaluated_at=T + timedelta(seconds=30))
+        assert stale.status == "INCOMPLETE"
+        assert_fenced(stale, binding)
+        assert journal.report(evaluated_at=T - timedelta(seconds=1)).status == "QUARANTINED"
+
+
+def test_existing_checkpoint_tamper_is_rejected(binding):
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        journal.record(receipt(complete_bridge(), binding), evaluated_at=T)
+    with sqlite3.connect(binding.path) as db:
+        # Header/journal remain intact; checkpoint must still match recomputation.
+        from alphaforge.paper.codec import dumps, loads
+
+        state = loads(db.execute("SELECT payload FROM checkpoint").fetchone()[0])
+        db.execute(
+            "UPDATE checkpoint SET payload = ?", (dumps({**state, "facts_sha256": "0" * 64}),)
+        )
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(binding, POLICY)
+
+
+def test_packet_metadata_cannot_borrow_another_message_presence(binding):
+    from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS
+
+    source = complete_bridge().native_observation().observation
+    captures = list(source.captures)
+    captures[-1] = replace(captures[-1], message_id=11)
+    with pytest.raises(ValueError, match="native_replay_packet"):
+        replay_native_captures(
+            POLICY,
+            client_id=5,
+            limits=DEFAULT_LIMITS,
+            started_ns=source.started_ns,
+            observed_ns=source.observed_ns,
+            captures=tuple(captures),
+            problems=(),
+        )
+
+
+def test_broken_source_fails_and_fences_writer(binding):
+    from alphaforge.ibkr.callback_bridge import Capture
+
+    bridge = complete_bridge()
+    native = bridge.native_observation()
+    bad = NativeObservation(
+        replace(native.observation, captures=(Capture(7, 2, 100, "execDetails", b"invalid"),))
+    )
+    entry = replace(receipt(bridge, binding), native=bad)
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        with pytest.raises(StorageError):
+            journal.record(entry, evaluated_at=T)
+        assert journal.report(evaluated_at=T).status == "QUARANTINED"
+        with pytest.raises(StorageError):
+            journal.record(receipt(bridge, binding), evaluated_at=T)
+
+
+@pytest.mark.parametrize("window", ["before", "uncommitted", "committed"])
+def test_process_exit_around_sql_transaction_retains_claims(binding, window):
+    with NativeEvidenceJournal.create(binding, POLICY):
+        pass
+    code = """
+import os, sys
+from pathlib import Path
+from test_ibkr_native_persistence import registration, complete_bridge, receipt, POLICY, T
+from alphaforge.ibkr.native_persistence import NativeEvidenceJournal
+b = registration(Path(sys.argv[1]))
+j = NativeEvidenceJournal.open(b, POLICY)
+window = sys.argv[2]
+if window == "before":
+    j._store.append = lambda *args: os._exit(91)
+else:
+    connection = j._store._connection
+    class Connection:
+        def __getattr__(self, name):
+            return getattr(connection, name)
+        def execute(self, statement, *args):
+            result = connection.execute(statement, *args)
+            if window == "uncommitted" and statement.startswith("UPDATE checkpoint"):
+                os._exit(91)
+            return result
+        def commit(self):
+            connection.commit()
+            if window == "committed":
+                os._exit(91)
+    j._store._connection = Connection()
+j.record(receipt(complete_bridge(), b), evaluated_at=T)
+raise AssertionError("crash window not reached")
+"""
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(Path(binding.path).parent), window],
+        cwd=root,
+        env={"PYTHONPATH": os.pathsep.join((str(root / "src"), str(root / "tests")))},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 91, result.stderr
+    with NativeEvidenceJournal.open(binding, POLICY) as recovered:
+        report = recovered.report(evaluated_at=T)
+        assert report.receipts == int(window == "committed")
+        assert_fenced(report, binding)
+        # SQLite may retain a non-hot rollback sidecar until its next write.
+        # Do not delete it manually or infer a committed receipt from existence.
+        recovered.record(receipt(complete_bridge(), binding), evaluated_at=T)
+        assert recovered.report(evaluated_at=T).receipts == 1
+    assert not Path(binding.path + "-journal").exists()
+
+
+@pytest.mark.parametrize("transmission", list(Transmission))
+def test_partial_and_unknown_outcomes_never_change_supplied_transmission(binding, transmission):
+    binding = replace(binding, transmission_claim=transmission)
+    bridge = make()
+    fill(bridge)  # Partial quantity; an orderStatus would not close this uncertainty.
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        report = journal.record(receipt(bridge, binding, coverage=None), evaluated_at=T)
+        assert report.status != "CONSISTENT_UNVERIFIED"
+        assert report.native.fee_for("fictional.fill.01") is None
+        assert_fenced(report, binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert_fenced(journal.report(evaluated_at=T), binding)
+
+
+def test_sells_keep_unresolved_share_claims_across_restart(binding):
+    intent = replace(binding.prepared.intent, request=OrderRequest("SPY", Side.SELL, 2))
+    binding = replace(
+        binding,
+        prepared=replace(binding.prepared, intent=intent),
+        reservation=Reservation(D(0), 2, D(1)),
+    )
+    bridge = make()
+    fill(bridge, side="SLD")
+    fee(bridge)
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        assert_fenced(journal.record(receipt(bridge, binding), evaluated_at=T), binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        report = journal.report(evaluated_at=T)
+        assert report.reservation_claim.shares == 2
+        assert_fenced(report, binding)
+
+
+def test_profile_is_rejected_by_fake_execution_core_without_changes(binding):
+    from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
+
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        journal.record(receipt(complete_bridge(), binding), evaluated_at=T)
+    original = Path(binding.path).read_bytes()
+    fake_binding = ExecutionBinding.new(Path(binding.path), "12345678-1234-4234-8234-123456789001")
+    with pytest.raises(StorageError):
+        DurableExecutionCore.open(Path(binding.path), binding=fake_binding, clock=lambda: T)
+    assert Path(binding.path).read_bytes() == original
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        assert_fenced(journal.report(evaluated_at=T), binding)
+
+
+def test_source_bytes_are_replayed_instead_of_supplied_derived_snapshot(binding):
+    bridge = make()
+    fill(bridge)
+    missing = bridge.native_observation()
+    fake_result = complete_bridge().native_observation().observation
+    # Derived fields are deliberately untrusted; only captures/provenance persist.
+    native = NativeObservation(replace(missing.observation, snapshot=fake_result.snapshot))
+    entry = replace(receipt(bridge, binding), native=native)
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        report = journal.record(entry, evaluated_at=T)
+        assert report.status == "INCOMPLETE"
+        assert report.native.fee_for("fictional.fill.01") is None
+
+
+@pytest.mark.parametrize(
+    "fault", ["prefix", "receipt_id", "clock", "hashchain", "revision", "bound"]
+)
+def test_fail_closed_integrity_and_bounded_history(binding, fault, monkeypatch):
+    import alphaforge.ibkr.native_persistence as module
+
+    bridge = complete_bridge()
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        first = receipt(bridge, binding)
+        journal.record(first, evaluated_at=T)
+        if fault in {"revision", "hashchain"}:
+            with sqlite3.connect(binding.path) as db:
+                db.execute("UPDATE journal SET digest = ?", ("0" * 64,))
+            assert journal.report(evaluated_at=T).status == "QUARANTINED"
+            with pytest.raises(StorageError):
+                journal.record(first, evaluated_at=T)
+        elif fault == "bound":
+            monkeypatch.setattr(module, "MAX_RECEIPTS", 1)
+            with pytest.raises(StorageError):
+                journal.record(receipt(bridge, binding, 2), evaluated_at=T)
+        else:
+            if fault == "prefix":
+                changed = make()
+                fee(changed)
+                fill(changed)
+                entry = receipt(changed, binding, 2)
+            elif fault == "receipt_id":
+                fee(bridge)
+                entry = receipt(bridge, binding)
+            else:
+                entry = receipt(bridge, binding, 2)
+            result = journal.record(
+                entry, evaluated_at=T - timedelta(microseconds=1) if fault == "clock" else T
+            )
+            assert result.status == "QUARANTINED"
+    if fault in {"hashchain", "revision"}:
+        with pytest.raises(StorageError):
+            NativeEvidenceJournal.open(binding, POLICY)
+
+
+def test_h1_empty_native_numeric_and_packet_failure_survive_replay(binding):
+    from types import SimpleNamespace
+
+    bridge = make()
+    fill(bridge)
+    bridge._begin_packet(59)
+    bridge._native_classic_fields(
+        59, (b"1", b"fictional.fill.01", b"", b"USD", b"0", b"0", b"0"), 226
+    )
+    bridge.receive(
+        7,
+        "commissionAndFeesReport",
+        SimpleNamespace(execId="fictional.fill.01", commissionAndFees=0.0, currency="USD"),
+    )
+    bridge._end_packet(validated=False)
+    original = bridge.native_observation().observation.captures
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        result = journal.record(receipt(bridge, binding), evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert result.native.fee_for("fictional.fill.01") is None
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        report = journal.report(evaluated_at=T)
+        assert report.status == "QUARANTINED"
+        assert report.native.observation.captures == original
+
+
+def test_imported_client_id_requires_exact_native_integer_type(binding):
+    from alphaforge.ibkr.callback_bridge import CallbackBridge
+
+    identity = replace(IDENTITY, clientId=1)
+    policy = replace(POLICY, clientIds=(1,), native_orders=(identity,))
+    binding = replace(binding, owner=replace(binding.owner, client_id=1), native_order=identity)
+    bridge = CallbackBridge(policy, client_id=1, clock=lambda: 100)
+    bridge.receive(7, "connectAck")
+    bridge.receive(7, "managedAccounts", identity.account)
+    fill(bridge, clientId=1)
+    fee(bridge)
+    original = bridge.native_observation()
+    assert original.status == "CONSISTENT_UNVERIFIED"
+    forged = NativeObservation(replace(original.observation, connection_client_id=True))
+    entry = replace(receipt(bridge, binding), native=forged)
+    entry = replace(
+        entry, provenance=replace(entry.provenance, source_sha256=native_source_sha256(forged))
+    )
+    with NativeEvidenceJournal.create(binding, policy) as journal:
+        report = journal.record(entry, evaluated_at=T)
+        assert report.status == "QUARANTINED"
+        assert "callback_scope_mismatch" in report.quarantine
+    with NativeEvidenceJournal.open(binding, policy) as journal:
+        assert journal.report(evaluated_at=T).status == "QUARANTINED"
