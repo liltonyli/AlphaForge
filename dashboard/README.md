@@ -78,7 +78,22 @@ No secrets belong in Vite environment variables or this directory. A future API
 requires separate review. Research/backtest results must remain distinct from
 actual account performance, with original currency and units preserved.
 
-## Final verification and lock provenance
+## Stage 1G frontend CI
+
+The amended workflow adds a separate Ubuntu 24.04 / Node.js 24 LTS frontend job,
+leaving Python Tests and Ruff unchanged. It uses official npm registry packages,
+clean `npm ci --offline=false --ignore-scripts --no-audit --no-fund`, verifies both
+manifest hashes are unchanged, then runs typecheck, tests, build and the offline
+guard from `dashboard/`. npm lifecycle hooks remain disabled throughout the job.
+External Actions are fixed to full commit SHAs; cache/auth configuration is not
+added. See `VERIFICATION.md` for developer pin review and local checks.
+
+Prior local frontend results and prior Python-only CI #87 are historical evidence;
+actual amended-run conclusions are recorded on PR #51 after the refreshed HEAD
+runs. No remote pass is claimed before execution. This workflow amendment requires
+targeted review before human merge and has no independent acceptance claim.
+
+## Stage 1E verification and lock provenance (historical)
 
 Stage 1E final verification is recorded in `VERIFICATION.md`, including the exact
 27-file Git inventory and the attribution of all evidence. Developer-run final

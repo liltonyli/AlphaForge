@@ -6034,3 +6034,28 @@ The independent audit remains CONDITIONAL; operator manual acceptance closes
 the local AUD-01 manual gap, independent browser automation stays NOT VERIFIED,
 and AUD-02 remains a nonblocking LOW development-overlay limitation under strict
 CSP. No merge, auto-merge, deployment or Phase 2 approval is authorized here.
+
+
+### Dashboard Stage 1G frontend CI amendment (2026-11-12)
+
+Confirmed clean dedicated Dashboard worktree, local/remote/PR #51 HEAD
+`b22a6363ef8a86ec6bdc5ea6bb570e2caf78a427`, and unchanged remote main
+`426ecc34078d5e10a34bfa29e82ace40cfea15db`. Added a separate Ubuntu 24.04 /
+Node.js 24 LTS frontend job with immutable official Action SHAs, clean official
+npm registry installation with lifecycle scripts disabled, dependency manifest
+hash verification, typecheck, tests, production build and offline source guard.
+The original Python job and top-level workflow configuration are unchanged.
+
+Local developer verification passed: YAML parsing and original-job comparison,
+script/registry review, typecheck, 10 tests, production build and offline guard.
+No local clean-install or actionlint pass is claimed. Only workflow and Dashboard
+verification/README/progress documentation change; no application/CSP/lockfile,
+credential, financial or trading-safety change is included.
+
+Earlier CI #87 covered only Python/Ruff. New job results are not inferred from
+that run or local checks; the refreshed HEAD, run link and both actual job results
+will be reported in existing PR #51 after push. This entry is the pre-push record.
+The amended workflow requires targeted review before human merge; no independent
+acceptance or audit upgrade is claimed. Independent browser automation remains
+NOT VERIFIED and the LOW overlay/CSP limitation remains nonblocking. No new PR,
+merge, auto-merge, other-worktree or stash operation is authorized/performed here.

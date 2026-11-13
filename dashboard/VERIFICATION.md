@@ -1,3 +1,79 @@
+# Stage 1G frontend CI amendment — 2026-11-12
+
+## Verification scope and evidence separation
+
+This amendment adds a separate `Frontend verification` job to
+`.github/workflows/ci.yml` on Ubuntu 24.04 with Node.js 24 LTS. The existing
+`Tests and Ruff` job, triggers, permissions and concurrency remain unchanged.
+Only this workflow, Dashboard README/verification and `docs/PROGRESS.md` change.
+Application source, CSP, package manifests and trading/safety modules do not.
+
+Baseline checks: clean dedicated Dashboard worktree on `feature/dashboard-v0.1`;
+local/remote/PR #51 HEAD `b22a6363ef8a86ec6bdc5ea6bb570e2caf78a427`;
+remote main `426ecc34078d5e10a34bfa29e82ace40cfea15db`.
+
+The previous GitHub CI #87 succeeded with Python tests/Ruff only; it did not
+validate frontend installation or execution. Previous frontend passes were local
+Node/React checks, distinct from operator Chrome manual acceptance and the
+historical independent Astra High CONDITIONAL audit.
+
+The new job performs a clean install with the exact command:
+`npm ci --offline=false --ignore-scripts --no-audit --no-fund`, then runs
+`npm run typecheck`, `npm test`, `npm run build`, and
+`python3 scripts/check_offline.py`, all from `dashboard/`. SHA-256 comparison of
+`package.json` and `package-lock.json` runs after installation (including when
+installation fails after the initial hashes were recorded). Lifecycle hooks stay
+disabled via the job's npm configuration, including for nested npm scripts.
+Only the install overrides offline mode. The registry is explicitly
+`https://registry.npmjs.org/`; all locked tarball URLs were checked against it.
+No cache restore, registry authentication configuration or broker credentials
+are supplied. Network configuration limits intended use, not OS socket access.
+
+## Action pins and local developer review
+
+- Checkout reuses the existing immutable
+  `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1), with
+  `persist-credentials: false`.
+- Node setup uses the official v6.4.0 tag's immutable SHA
+  `actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e`.
+  Developer review inspected the official action metadata and `src/main.ts` at
+  that SHA: Node 24 runtime, explicit Node version input, optional registry-auth
+  path unused, automatic package-manager caching disabled. This is a bounded
+  developer configuration/source review, not an independent security certification
+  of the full action bundle or its dependencies.
+
+Actual local checks before commit:
+
+- Ruby standard-library YAML parse: PASS; parsed original Python job and all
+  top-level workflow settings compare equal. Original workflow text is preserved
+  as a byte-identical prefix, with only the new job appended.
+- Inspected package scripts, configs, guard and lock registry locations: PASS;
+  no unexpected lifecycle hooks, credential reads or brokerage commands.
+- Typecheck, 10 tests (0 failures/skips), production build and offline source
+  boundary guard: PASS using existing local dependencies with hooks disabled.
+- No local clean install was claimed or needed; clean installation is tested by
+  the new GitHub job. No new package or local dependency download was introduced.
+- Whitespace/scope and staged diff are checked before commit. `actionlint` is not
+  installed locally; no actionlint pass is claimed.
+
+## Remote evidence and required review
+
+At this pre-push documentation snapshot, the amended GitHub job has not yet run;
+its success is not inferred from local checks. Actual refreshed PR HEAD, workflow
+run link, both job conclusions, install/hash checks and frontend steps will be
+recorded in [PR #51](https://github.com/liltonyli/AlphaForge/pull/51) after execution.
+The authoritative run evidence is its GitHub Actions logs, not the earlier CI #87.
+A failed clean install/check must be reported without CSP relaxation, lifecycle
+script enablement, lockfile rewriting or speculative security workarounds.
+
+Targeted review of the amended workflow is REQUIRED before human merge. No
+independent acceptance of this amendment is claimed. AUD-01's operator manual
+acceptance and independent-browser-automation NOT VERIFIED status remain distinct;
+AUD-02's nonblocking development-overlay limitation and strict CSP remain intact.
+No merge, auto-merge, new PR, trading feature or Phase 2 approval is included.
+
+---
+
 # Stage 1E final verification — 2026-11-12
 
 ## Evidence ownership and finding disposition
