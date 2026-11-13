@@ -5,10 +5,11 @@ The verified caller supplies the actual generated types from EWrapper annotation
 """
 
 import inspect
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from alphaforge.ibkr.observations import require
+from alphaforge.ibkr.observations import ObservationError, number, require
 
 # Wire ID, classic callback, native parameter, generated message and field mapping.
 BOOTSTRAP = {
@@ -100,6 +101,102 @@ SNAPSHOT = {
 }
 PAIRS = BOOTSTRAP | SNAPSHOT
 
+# Opt-in offline execution evidence only; never added to read-only PAIRS.
+NATIVE = {
+    "executionDetailsProtoBuf": (
+        211,
+        "execDetails",
+        "executionDetailsProto",
+        "ExecutionDetails",
+        (("reqId", "reqId"),),
+    ),
+    "executionDetailsEndProtoBuf": (
+        255,
+        "execDetailsEnd",
+        "executionDetailsProto",
+        "ExecutionDetailsEnd",
+        (("reqId", "reqId"),),
+    ),
+    "commissionAndFeesReportProtoBuf": (
+        259,
+        "commissionAndFeesReport",
+        "commissionAndFeesReportProto",
+        "CommissionAndFeesReport",
+        tuple(
+            (k, "commissionAndFeesReport." + k) for k in ("execId", "commissionAndFees", "currency")
+        ),
+    ),
+}
+ALL_PAIRS = PAIRS | NATIVE
+
+
+def validate_native_classic_fields(
+    message_id: int, fields: tuple[bytes, ...], version: int
+) -> None:
+    """Presence/lexical checks only, before SDK 1052.1 can replace blanks by zero.
+
+    This narrow native profile supports the stable 198..226 Classic layouts.
+    No values are decoded, substituted or normalized; SDK bytecode still parses
+    the original tokens and the existing consumption check still exhausts them.
+    Blank optional *strings* are preserved. Numeric absence, including unused
+    metadata/strike, is unsupported here; no undocumented default is accepted.
+    """
+    require(type(version) is int and 198 <= version <= 226, "native_classic_layout_unsupported")
+    require(
+        type(fields) is tuple and all(type(f) is bytes for f in fields),
+        "native_classic_source_type",
+    )
+    # Count, integer indices, float/Decimal indices, boolean indices, required text.
+    layouts = {
+        11: (
+            32,
+            (0, 1, 2, 20, 21, 22, 29),
+            (6, 18, 19, 23, 24, 27),
+            (30,),
+            (3, 4, 9, 10, 13, 14, 15, 16, 17),
+        ),
+        59: (7, (0, 6), (2, 4, 5), (), (1, 3)),
+        55: (2, (0, 1), (), (), ()),
+        3: (11, (0, 5, 6, 8), (2, 3, 4, 7, 10), (), (1,)),
+    }
+    require(message_id in layouts, "native_classic_layout_unsupported")
+    count, integers, numbers, booleans, text = layouts[message_id]
+    require(len(fields) == count, "native_classic_field_count")
+    for index in (*integers, *numbers, *booleans, *text):
+        require(bool(fields[index]), "native_classic_missing_field")
+    for index in integers:
+        require(
+            re.fullmatch(rb"[+-]?[0-9]+", fields[index]) is not None,
+            "native_classic_representation",
+        )
+    for index in numbers:
+        require(
+            re.fullmatch(
+                rb"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", fields[index]
+            )
+            is not None,
+            "native_classic_representation",
+        )
+        # Reuse existing native numeric bounds as validation only; never feed a
+        # parsed replacement into the SDK. This also excludes underflow-to-zero.
+        # SDK UNSET_DOUBLE is retained only for unconsumed STK/fee metadata.
+        sentinel_metadata = (message_id == 11 and index == 6) or (
+            message_id == 59 and index in {4, 5}
+        )
+        if sentinel_metadata and fields[index] in {
+            b"1.7976931348623157E308",
+            b"1.7976931348623157e+308",
+        }:
+            continue
+        try:
+            number(fields[index].decode("ascii"), signed=True)
+        except ObservationError:
+            raise ObservationError("native_classic_representation") from None
+    for index in booleans:
+        require(fields[index] in {b"0", b"1"}, "native_classic_representation")
+    if message_id in {55, 59}:
+        require(fields[0] == b"1", "native_classic_layout_unsupported")
+
 
 @dataclass(frozen=True, slots=True)
 class ProtobufEvidence:
@@ -107,14 +204,28 @@ class ProtobufEvidence:
     data: bytes
 
 
-def bootstrap_types(wrapper: type, *, snapshot: bool = False) -> dict[str, type]:
+def bootstrap_types(
+    wrapper: type, *, snapshot: bool = False, native: bool = False
+) -> dict[str, type]:
     result = {}
-    for name, (_, _, argument, message, _) in (PAIRS if snapshot else BOOTSTRAP).items():
+    catalog = (PAIRS if snapshot else BOOTSTRAP) | (NATIVE if native else {})
+    for name, (_, _, argument, message, _) in catalog.items():
         method = getattr(wrapper, name, None)
         require(callable(method), "incompatible_bootstrap_wrapper")
         parameters = inspect.signature(method).parameters
         require(tuple(parameters) == ("self", argument), "incompatible_bootstrap_signature")
         cls = parameters[argument].annotation
+        if name == "executionDetailsEndProtoBuf":
+            # Official 1052.1 uses executionDetailsProto: ExecutionDetailsProto
+            # here, although its decoder dispatches ExecutionDetailsEnd. Verify
+            # that exact quirk and use the wrapper's actual imported end type.
+            require(
+                isinstance(cls, type)
+                and cls.__name__ == "ExecutionDetails"
+                and cls.DESCRIPTOR.full_name == "protobuf.ExecutionDetails",
+                "incompatible_bootstrap_type",
+            )
+            cls = method.__globals__.get("ExecutionDetailsEndProto")
         require(
             isinstance(cls, type)
             and cls.__name__ == message
@@ -128,7 +239,7 @@ def bootstrap_types(wrapper: type, *, snapshot: bool = False) -> dict[str, type]
 
 
 def bind_bootstrap(name: str, args: tuple, kwargs: dict) -> object:
-    argument = PAIRS[name][2]
+    argument = ALL_PAIRS[name][2]
     signature = inspect.Signature(
         [inspect.Parameter(argument, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
     )
@@ -149,12 +260,56 @@ def bootstrap_fields(name: str, source: ProtobufEvidence, cls: type) -> dict:
             "bootstrap_unknown_fields",
         )
         result = {}
-        for native, classic in PAIRS[name][4]:
+        for native, classic in ALL_PAIRS[name][4]:
             present = message.HasField(native)
             # This optional SDK error-detail field has an explicit empty default;
             # all identity, ID, time, code and message fields require presence.
             require(present or native == "advancedOrderRejectJson", "bootstrap_missing_field")
             result[classic] = getattr(message, native) if present else ""
+        if name == "executionDetailsProtoBuf":
+            require(
+                message.HasField("contract") and message.HasField("execution"),
+                "bootstrap_missing_field",
+            )
+            for key in ("conId", "symbol", "secType", "currency", "exchange"):
+                require(message.contract.HasField(key), "bootstrap_missing_field")
+                result["contract." + key] = getattr(message.contract, key)
+            mapping = {
+                "orderId": "orderId",
+                "clientId": "clientId",
+                "permId": "permId",
+                "execId": "execId",
+                "time": "time",
+                "acctNumber": "acctNumber",
+                "exchange": "exchange",
+                "side": "side",
+                "shares": "shares",
+                "price": "price",
+                "cumQty": "cumQty",
+                "avgPrice": "avgPrice",
+                "orderRef": "orderRef",
+                "isLiquidation": "liquidation",
+                "evRule": "evRule",
+                "evMultiplier": "evMultiplier",
+                "modelCode": "modelCode",
+                "lastLiquidity": "lastLiquidity",
+                "isPriceRevisionPending": "pendingPriceRevision",
+                "submitter": "submitter",
+            }
+            for native, classic in mapping.items():
+                require(message.execution.HasField(native), "bootstrap_missing_field")
+                value = getattr(message.execution, native)
+                if native in {"shares", "cumQty"}:
+                    value = Decimal(value)
+                elif native == "isLiquidation":
+                    value = int(value)
+                result["execution." + classic] = value
+            # An explicitly supplied option lifecycle is outside this STK scope.
+            if message.execution.HasField("optExerciseOrLapseType"):
+                require(
+                    message.execution.optExerciseOrLapseType == "None",
+                    "bootstrap_unsupported_execution",
+                )
         if name in {"positionProtoBuf", "openOrderProtoBuf"}:
             require(message.HasField("contract"), "bootstrap_missing_field")
             for native, classic in (

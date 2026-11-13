@@ -1,0 +1,554 @@
+"""Pinned SDK 1052.1 native evidence against fictional FakeSocket ingress only.
+
+Run with isolated Python, --sdk-source pointing to the official pythonclient.
+No requests, outgoing bytes, real sockets, credentials or private evidence.
+"""
+
+import argparse
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk-source", required=True, type=Path)
+    parser.add_argument("--reproduce-rejected", action="store_true")
+    args = parser.parse_args()
+
+    def deny(event, arguments):
+        if event.startswith("socket."):
+            raise PermissionError("Native evidence verification forbids real sockets")
+
+    sys.addaudithook(deny)
+    sys.path[:0] = [
+        str(Path(__file__).resolve().parents[1] / "src"),
+        str(Path(__file__).resolve().parent),
+    ]
+    from verify_ibkr_wire import FakeSocket
+
+    from alphaforge.ibkr import observations as o
+    from alphaforge.ibkr.callback_bridge import CallbackBridge
+    from alphaforge.ibkr.sdk_source import stage_sdk
+    from alphaforge.ibkr.wire import _WireBoundary
+
+    with stage_sdk(args.sdk_source) as sdk:
+        from ibapi.protobuf.CommissionAndFeesReport_pb2 import CommissionAndFeesReport
+        from ibapi.protobuf.ExecutionDetails_pb2 import ExecutionDetails
+        from ibapi.protobuf.ExecutionDetailsEnd_pb2 import ExecutionDetailsEnd
+
+        identity = o.NativeOrderIdentity("DU1234567", 5, 12, 998877, 756733, "SPY")
+        policy = o.Policy(identity.account, 7, 41, (5,), native_orders=(identity,))
+
+        def execution_message():
+            message = ExecutionDetails(reqId=-1)
+            for key, value in {
+                "conId": 756733,
+                "symbol": "SPY",
+                "secType": "STK",
+                "currency": "USD",
+                "exchange": "SMART",
+            }.items():
+                setattr(message.contract, key, value)
+            for key, value in {
+                "orderId": 12,
+                "clientId": 5,
+                "permId": 998877,
+                "execId": "fictional.fill.01",
+                "time": "20260102 15:00:00 US/Eastern",
+                "acctNumber": identity.account,
+                "exchange": "NYSE",
+                "side": "BOT",
+                "shares": "1.000",
+                "price": 99.125,
+                "cumQty": "1.000",
+                "avgPrice": 99.125,
+                "orderRef": "fictional-intent",
+                "isLiquidation": False,
+                "evRule": "",
+                "evMultiplier": 0.0,
+                "modelCode": "",
+                "lastLiquidity": 1,
+                "isPriceRevisionPending": False,
+                "submitter": "",
+            }.items():
+                setattr(message.execution, key, value)
+            return message
+
+        def fee_message():
+            return CommissionAndFeesReport(
+                execId="fictional.fill.01", commissionAndFees=0.12, currency="USD"
+            )
+
+        class NativeSDK(unittest.TestCase):
+            def expected_remediation_status(self):
+                return "CONSISTENT_UNVERIFIED" if args.reproduce_rejected else "QUARANTINED"
+
+            def make(self, native_policy=policy):
+                bridge = CallbackBridge(native_policy, client_id=5, clock=lambda: 100)
+                bridge._enable_bootstrap(sdk.wrapper, snapshot=True)
+                wrapper = bridge.wrapper(sdk.wrapper)
+                # Reuse the reviewed quiet SDK decoder and complete-consumption
+                # wrappers, without constructing EClient or any socket boundary.
+                decoder = _WireBoundary._decoder_factory(SimpleNamespace(sdk=sdk), wrapper, 226)
+                wrapper.connectAck()
+                wrapper.managedAccounts(identity.account)
+                return bridge, wrapper, decoder
+
+            def feed(self, system, code, source):
+                bridge, _, decoder = system
+                payload = source.SerializeToString(deterministic=True) if code > 200 else source
+                original = FakeSocket.framed(code.to_bytes(4, "big") + payload)
+                peer = FakeSocket(fragment=7)
+                peer.push(original)
+                acquired = bytearray()
+                while len(acquired) < len(original):
+                    acquired.extend(peer.recv(len(original) - len(acquired)))
+                self.assertEqual(bytes(acquired), original)
+                self.assertEqual(peer.frames, [])
+                self.assertEqual(peer.received, bytearray())
+                self.assertIsNone(peer.endpoint)
+                body = acquired[4:]
+                self.assertEqual(int.from_bytes(body[:4], "big"), code)
+                bridge._begin_packet(code)
+                validated = False
+                try:
+                    if code > 200:
+                        decoder.processProtoBuf(bytes(body[4:]), code - 200)
+                    else:
+                        o.require(bytes(body[4:]).endswith(b"\0"), "wire_field_termination")
+                        fields = sdk.comm.read_fields(bytes(body[4:]))
+                        handler = decoder.msgId2handleInfo[code]
+                        if handler.wrapperMeth is not None:
+                            o.require(
+                                len(fields) == len(handler.wrapperParams),
+                                "wire_classic_field_count",
+                            )
+                        decoder.interpret(fields, code)
+                    validated = True
+                finally:
+                    bridge._end_packet(validated=validated)
+
+            def classic(self):
+                fields = (
+                    -1,
+                    12,
+                    756733,
+                    "SPY",
+                    "STK",
+                    "",
+                    0,
+                    "",
+                    "",
+                    "SMART",
+                    "USD",
+                    "SPY",
+                    "SPY",
+                    "fictional.fill.01",
+                    "20260102 15:00:00 US/Eastern",
+                    identity.account,
+                    "NYSE",
+                    "BOT",
+                    "1.000",
+                    99.125,
+                    998877,
+                    5,
+                    0,
+                    "1.000",
+                    99.125,
+                    "fictional-intent",
+                    "",
+                    0,
+                    "",
+                    1,
+                    0,
+                    "",
+                )
+                return b"".join(str(x).encode() + b"\0" for x in fields)
+
+            def test_classic_consumption_fee_and_native_enum_capture(self):
+                system = self.make()
+                self.feed(system, 11, self.classic())
+                report = system[0].native_observation()
+                self.assertEqual(report.status, "INCOMPLETE")
+                self.assertIsNone(report.fee_for("fictional.fill.01"))
+                self.feed(system, 59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0")
+                self.assertEqual(system[0].native_observation().status, "CONSISTENT_UNVERIFIED")
+                self.assertIn(b"OptionExerciseType", report.observation.captures[-1].source)
+
+            def test_classic_trailing_and_truncated_packets_quarantine(self):
+                for payload in (
+                    self.classic() + b"unexpected\0",
+                    self.classic() + b"unterminated",
+                    self.classic().rsplit(b"\0", 3)[0] + b"\0",
+                ):
+                    with self.subTest(payload_length=len(payload)):
+                        system = self.make()
+                        with self.assertRaises((o.ObservationError, StopIteration, TypeError)):
+                            self.feed(system, 11, payload)
+                        self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_protobuf_dual_dispatch_folds_once_and_preserves_presence(self):
+                system = self.make()
+                self.feed(system, 211, execution_message())
+                self.feed(system, 259, fee_message())
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=41))
+                self.feed(system, 211, execution_message())
+                self.feed(system, 259, fee_message())
+                result = system[0].native_observation()
+                self.assertEqual(
+                    result.status, "CONSISTENT_UNVERIFIED", result.observation.problems
+                )
+                self.assertEqual(len(result.observation.snapshot.executions), 1)
+                self.assertEqual(len(result.observation.snapshot.commissions), 1)
+                self.assertEqual(result.observation.snapshot.execution_ends, (41,))
+                semantic_ends = [
+                    e for e in result.observation.events if type(e.callback) is o.NativeExecutionEnd
+                ]
+                self.assertEqual(len(semantic_ends), 1)
+                native_ends = [
+                    c
+                    for c in result.observation.captures
+                    if c.name in {"executionDetailsEndProtoBuf", "execDetailsEnd"}
+                ]
+                self.assertEqual(len(native_ends), 2)
+                self.assertEqual(native_ends[0].packet_id, native_ends[1].packet_id)
+                self.assertEqual(len(result.observation.captures), 12)
+                self.assertFalse(result.execution_authorized)
+                self.assertFalse(result.stream_complete)
+
+            def test_missing_required_execution_presence_cannot_use_sdk_defaults(self):
+                for parent, keys in (
+                    ("", ("reqId", "contract", "execution")),
+                    ("contract", ("conId", "symbol", "secType", "currency", "exchange")),
+                    (
+                        "execution",
+                        tuple(
+                            f.name
+                            for f in execution_message().execution.DESCRIPTOR.fields
+                            if f.name != "optExerciseOrLapseType"
+                        ),
+                    ),
+                ):
+                    for key in keys:
+                        with self.subTest(parent=parent, field=key):
+                            message = execution_message()
+                            getattr(message, parent).ClearField(
+                                key
+                            ) if parent else message.ClearField(key)
+                            system = self.make()
+                            self.feed(system, 211, message)
+                            self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_missing_commission_amount_never_becomes_zero(self):
+                for key in ("execId", "commissionAndFees", "currency"):
+                    with self.subTest(field=key):
+                        system = self.make()
+                        self.feed(system, 211, execution_message())
+                        message = fee_message()
+                        message.ClearField(key)
+                        self.feed(system, 259, message)
+                        self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+                        self.assertIsNone(
+                            system[0].native_observation().fee_for("fictional.fill.01")
+                        )
+
+            def test_fee_before_fill_and_explicit_zero(self):
+                system = self.make()
+                fee = fee_message()
+                fee.commissionAndFees = 0.0
+                self.feed(system, 259, fee)
+                self.assertEqual(system[0].native_observation().status, "INCOMPLETE")
+                self.feed(system, 211, execution_message())
+                self.assertEqual(
+                    system[0].native_observation().status,
+                    "CONSISTENT_UNVERIFIED",
+                    system[0].native_observation().observation.problems,
+                )
+                self.assertEqual(
+                    system[0].native_observation().fee_for("fictional.fill.01").commissionAndFees,
+                    0.0,
+                )
+
+            def test_unknown_protobuf_and_missing_end_presence(self):
+                for message, code in ((execution_message(), 211), (fee_message(), 259)):
+                    message.MergeFromString(b"\x98\x06\x01")
+                    system = self.make()
+                    self.feed(system, code, message)
+                    self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+                system = self.make()
+                self.feed(system, 255, ExecutionDetailsEnd())
+                self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_correction_identity_conflict_and_unsupported_fields(self):
+                for key, value in (
+                    ("execId", "fictional.fill.02"),
+                    ("permId", 1),
+                    ("modelCode", "model"),
+                    ("isPriceRevisionPending", True),
+                ):
+                    system = self.make()
+                    message = execution_message()
+                    setattr(message.execution, key, value)
+                    self.feed(system, 211, message)
+                    self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_classic_protobuf_disagreement(self):
+                system = self.make()
+                bridge, wrapper, _ = system
+                receive = wrapper.execDetails
+
+                def conflict(reqId, contract, execution):
+                    execution.price = 1.0
+                    receive(reqId, contract, execution)
+
+                wrapper.execDetails = conflict
+                self.feed(system, 211, execution_message())
+                self.assertEqual(bridge.native_observation().status, "QUARANTINED")
+
+            def test_readonly_default_still_rejects_native_callbacks(self):
+                readonly = CallbackBridge(
+                    replace(policy, native_orders=()), client_id=5, clock=lambda: 100
+                )
+                wrapper = readonly.wrapper(sdk.wrapper)
+                wrapper.execDetailsEnd(41)
+                self.assertIn("unsupported_callback", readonly.observation().problems)
+
+            def test_explicit_zero_order_id_and_int64_perm_id_are_not_missing(self):
+                bound = replace(identity, orderId=0, permId=2**40)
+                system = self.make(replace(policy, native_orders=(bound,)))
+                message = execution_message()
+                message.execution.orderId = 0
+                message.execution.permId = 2**40
+                self.feed(system, 211, message)
+                self.feed(system, 259, fee_message())
+                self.assertEqual(system[0].native_observation().status, "CONSISTENT_UNVERIFIED")
+
+            def test_h1_empty_classic_commission_counterexample(self):
+                system = self.make()
+                self.feed(system, 11, self.classic())
+                payload = b"\0".join(
+                    (b"1", b"fictional.fill.01", b"", b"USD", b"0", b"0", b"0", b"")
+                )
+                self.feed(system, 59, payload)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, self.expected_remediation_status())
+                if args.reproduce_rejected:
+                    self.assertEqual(result.fee_for("fictional.fill.01").commissionAndFees, 0.0)
+
+            def test_h1_empty_classic_order_id_counterexample(self):
+                system = self.make(replace(policy, native_orders=(replace(identity, orderId=0),)))
+                parts = self.classic().split(b"\0")
+                parts[1] = b""
+                self.feed(system, 11, b"\0".join(parts))
+                self.feed(system, 259, fee_message())
+                self.assertEqual(
+                    system[0].native_observation().status, self.expected_remediation_status()
+                )
+
+            def test_m1_query_details_after_end_counterexample(self):
+                system = self.make(replace(policy, reqId=71))
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                message = execution_message()
+                message.reqId = 71
+                self.feed(system, 211, message)
+                self.feed(system, 259, fee_message())
+                self.assertEqual(
+                    system[0].native_observation().status, self.expected_remediation_status()
+                )
+
+            def test_h1_all_numeric_positions_require_presence_before_sdk_defaults(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression, not the rejected-candidate reproduction")
+                cases = (
+                    (11, self.classic(), (0, 1, 2, 6, 18, 19, 20, 21, 22, 23, 24, 27, 29, 30)),
+                    (59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0", (0, 2, 4, 5, 6)),
+                    (55, b"1\x0041\0", (0, 1)),
+                    (
+                        3,
+                        b"12\0Submitted\x000\x001\x000\x00998877\x000\x000\x005\0\x000\0",
+                        (0, 2, 3, 4, 5, 6, 7, 8, 10),
+                    ),
+                )
+                from alphaforge.ibkr.callback_bridge import _decode
+
+                for code, payload, numeric in cases:
+                    for index in numeric:
+                        with self.subTest(code=code, field=index):
+                            parts = payload.split(b"\0")
+                            parts[index] = b""
+                            original = b"\0".join(parts)
+                            system = self.make()
+                            try:
+                                self.feed(system, code, original)
+                            except ValueError:
+                                # Signature-dispatched End uses int('') and
+                                # rejects directly; utils.decode users default.
+                                self.assertEqual(code, 55)
+                            result = system[0].native_observation()
+                            self.assertEqual(result.status, "QUARANTINED")
+                            self.assertIn(
+                                "native_classic_missing_field", result.observation.problems
+                            )
+                            raw = next(
+                                c
+                                for c in result.observation.captures
+                                if c.name == "nativeClassicFields"
+                            )
+                            captured_fields = _decode(raw.source)[0][1]
+                            self.assertEqual(b"\0".join(captured_fields) + b"\0", original)
+
+            def test_h1_unsupported_or_removed_numeric_fields_and_callback_retention(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression")
+                from alphaforge.ibkr.callback_bridge import _decode
+
+                for amount in (b"", b"1e-999", b"1e999", b"NaN", b" "):
+                    with self.subTest(amount=amount):
+                        system = self.make()
+                        self.feed(system, 11, self.classic())
+                        payload = b"\0".join(
+                            (b"1", b"fictional.fill.01", amount, b"USD", b"0", b"0", b"0", b"")
+                        )
+                        try:
+                            self.feed(system, 59, payload)
+                        except ValueError:
+                            pass  # Original SDK can reject some representations itself.
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        raw = [
+                            c
+                            for c in result.observation.captures
+                            if c.name == "nativeClassicFields"
+                        ][-1]
+                        self.assertEqual(_decode(raw.source)[0][1][2], amount)
+                        if amount in {b"", b"1e-999"}:
+                            callback = result.observation.captures[-1]
+                            self.assertEqual(callback.name, "commissionAndFeesReport")
+                            self.assertEqual(_decode(callback.source)[0][0].commissionAndFees, 0.0)
+                system = self.make()
+                with self.assertRaises((TypeError, o.ObservationError)):
+                    self.feed(system, 59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\0")
+                self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_m1_delayed_fees_and_asynchronous_details_after_end_are_valid(self):
+                system = self.make(replace(policy, reqId=71))
+                message = execution_message()
+                message.reqId = 71
+                self.feed(system, 211, message)
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                message.execution.execId = "fictional.async.01"
+                message.reqId = -1
+                self.feed(system, 211, message)
+                self.feed(system, 259, fee_message())
+                delayed = fee_message()
+                delayed.execId = "fictional.async.01"
+                self.feed(system, 259, delayed)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "CONSISTENT_UNVERIFIED")
+                self.assertEqual(len(result.observation.snapshot.executions), 2)
+                self.assertFalse(result.execution_authorized)
+
+            def test_m1_classic_end_and_cross_request_identity(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression")
+                for req in (71, 72):
+                    with self.subTest(req=req):
+                        system = self.make(replace(policy, reqId=71))
+                        self.feed(system, 55, b"1\x0071\0")
+                        parts = self.classic().split(b"\0")
+                        parts[0] = str(req).encode()
+                        self.feed(system, 11, b"\0".join(parts))
+                        self.feed(system, 259, fee_message())
+                        self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_m1_independent_duplicate_end_packets_quarantine(self):
+                if args.reproduce_rejected:
+                    self.skipTest("single-end contract regression, not original H1 reproduction")
+                for first, second in ((55, 55), (255, 255), (55, 255), (255, 55)):
+                    with self.subTest(first=first, second=second):
+                        system = self.make(replace(policy, reqId=71))
+                        message = execution_message()
+                        message.reqId = 71
+                        self.feed(system, 211, message)
+                        self.feed(system, 259, fee_message())
+                        for code in (first, second):
+                            source = ExecutionDetailsEnd(reqId=71) if code == 255 else b"1\x0071\0"
+                            self.feed(system, code, source)
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        self.assertIn(
+                            "reducer:native_duplicate_execution_end", result.observation.problems
+                        )
+                        ends = [
+                            c for c in result.observation.captures if c.name == "execDetailsEnd"
+                        ]
+                        self.assertEqual(len(ends), 2)
+                        self.assertNotEqual(ends[0].packet_id, ends[1].packet_id)
+                        self.assertEqual([c.message_id for c in ends], [first, second])
+
+            def test_m1_duplicate_end_then_details_does_not_reopen(self):
+                if args.reproduce_rejected:
+                    self.skipTest("single-end contract regression")
+                system = self.make(replace(policy, reqId=71))
+                self.feed(system, 211, execution_message())
+                self.feed(system, 259, fee_message())
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                self.feed(system, 55, b"1\x0071\0")
+                later = execution_message()
+                later.reqId = 71
+                self.feed(system, 211, later)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "QUARANTINED")
+                self.assertIn("reducer:native_duplicate_execution_end", result.observation.problems)
+                details = [c for c in result.observation.captures if c.name == "execDetails"]
+                self.assertEqual(len(details), 2)
+                self.assertIsNone(result.fee_for("fictional.fill.01"))
+
+            def test_m1_cross_request_end_and_stale_generation(self):
+                for code in (55, 255):
+                    with self.subTest(code=code):
+                        system = self.make(replace(policy, reqId=71))
+                        self.feed(system, 211, execution_message())
+                        self.feed(system, 259, fee_message())
+                        self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                        source = ExecutionDetailsEnd(reqId=72) if code == 255 else b"1\x0072\0"
+                        self.feed(system, code, source)
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        self.assertIn("reducer:native_request_binding", result.observation.problems)
+                system = self.make(replace(policy, reqId=71))
+                bridge, wrapper, _ = system
+                wrapper.execDetailsEnd = lambda reqId: bridge.receive(6, "execDetailsEnd", reqId)
+                self.feed(system, 55, b"1\x0071\0")
+                result = bridge.native_observation()
+                self.assertEqual(result.status, "QUARANTINED")
+                self.assertIn("stale_generation", result.observation.problems)
+
+            def test_h1_classic_and_protobuf_explicit_zero_agree(self):
+                bound = replace(identity, orderId=0)
+                system = self.make(replace(policy, native_orders=(bound,)))
+                parts = self.classic().split(b"\0")
+                parts[1] = b"0"
+                self.feed(system, 11, b"\0".join(parts))
+                self.feed(system, 59, b"1\0fictional.fill.01\x000\0USD\x000\x000\x000\0")
+                message = execution_message()
+                message.execution.orderId = 0
+                self.feed(system, 211, message)
+                zero = fee_message()
+                zero.commissionAndFees = 0.0
+                self.feed(system, 259, zero)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "CONSISTENT_UNVERIFIED")
+                self.assertEqual(len(result.observation.snapshot.commissions), 1)
+
+        result = unittest.TextTestRunner(verbosity=2).run(
+            unittest.defaultTestLoader.loadTestsFromTestCase(NativeSDK)
+        )
+        return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

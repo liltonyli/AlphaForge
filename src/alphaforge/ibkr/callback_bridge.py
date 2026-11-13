@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 from functools import wraps
 from threading import RLock
 from time import monotonic_ns
@@ -18,11 +19,13 @@ from typing import Literal
 
 from alphaforge.ibkr import observations as obs
 from alphaforge.ibkr.bootstrap import (
+    NATIVE,
     PAIRS,
     ProtobufEvidence,
     bind_bootstrap,
     bootstrap_fields,
     bootstrap_types,
+    validate_native_classic_fields,
 )
 
 # Exact classic EWrapper 1052.1 parameter names, including its new errorTime.
@@ -51,6 +54,11 @@ FIELDS = {
     "positionEnd": (),
     "error": ("reqId", "errorTime", "errorCode", "errorString", "advancedOrderRejectJson"),
     "connectionClosed": (),
+}
+NATIVE_FIELDS = {
+    "execDetails": ("reqId", "contract", "execution"),
+    "execDetailsEnd": ("reqId",),
+    "commissionAndFeesReport": ("commissionAndFeesReport",),
 }
 CONSTRUCTORS = {
     "connectAck": obs.ConnectAck,
@@ -102,11 +110,82 @@ class Observation:
     connection_client_id: int
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeObservation:
+    """Private evidence view; never financial completeness or execution admission."""
+
+    observation: Observation
+
+    @property
+    def missing_commissions(self) -> tuple[str, ...] | None:
+        snapshot = self.observation.snapshot
+        if snapshot is None:
+            return None
+        fees = {c.execId for c in snapshot.commissions}
+        return tuple(x.execId for x in snapshot.executions if x.execId not in fees)
+
+    @property
+    def orphan_commissions(self) -> tuple[str, ...] | None:
+        snapshot = self.observation.snapshot
+        if snapshot is None:
+            return None
+        executions = {x.execId for x in snapshot.executions}
+        return tuple(c.execId for c in snapshot.commissions if c.execId not in executions)
+
+    @property
+    def status(self) -> str:
+        snapshot = self.observation.snapshot
+        if self.observation.problems or (snapshot is not None and snapshot.native_quarantine):
+            return "QUARANTINED"
+        if (
+            snapshot is None
+            or not snapshot.executions
+            or self.missing_commissions
+            or self.orphan_commissions
+        ):
+            return "INCOMPLETE"
+        return "CONSISTENT_UNVERIFIED"
+
+    @property
+    def execution_authorized(self) -> bool:
+        return False
+
+    def fee_for(self, exec_id: str) -> obs.NativeCommission | None:
+        """An observed fee only; absence stays None, including orphan fees."""
+        snapshot = self.observation.snapshot
+        if snapshot is None or not any(x.execId == exec_id for x in snapshot.executions):
+            return None
+        return next((c for c in snapshot.commissions if c.execId == exec_id), None)
+
+    @property
+    def stream_complete(self) -> bool:
+        return False
+
+    def __bool__(self) -> bool:
+        raise TypeError("native execution evidence is not authorization")
+
+    def to_json(self) -> str:
+        snapshot = self.observation.snapshot
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "status": self.status,
+                "execution_authorized": False,
+                "stream_complete": False,
+                "executions": len(snapshot.executions) if snapshot else None,
+                "commission_observations": len(snapshot.commissions) if snapshot else None,
+                "missing_commissions": len(self.missing_commissions) if snapshot else None,
+                "orphan_commissions": len(self.orphan_commissions) if snapshot else None,
+            },
+            sort_keys=True,
+        )
+
+
 class _SourceBound(ValueError):
     pass
 
 
-def _encode(value: object, limit: int) -> bytes:
+def _encode(value: object, limit: int, *, native: bool = False) -> bytes:
     """Type-tagged immutable source, bounded before copying/formatting payloads.
 
     Full ordinary SDK instance dictionaries are retained, including unprojected
@@ -156,6 +235,16 @@ def _encode(value: object, limit: int) -> bytes:
             for child in item:
                 emit(",")
                 visit(child, depth + 1)
+        elif native and isinstance(item, Enum):
+            # Preserve the SDK execution option-lifecycle enum as data only.
+            # No enum import/construction occurs on replay; readonly stays closed.
+            string("enum")
+            emit(",")
+            string(kind.__module__ + "." + kind.__name__)
+            emit(",")
+            string(item.name)
+            emit(",")
+            visit(item.value, depth + 1)
         elif kind.__module__.endswith("_pb2"):
             # Presence-preserving source; only an owned wire opt-in checks known pairs.
             if item.ByteSize() * 2 > limit - len(output):
@@ -203,6 +292,8 @@ def _decode(source: bytes) -> object:
             return tuple(items) if kind == "tuple" else items
         if kind == "protobuf":
             return ProtobufEvidence(values[0], bytes.fromhex(values[1]))
+        if kind == "enum":
+            return SimpleNamespace(type_name=values[0], name=values[1], value=restore(values[2]))
         value = values[0]
         return {
             "str": lambda: value,
@@ -217,8 +308,9 @@ def _decode(source: bytes) -> object:
     return restore(json.loads(source))
 
 
-def _fields(name: str, source: bytes) -> dict:
-    if name not in FIELDS:
+def _fields(name: str, source: bytes, *, native: bool = False) -> dict:
+    catalog = FIELDS | (NATIVE_FIELDS if native else {})
+    if name not in catalog:
         raise obs.ObservationError("unsupported_callback")
     args, kwargs = _decode(source)
     signature = inspect.Signature(
@@ -227,15 +319,19 @@ def _fields(name: str, source: bytes) -> dict:
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
             default="" if field == "advancedOrderRejectJson" else inspect.Parameter.empty,
         )
-        for field in FIELDS[name]
+        for field in catalog[name]
     )
     bound = signature.bind(*args, **kwargs)
     bound.apply_defaults()
     return bound.arguments
 
 
-def _project(name: str, source: bytes) -> obs.Callback | None:
-    fields = _fields(name, source)
+def _project(name: str, source: bytes, *, native: bool = False) -> obs.Callback | None:
+    fields = _fields(name, source, native=native)
+    if native and name in NATIVE_FIELDS:
+        return _project_native(name, fields)
+    if native and name == "orderStatus":
+        return obs.NativeStatusIdentity(fields["orderId"], fields["clientId"], fields["permId"])
     if name == "nextValidId":
         obs.integer(fields["orderId"])
         return None  # Acquisition evidence only; never an execution capability.
@@ -261,6 +357,110 @@ def _project(name: str, source: bytes) -> obs.Callback | None:
     if name == "position":
         return obs.Position(**fields)
     return CONSTRUCTORS[name](**fields)
+
+
+def _project_native(name: str, fields: dict) -> obs.Callback:
+    if name == "execDetailsEnd":
+        return obs.NativeExecutionEnd(fields["reqId"])
+    if name == "commissionAndFeesReport":
+        fee = fields["commissionAndFeesReport"]
+        obs.require(
+            set(vars(fee))
+            <= {
+                "execId",
+                "commissionAndFees",
+                "currency",
+                "realizedPNL",
+                "yield_",
+                "yieldRedemptionDate",
+            },
+            "native_fee_fields",
+        )
+        return obs.NativeCommission(fee.execId, fee.commissionAndFees, fee.currency)
+    contract, execution = fields["contract"], fields["execution"]
+    supported = {
+        "orderId",
+        "clientId",
+        "permId",
+        "execId",
+        "time",
+        "acctNumber",
+        "exchange",
+        "side",
+        "shares",
+        "price",
+        "cumQty",
+        "avgPrice",
+        "orderRef",
+        "liquidation",
+        "evRule",
+        "evMultiplier",
+        "modelCode",
+        "lastLiquidity",
+        "pendingPriceRevision",
+        "submitter",
+        "optExerciseOrLapseType",
+    }
+    obs.require(set(vars(execution)) == supported, "native_execution_fields")
+    obs.require(
+        contract.secType == "STK"
+        and contract.currency == "USD"
+        and contract.exchange != ""
+        and contract.lastTradeDateOrContractMonth == ""
+        and contract.right == ""
+        # Protobuf STK may omit strike. Preserve the SDK UNSET sentinel in
+        # private source; do not reinterpret it as zero or a financial value.
+        and type(contract.strike) is float
+        and contract.strike in (0.0, sys.float_info.max)
+        and contract.multiplier == "",
+        "native_unsupported_contract",
+    )
+    obs.require(
+        contract.comboLegs in (None, []) and contract.deltaNeutralContract is None,
+        "native_unsupported_contract",
+    )
+    obs.require(
+        type(execution.liquidation) is int
+        and execution.liquidation == 0
+        and execution.evRule == ""
+        and type(execution.evMultiplier) is float
+        and execution.evMultiplier == 0.0
+        and execution.modelCode == ""
+        and type(execution.pendingPriceRevision) is bool
+        and not execution.pendingPriceRevision,
+        "native_unsupported_execution",
+    )
+    obs.integer(execution.lastLiquidity)
+    obs.require(execution.lastLiquidity <= 3, "native_unsupported_liquidity")
+    obs.text(execution.submitter, empty=True)
+    option = execution.optExerciseOrLapseType
+    obs.require(
+        option.type_name == "ibapi.execution.OptionExerciseType"
+        and option.name == "NoneItem"
+        and option.value == (-1, "None"),
+        "native_option_lifecycle",
+    )
+    identity = obs.NativeOrderIdentity(
+        execution.acctNumber,
+        execution.clientId,
+        execution.orderId,
+        execution.permId,
+        contract.conId,
+        contract.symbol,
+    )
+    return obs.NativeExecution(
+        fields["reqId"],
+        identity,
+        execution.execId,
+        execution.time,
+        execution.exchange,
+        execution.side,
+        execution.shares,
+        execution.price,
+        execution.cumQty,
+        execution.avgPrice,
+        execution.orderRef,
+    )
 
 
 class CallbackBridge:
@@ -298,6 +498,8 @@ class CallbackBridge:
             "invalid_total_bound",
         )
         self._policy = policy
+        self._native = bool(policy.native_orders)
+        self._pairs = PAIRS | (NATIVE if self._native else {})
         self._client_id = client_id
         self._scope = order_scope
         self._limits = limits
@@ -312,11 +514,14 @@ class CallbackBridge:
         self._bootstrap_types: dict[str, type] = {}
         self._active_packet: tuple[int, int] | None = None
         self._packet_count = 0
+        self._native_classic_seen = False
 
     def _enable_bootstrap(self, wrapper_type: type, *, snapshot: bool = False) -> None:
         with self._lock:
             obs.require(not self._captures and not self._bootstrap_types, "bootstrap_already_used")
-            self._bootstrap_types = bootstrap_types(wrapper_type, snapshot=snapshot)
+            self._bootstrap_types = bootstrap_types(
+                wrapper_type, snapshot=snapshot, native=self._native
+            )
 
     def _begin_packet(self, message_id: int) -> None:
         with self._lock:
@@ -325,10 +530,42 @@ class CallbackBridge:
             self._packet_count += 1
             obs.require(self._packet_count <= self._policy.max_events, "bootstrap_packet_bound")
             self._active_packet = self._packet_count, message_id
+            self._native_classic_seen = False
 
-    def _end_packet(self) -> None:
+    def _native_classic_fields(
+        self, message_id: int, fields: tuple[bytes, ...], version: int
+    ) -> None:
+        """Retain raw tokens and latch presence failure before SDK conversion.
+
+        Let the SDK still expose its callback on a blank/defaulted packet for
+        private evidence, but never permit that packet to certify consistency.
+        """
+        with self._lock:
+            obs.require(self._native, "native_evidence_disabled")
+            self.receive(self._policy.generation, "nativeClassicFields", version, fields)
+            try:
+                obs.require(
+                    self._active_packet is not None
+                    and self._active_packet[1] == message_id
+                    and not self._native_classic_seen,
+                    "native_classic_source_packet",
+                )
+                self._native_classic_seen = True
+                validate_native_classic_fields(message_id, fields, version)
+            except obs.ObservationError as exc:
+                self._failures.add(str(exc))
+
+    def _end_packet(self, *, validated: bool = False) -> None:
         with self._lock:
             obs.require(self._active_packet is not None, "bootstrap_packet_missing")
+            if self._native and validated is not True:
+                self._failures.add("native_packet_unvalidated")
+            if (
+                self._native
+                and self._active_packet[1] in {3, 11, 55, 59}
+                and not self._native_classic_seen
+            ):
+                self._failures.add("native_classic_source_missing")
             self._active_packet = None
 
     def _time(self) -> int:
@@ -369,6 +606,7 @@ class CallbackBridge:
                         self._limits.record_bytes,
                         self._limits.total_bytes - self._bytes,
                     ),
+                    native=self._native,
                 )
             except _SourceBound:
                 source = b""
@@ -406,6 +644,8 @@ class CallbackBridge:
             now = self._time()
             captures = tuple(self._captures)
             problems = sorted(self._failures)
+            if self._native and self._active_packet is not None:
+                problems.append("native_packet_inflight")
             events: list[obs.Event] = []
             next_id = False
             pending = None
@@ -415,9 +655,11 @@ class CallbackBridge:
                 if capture.problem:
                     problems.append(capture.problem)
                     continue
+                if self._native and capture.name == "nativeClassicFields":
+                    continue  # Original tokens, not a callback or financial event.
                 try:
                     if capture.name in self._bootstrap_types:
-                        wire_id, classic, _, _, _ = PAIRS[capture.name]
+                        wire_id, classic, _, _, _ = self._pairs[capture.name]
                         obs.require(
                             capture.packet_id is not None and capture.message_id == wire_id,
                             "bootstrap_packet_mismatch",
@@ -441,7 +683,7 @@ class CallbackBridge:
                             and capture.message_id == proto.message_id,
                             "bootstrap_pair_mismatch",
                         )
-                        fields = _fields(capture.name, capture.source)
+                        fields = _fields(capture.name, capture.source, native=self._native)
                         for key, value in expected.items():
                             path = key.split(".")
                             actual = fields[path[0]]
@@ -459,7 +701,7 @@ class CallbackBridge:
                         paired.add(proto.packet_id)
                         pending = None
                     elif self._bootstrap_types and capture.message_id in {
-                        PAIRS[name][0] for name in self._bootstrap_types
+                        self._pairs[name][0] for name in self._bootstrap_types
                     }:
                         obs.require(
                             capture.name == "connectionClosed", "bootstrap_unpaired_callback"
@@ -470,9 +712,27 @@ class CallbackBridge:
                             next_value is None or next_value == value, "bootstrap_next_id_conflict"
                         )
                         next_value = value
-                    callback = _project(capture.name, capture.source)
+                    if self._native and capture.name in NATIVE_FIELDS:
+                        classic_id = {
+                            "execDetails": 11,
+                            "execDetailsEnd": 55,
+                            "commissionAndFeesReport": 59,
+                        }[capture.name]
+                        obs.require(
+                            capture.packet_id is not None
+                            and (
+                                capture.message_id == classic_id
+                                or (
+                                    capture.packet_id in paired
+                                    and capture.message_id == classic_id + 200
+                                )
+                            ),
+                            "native_callback_packet",
+                        )
+                    callback = _project(capture.name, capture.source, native=self._native)
                     if callback is None:
-                        next_id = True
+                        if capture.name == "nextValidId":
+                            next_id = True
                     else:
                         events.append(
                             obs.Event(
@@ -501,17 +761,22 @@ class CallbackBridge:
                     if self._active_packet == (pending[0].packet_id, pending[0].message_id)
                     else "bootstrap_pair_missing"
                 )
-            if not next_id:
+            if not next_id and not self._native:
                 problems.append("missing_next_valid_id")
             snapshot = None
             try:
-                candidate = obs.replay(self._policy, events)
+                candidate = obs.replay(self._policy, events, complete=not self._native)
+                if self._native:
+                    obs.require(
+                        candidate.connected and candidate.managed and not candidate.faulted,
+                        "native_stream_unavailable",
+                    )
                 if not problems:
                     snapshot = candidate
             except obs.ObservationError as exc:
                 problems.append("reducer:" + str(exc))
             return Observation(
-                "COMPLETE" if snapshot is not None else "INCOMPLETE",
+                "COMPLETE" if snapshot is not None and not self._native else "INCOMPLETE",
                 captures,
                 tuple(events),
                 snapshot,
@@ -524,6 +789,10 @@ class CallbackBridge:
                 self._client_id,
             )
 
+    def native_observation(self) -> NativeObservation:
+        obs.require(self._native, "native_evidence_disabled")
+        return NativeObservation(self.observation())
+
     def wrapper(self, wrapper_type: type) -> object:
         """Adapt an explicitly supplied EWrapper class without importing the SDK.
 
@@ -535,7 +804,8 @@ class CallbackBridge:
             wrapper_type.__name__ == "EWrapper" and wrapper_type.__bases__ == (object,),
             "incompatible_wrapper",
         )
-        for name, fields in FIELDS.items():
+        catalog = FIELDS | (NATIVE_FIELDS if self._native else {})
+        for name, fields in catalog.items():
             method = getattr(wrapper_type, name, None)
             obs.require(callable(method), "incompatible_wrapper")
             obs.require(
@@ -558,4 +828,8 @@ class CallbackBridge:
         obs.require(set(FIELDS) <= methods.keys(), "incompatible_wrapper")
         # No EWrapper constructor, SDK logging hook, or client constructor runs.
         methods["__init__"] = lambda _wrapper: None
+        if self._native:
+            methods["_native_classic_fields"] = lambda _wrapper, message_id, fields, version: (
+                self._native_classic_fields(message_id, fields, version)
+            )
         return type("ReadOnlyCallbacks", (wrapper_type,), methods)()

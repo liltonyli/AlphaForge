@@ -55,6 +55,18 @@ def number(value: object, *, signed: bool = False, price: bool = False) -> Decim
     return result
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeOrderIdentity:
+    """Offline expected identity, not an allocation, ownership lease or permit."""
+
+    account: str
+    clientId: int
+    orderId: int
+    permId: int
+    conId: int
+    symbol: str
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     """Pin one expected native Paper account ID, never a login credential."""
@@ -65,6 +77,7 @@ class Policy:
     clientIds: tuple[int, ...] = (0,)
     required_summary: tuple[tuple[str, str], ...] = (("NetLiquidation", "USD"),)
     max_events: int = 1024
+    native_orders: tuple[NativeOrderIdentity, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +173,40 @@ class Error:
     advancedOrderRejectJson: str = ""
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeExecution:
+    reqId: int
+    identity: NativeOrderIdentity
+    execId: str
+    time: str
+    exchange: str
+    side: str
+    shares: Decimal
+    price: float
+    cumQty: Decimal
+    avgPrice: float
+    orderRef: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeCommission:
+    execId: str
+    commissionAndFees: float
+    currency: str
+
+
+@dataclass(frozen=True, slots=True)
+class NativeExecutionEnd:
+    reqId: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class NativeStatusIdentity:
+    orderId: int
+    clientId: int
+    permId: int
+
+
 # Local records project selected callback fields; they are not SDK objects.
 type Callback = (
     ConnectAck
@@ -173,6 +220,10 @@ type Callback = (
     | Position
     | PositionEnd
     | Error
+    | NativeExecution
+    | NativeCommission
+    | NativeExecutionEnd
+    | NativeStatusIdentity
 )
 
 
@@ -198,6 +249,14 @@ class Snapshot:
     orders_end: bool = False
     positions_end: bool = False
     faulted: bool = False
+    executions: tuple[NativeExecution, ...] = ()
+    commissions: tuple[NativeCommission, ...] = ()
+    execution_ends: tuple[int, ...] = ()
+    native_quarantine: tuple[str, ...] = ()
+
+    @property
+    def execution_authorized(self) -> bool:
+        return False
 
 
 SUMMARY_TAGS = frozenset(
@@ -264,6 +323,106 @@ def _policy(policy: Policy) -> None:
     require(
         len(set(policy.required_summary)) == len(policy.required_summary), "duplicate_summary_scope"
     )
+    require(type(policy.native_orders) is tuple and len(policy.native_orders) <= 16, "native_bound")
+    for identity in policy.native_orders:
+        _native_identity(identity)
+        require(identity.account == policy.account, "native_account_binding")
+        require(identity.clientId in policy.clientIds, "native_client_binding")
+    require(
+        len({(i.clientId, i.orderId) for i in policy.native_orders}) == len(policy.native_orders)
+        and len({i.permId for i in policy.native_orders}) == len(policy.native_orders),
+        "native_duplicate_identity",
+    )
+
+
+def _native_identity(identity: NativeOrderIdentity) -> None:
+    require(type(identity) is NativeOrderIdentity, "native_identity_type")
+    text(identity.account, 32)
+    integer(identity.clientId, 1)
+    integer(identity.orderId)
+    integer(identity.conId, 1)
+    require(type(identity.permId) is int and 0 < identity.permId < 2**63, "native_perm_id")
+    require(
+        type(identity.symbol) is str and identity.symbol in SYMBOLS,
+        "native_symbol",
+    )
+
+
+def _native_fold(state: Snapshot, callback: object) -> Snapshot:
+    """Native evidence sets only. No totals, lifecycle, bookings or release logic."""
+    require(bool(state.policy.native_orders), "native_evidence_disabled")
+    if type(callback) is NativeStatusIdentity:
+        integer(callback.orderId)
+        integer(callback.clientId, 1)
+        require(type(callback.permId) is int and 0 < callback.permId < 2**63, "native_perm_id")
+        require(
+            any(
+                (i.orderId, i.clientId, i.permId)
+                == (callback.orderId, callback.clientId, callback.permId)
+                for i in state.policy.native_orders
+            ),
+            "native_identity_binding",
+        )
+        return state  # Identity corroboration only; no fill accounting.
+    if type(callback) is NativeExecutionEnd:
+        require(
+            type(callback.reqId) is int and callback.reqId == state.policy.reqId,
+            "native_request_binding",
+        )
+        require(callback.reqId not in state.execution_ends, "native_duplicate_execution_end")
+        return replace(state, execution_ends=(*state.execution_ends, callback.reqId))
+    if type(callback) is NativeCommission:
+        text(callback.execId)
+        require(
+            type(callback.currency) is str and callback.currency == "USD", "native_fee_currency"
+        )
+        number(callback.commissionAndFees, price=True)
+        previous = next((c for c in state.commissions if c.execId == callback.execId), None)
+        require(
+            previous is None
+            or previous.commissionAndFees.hex() == callback.commissionAndFees.hex(),
+            "native_conflicting_commission",
+        )
+        return state if previous else replace(state, commissions=(*state.commissions, callback))
+    require(type(callback) is NativeExecution, "native_callback_type")
+    c = callback
+    _native_identity(c.identity)
+    require(c.identity in state.policy.native_orders, "native_identity_binding")
+    require(type(c.reqId) is int and c.reqId in {-1, state.policy.reqId}, "native_request_binding")
+    require(c.reqId not in state.execution_ends, "native_details_after_request_end")
+    for value in (c.execId, c.time, c.exchange):
+        text(value)
+    text(c.orderRef, empty=True)
+    require(c.side in {"BOT", "SLD"}, "native_side")
+    require(type(c.shares) is Decimal and number(c.shares) > 0, "native_shares")
+    require(type(c.cumQty) is Decimal and number(c.cumQty) >= c.shares, "native_cumulative")
+    require(number(c.price, price=True) > 0 and number(c.avgPrice, price=True) > 0, "native_price")
+    require(
+        all(x.side == c.side for x in state.executions if x.identity == c.identity),
+        "native_order_side_conflict",
+    )
+    previous = next((x for x in state.executions if x.execId == c.execId), None)
+    if previous is not None:
+        # reqId is query provenance, not execution identity. Never count a replay
+        # from another query as a new execution. Preserve both source envelopes.
+        require(
+            replace(c, reqId=previous.reqId) == previous
+            and c.shares.as_tuple() == previous.shares.as_tuple()
+            and c.cumQty.as_tuple() == previous.cumQty.as_tuple()
+            and c.price.hex() == previous.price.hex()
+            and c.avgPrice.hex() == previous.avgPrice.hex(),
+            "native_conflicting_execution",
+        )
+        return state
+    family, separator, revision = c.execId.rpartition(".")
+    uncertain = not separator or not family or revision != "01"
+    uncertain = uncertain or any(x.execId.rpartition(".")[0] == family for x in state.executions)
+    quarantine = state.native_quarantine
+    if uncertain:
+        quarantine = tuple(dict.fromkeys((*quarantine, "execution_correction_or_unknown_relation")))
+    # Out-of-order callbacks are evidence, not permission to infer a gap-free
+    # cumulative ledger. Do not order by broker time or subtract cumQty values.
+    return replace(state, executions=(*state.executions, c), native_quarantine=quarantine)
 
 
 def _currency(value: str) -> None:
@@ -357,6 +516,8 @@ def _fold(state: Snapshot, event: Event) -> Snapshot:
         require(c.accountsList == p.account, "foreign_or_ambiguous_account")
         return replace(state, managed=True)
     require(state.managed, "missing_managed_accounts")
+    if type(c) in {NativeExecution, NativeCommission, NativeExecutionEnd, NativeStatusIdentity}:
+        return _native_fold(state, c)
     if type(c) is AccountSummary:
         require(not state.summary_end, "summary_after_end")
         integer(c.reqId)
