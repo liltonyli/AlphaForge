@@ -766,3 +766,173 @@ def test_f1_duplicate_event_sequence_is_rejected_without_repair():
             captures=tuple(captures),
             problems=(),
         )
+
+
+F2_FORMS = (
+    "duplicate_account",
+    "duplicate_equal",
+    "duplicate_metadata",
+    "invalid_boolean",
+    "integer_coercion",
+    "integer_spelling",
+    "decimal_spelling",
+    "float_spelling",
+    "extra_float",
+    "none_payload",
+    "extra_enum",
+    "byte_whitespace",
+    "args_list",
+    "kwargs_list",
+    "envelope_list",
+)
+
+
+def encoding_contradiction(binding, fault):
+    bridge = complete_bridge()
+    entry = receipt(bridge, binding)
+    original = entry.native.observation
+    captures = list(original.captures)
+    index = 2 if fault in {"byte_whitespace", "kwargs_list"} else 3
+    source = captures[index].source
+    node = json.loads(source)
+    target = {
+        "duplicate_account": "acctNumber",
+        "duplicate_equal": "acctNumber",
+        "duplicate_metadata": "primaryExchange",
+        "invalid_boolean": "pendingPriceRevision",
+        "integer_coercion": "liquidation",
+        "integer_spelling": "clientId",
+        "decimal_spelling": "shares",
+        "float_spelling": "strike",
+        "extra_float": "price",
+        "none_payload": "deltaNeutralContract",
+        "extra_enum": "optExerciseOrLapseType",
+    }.get(fault)
+
+    def mutate(tree):
+        if type(tree) is not list:
+            return False
+        if fault == "byte_whitespace" and tree and tree[0] == "bytes" and tree[1]:
+            tree[1] = " ".join(tree[1][i : i + 2] for i in range(0, len(tree[1]), 2))
+            return True
+        if tree and tree[0] == "object":
+            for i, pair in enumerate(tree[1:], 1):
+                if pair[0] != target:
+                    continue
+                if fault.startswith("duplicate"):
+                    bad = pair[1] if fault == "duplicate_equal" else ["str", "DU7654321"]
+                    tree.insert(i, [target, bad])
+                else:
+                    pair[1] = {
+                        "invalid_boolean": ["bool", "not-a-bool"],
+                        "integer_coercion": ["int", False],
+                        "integer_spelling": ["int", "05"],
+                        "decimal_spelling": ["Decimal", "01.000"],
+                        "float_spelling": ["float", "0"],
+                        "extra_float": [*pair[1], "discarded"],
+                        "none_payload": ["NoneType", "not-none"],
+                        "extra_enum": [
+                            "enum",
+                            "ibapi.execution.OptionExerciseType",
+                            "NoneItem",
+                            ["tuple", ["int", "-1"], ["str", "None"]],
+                            "discarded",
+                        ],
+                    }[fault]
+                return True
+        return any(mutate(child) for child in tree if type(child) is list)
+
+    if fault == "args_list":
+        node[1][0] = "list"
+    elif fault == "kwargs_list":
+        node[2] = ["list"]
+    elif fault == "envelope_list":
+        node[0] = "list"
+    else:
+        assert mutate(node)
+    bad = json.dumps(node, separators=(",", ":")).encode()
+    captures[index] = replace(captures[index], source=bad)
+    native = NativeObservation(replace(original, captures=tuple(captures)))
+    return (
+        replace(
+            entry,
+            native=native,
+            provenance=replace(entry.provenance, source_sha256=native_source_sha256(native)),
+        ),
+        source,
+        bad,
+    )
+
+
+@pytest.mark.parametrize("fault", F2_FORMS)
+def test_f2_invalid_encoding_append_reopen_and_legacy_checkpoint(binding, fault, monkeypatch):
+    import alphaforge.ibkr.callback_bridge as module
+
+    entry, source, bad = encoding_contradiction(binding, fault)
+    decode = module._decode
+    # Model only the precisely known old lossy materialization for this fixture.
+    # Actual rejected-SDK journals are separately retained and checked by the
+    # verifier; do not implement another unsafe decoder to construct unit data.
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_decode", lambda value: decode(source if value == bad else value))
+        with NativeEvidenceJournal.create(binding, POLICY) as journal:
+            assert journal.record(entry, evaluated_at=T).status == "CONSISTENT_UNVERIFIED"
+    before = Path(binding.path).read_bytes()
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(binding, POLICY)
+    assert Path(binding.path).read_bytes() == before
+
+    # A separate new file must persist quarantine, never the old successful state.
+    fresh = replace(binding, path=binding.path.replace("native.sqlite3", "fresh.sqlite3"))
+    with NativeEvidenceJournal.create(fresh, POLICY) as journal:
+        result = journal.record(entry, evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert result.native.observation.captures == entry.native.observation.captures
+        assert {"source_encoding_invalid", "native_replay_classic_source"} & set(
+            result.native.observation.problems
+        )
+        assert_fenced(result, fresh)
+    with NativeEvidenceJournal.open(fresh, POLICY) as journal:
+        result = journal.report(evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert result.native.observation.captures == entry.native.observation.captures
+
+
+@pytest.mark.parametrize("index", [2, 3])
+def test_f3_unset_substitute_append_reopen_and_legacy_checkpoint(binding, index, monkeypatch):
+    import alphaforge.ibkr.bootstrap as module
+    from alphaforge.ibkr.callback_bridge import _decode, _encode, _fields
+
+    bridge = complete_bridge()
+    send(bridge, "orderStatus", 12, "Submitted", D(0), D(2), 0.0, 998877, 0, 0.0, 5, "", 0.0)
+    entry = receipt(bridge, binding)
+    captures = list(entry.native.observation.captures)
+    (version, tokens), kwargs = _decode(captures[-2].source)
+    changed = list(tokens)
+    changed[index] = b"2147483647"
+    captures[-2] = replace(captures[-2], source=_encode(((version, tuple(changed)), kwargs), 65536))
+    fields = _fields("orderStatus", captures[-1].source, native=True)
+    fields["filled" if index == 2 else "remaining"] = D("2147483647")
+    captures[-1] = replace(captures[-1], source=_encode(((), fields), 65536))
+    native = NativeObservation(replace(entry.native.observation, captures=tuple(captures)))
+    entry = replace(
+        entry,
+        native=native,
+        provenance=replace(entry.provenance, source_sha256=native_source_sha256(native)),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_CLASSIC_UNSET_DECIMAL", set())  # Old 2147483647 comparison rule.
+        with NativeEvidenceJournal.create(binding, POLICY) as journal:
+            assert journal.record(entry, evaluated_at=T).status == "CONSISTENT_UNVERIFIED"
+    before = Path(binding.path).read_bytes()
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(binding, POLICY)
+    assert Path(binding.path).read_bytes() == before
+    fresh = replace(binding, path=binding.path.replace("native.sqlite3", "fresh.sqlite3"))
+    with NativeEvidenceJournal.create(fresh, POLICY) as journal:
+        result = journal.record(entry, evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert "native_classic_correspondence" in result.native.observation.problems
+        assert result.native.observation.captures == tuple(captures)
+    with NativeEvidenceJournal.open(fresh, POLICY) as journal:
+        assert journal.report(evaluated_at=T).status == "QUARANTINED"

@@ -19,6 +19,9 @@ def main() -> int:
     parser.add_argument("--reproduce-f1", action="store_true")
     parser.add_argument("--f1-only", action="store_true")
     parser.add_argument("--f1-synthetic-journals", type=Path)
+    parser.add_argument("--f23-only", action="store_true")
+    parser.add_argument("--reproduce-f23", action="store_true")
+    parser.add_argument("--f23-synthetic-journals", type=Path)
     args = parser.parse_args()
 
     def deny(event, arguments):
@@ -218,6 +221,259 @@ def main() -> int:
 
             def expected_remediation_status(self):
                 return "CONSISTENT_UNVERIFIED" if args.reproduce_rejected else "QUARANTINED"
+
+            def test_f2_f3_audit_counterexamples(self):
+                import json
+                from datetime import timedelta
+                from decimal import Decimal
+                from tempfile import TemporaryDirectory
+
+                from ibapi.const import UNSET_DECIMAL
+
+                from alphaforge.ibkr.callback_bridge import NativeObservation, _encode, _fields
+                from alphaforge.ibkr.execution_evidence import Provenance, SourceKind
+                from alphaforge.ibkr.native_persistence import (
+                    NativeEvidenceJournal,
+                    NativeReceipt,
+                    native_source_sha256,
+                )
+                from alphaforge.paper.storage import StorageError
+
+                def mutate(node, field, value, duplicate=False):
+                    if type(node) is not list:
+                        return False
+                    if node and node[0] == "object":
+                        for i, pair in enumerate(node[1:], 1):
+                            if pair[0] == field:
+                                if duplicate:
+                                    node.insert(i, [field, ["str", value]])
+                                else:
+                                    pair[1] = ["bool", value]
+                                return True
+                    return any(
+                        mutate(child, field, value, duplicate)
+                        for child in node
+                        if type(child) is list
+                    )
+
+                for case in ("duplicate_account", "invalid_boolean", "unset_substitute"):
+                    if args.f23_synthetic_journals is not None:
+                        # Registration of the three explicitly retained fictional
+                        # journals created before production edits, never inferred
+                        # from their contents or historical private Broker files.
+                        binding = self.f1_binding(args.f23_synthetic_journals.resolve() / case)
+                        at = binding.acquisition_started_at
+                        binding = replace(
+                            binding,
+                            owner=replace(
+                                binding.owner, lease_epoch="lease-1", database="database-1"
+                            ),
+                            prepared=replace(
+                                binding.prepared,
+                                order_id="intent-1",
+                                prepared_at=at - timedelta(seconds=2),
+                            ),
+                            acquisition_started_at=at - timedelta(seconds=1),
+                            history_from=at - timedelta(seconds=2),
+                        )
+                        before = Path(binding.path).read_bytes()
+                        with self.assertRaises(StorageError):
+                            NativeEvidenceJournal.open(binding, policy, wrapper_type=sdk.wrapper)
+                        self.assertEqual(Path(binding.path).read_bytes(), before)
+                        print(f"F2/F3 legacy {case}: REJECTED unchanged", flush=True)
+                        continue
+                    for protobuf in (False,) if case == "unset_substitute" else (False, True):
+                        with (
+                            self.subTest(case=case, protobuf=protobuf),
+                            TemporaryDirectory() as temporary,
+                        ):
+                            binding = self.f1_binding(Path(temporary).resolve())
+                            at = binding.acquisition_started_at
+                            system = self.make()
+                            self.feed(
+                                system,
+                                211 if protobuf else 11,
+                                execution_message() if protobuf else self.classic(),
+                            )
+                            self.feed(
+                                system,
+                                259 if protobuf else 59,
+                                fee_message()
+                                if protobuf
+                                else b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0",
+                            )
+                            if case == "unset_substitute":
+                                self.feed(
+                                    system,
+                                    3,
+                                    b"12\0Submitted\x002147483647\x002.000\x000\x00998877\x000\x000\x005\0\x000\0",
+                                )
+                            original = system[0].native_observation().observation
+                            captures = list(original.captures)
+                            if case == "unset_substitute":
+                                fields = _fields("orderStatus", captures[-1].source, native=True)
+                                self.assertIs(type(fields["filled"]), Decimal)
+                                self.assertEqual(
+                                    fields["filled"].as_tuple(), UNSET_DECIMAL.as_tuple()
+                                )
+                                self.assertNotEqual(fields["filled"], Decimal("2147483647"))
+                                fields["filled"] = Decimal("2147483647")
+                                captures[-1] = replace(
+                                    captures[-1], source=_encode(((), fields), 65536)
+                                )
+                            else:
+                                index = next(
+                                    i for i, c in enumerate(captures) if c.name == "execDetails"
+                                )
+                                node = json.loads(captures[index].source)
+                                self.assertTrue(
+                                    mutate(
+                                        node,
+                                        "acctNumber"
+                                        if case == "duplicate_account"
+                                        else "pendingPriceRevision",
+                                        "DU7654321"
+                                        if case == "duplicate_account"
+                                        else "not-a-bool",
+                                        case == "duplicate_account",
+                                    )
+                                )
+                                captures[index] = replace(
+                                    captures[index],
+                                    source=json.dumps(node, separators=(",", ":")).encode(),
+                                )
+                            native = NativeObservation(
+                                replace(original, captures=tuple(captures), problems=())
+                            )
+                            entry = NativeReceipt(
+                                1,
+                                Provenance(
+                                    1,
+                                    "fictional-f23",
+                                    SourceKind.SYNTHETIC,
+                                    binding.owner,
+                                    "fictional",
+                                    native_source_sha256(native),
+                                    "1052.1",
+                                    at,
+                                    at,
+                                    at + timedelta(seconds=20),
+                                ),
+                                native,
+                                True,
+                                at,
+                                at,
+                            )
+                            expected = (
+                                "CONSISTENT_UNVERIFIED" if args.reproduce_f23 else "QUARANTINED"
+                            )
+                            with NativeEvidenceJournal.create(
+                                binding, policy, wrapper_type=sdk.wrapper
+                            ) as journal:
+                                report = journal.record(entry, evaluated_at=at)
+                                self.assertEqual(report.status, expected)
+                                self.assertEqual(
+                                    report.native.observation.captures, tuple(captures)
+                                )
+                                self.assertFalse(report.execution_authorized)
+                                if not args.reproduce_f23:
+                                    self.assertIn(
+                                        "source_encoding_invalid"
+                                        if case != "unset_substitute"
+                                        else "native_classic_correspondence",
+                                        report.native.observation.problems,
+                                    )
+                            with NativeEvidenceJournal.open(
+                                binding, policy, wrapper_type=sdk.wrapper
+                            ) as journal:
+                                self.assertEqual(journal.report(evaluated_at=at).status, expected)
+                            print(
+                                f"F2/F3 {case} protobuf={protobuf}: append/reopen {expected}",
+                                flush=True,
+                            )
+
+            def test_f3_all_native_decimal_slots_match_official_unset_semantics(self):
+                from decimal import Decimal
+
+                from ibapi.const import UNSET_DECIMAL
+
+                from alphaforge.ibkr.bootstrap import validate_native_classic_callback
+                from alphaforge.ibkr.callback_bridge import _encode, _fields
+
+                sentinel_tokens = (
+                    b"2147483647",
+                    b"9223372036854775807",
+                    b"1.7976931348623157E308",
+                    b"-9223372036854775808",
+                )
+                for code, index, field in (
+                    (3, 2, "filled"),
+                    (3, 3, "remaining"),
+                    (11, 18, "shares"),
+                    (11, 23, "cumQty"),
+                ):
+                    for token in (*sentinel_tokens, b"", b"0", b"0.000", b"2147483647.0"):
+                        with self.subTest(message=code, index=index, token=token):
+                            tokens = (
+                                self.classic()
+                                if code == 11
+                                else (
+                                    b"12\0Submitted\x000\x002.000\x000\x00998877"
+                                    b"\x000\x000\x005\0\x000\0"
+                                )
+                            ).split(b"\0")[:-1]
+                            tokens[index] = token
+                            system = self.make()
+                            self.feed(system, code, b"\0".join(tokens) + b"\0")
+                            original = system[0].native_observation().observation
+                            callback = original.captures[-1]
+                            fields = _fields(callback.name, callback.source, native=True)
+                            actual = (
+                                fields[field] if code == 3 else vars(fields["execution"])[field]
+                            )
+                            self.assertIs(type(actual), Decimal)
+                            expected = (
+                                UNSET_DECIMAL
+                                if token in (*sentinel_tokens, b"")
+                                else Decimal(token.decode())
+                            )
+                            self.assertEqual(actual.as_tuple(), expected.as_tuple())
+                            if token == b"":
+                                with self.assertRaises(o.ObservationError):
+                                    validate_native_classic_callback(
+                                        code, tuple(tokens), 226, callback.name, fields
+                                    )
+                                self.assertEqual(
+                                    system[0].native_observation().status, "QUARANTINED"
+                                )
+                                continue
+                            validate_native_classic_callback(
+                                code, tuple(tokens), 226, callback.name, fields
+                            )
+                            if token in sentinel_tokens and code == 11:
+                                # Correspondence never makes an unset execution
+                                # quantity usable by the financial Reducer.
+                                self.assertEqual(
+                                    system[0].native_observation().status, "QUARANTINED"
+                                )
+                            if token in sentinel_tokens:
+                                for substitute in (Decimal(token.decode()), int(UNSET_DECIMAL)):
+                                    changed = _fields(callback.name, callback.source, native=True)
+                                    container = changed if code == 3 else vars(changed["execution"])
+                                    container[field] = substitute
+                                    with self.assertRaisesRegex(
+                                        o.ObservationError, "native_classic_correspondence"
+                                    ):
+                                        validate_native_classic_callback(
+                                            code, tuple(tokens), 226, callback.name, changed
+                                        )
+                                    captures = (
+                                        *original.captures[:-1],
+                                        replace(callback, source=_encode(((), changed), 65536)),
+                                    )
+                                    self.assertEqual(
+                                        self.f1_replay(original, captures).status, "QUARANTINED"
+                                    )
 
             def f1_replay(self, original, captures):
                 from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS, replay_native_captures
@@ -962,6 +1218,10 @@ def main() -> int:
 
         suite = (
             unittest.defaultTestLoader.loadTestsFromName(
+                "test_f2_f3_audit_counterexamples", NativeSDK
+            )
+            if args.f23_only
+            else unittest.defaultTestLoader.loadTestsFromName(
                 "test_f1_eight_raw_callback_counterexamples", NativeSDK
             )
             if args.f1_only

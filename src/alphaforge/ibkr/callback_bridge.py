@@ -6,6 +6,7 @@ arrival order is evidence; only observations.replay decides consistency.
 
 import inspect
 import json
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from functools import wraps
 from threading import RLock
 from time import monotonic_ns
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, NoReturn
 
 from alphaforge.ibkr import observations as obs
 from alphaforge.ibkr.bootstrap import (
@@ -283,6 +284,77 @@ def _encode(value: object, limit: int, *, native: bool = False) -> bytes:
 
 
 def _decode(source: bytes) -> object:
+    """Validate this encoder's entire bounded grammar before restoring objects.
+
+    Member pairs remain lists until uniqueness is established. Numeric and byte
+    strings must be exact encoder representations; no coercion, omitted payload,
+    ignored trailing item or Boolean default can hide conflicting source data.
+    """
+
+    def invalid(*_args: object) -> NoReturn:
+        raise obs.ObservationError("source_encoding_invalid")
+
+    def require(condition: bool) -> None:
+        if not condition:
+            invalid()
+
+    nodes = 0
+
+    def validate(node: object, depth: int) -> None:
+        nonlocal nodes
+        nodes += 1
+        require(nodes <= 4096 and depth <= 10 and type(node) is list and bool(node))
+        kind, *values = node
+        require(type(kind) is str)
+        if kind in {"dict", "object"}:
+            require(len(values) <= 512)
+            names = set()
+            for pair in values:
+                require(type(pair) is list and len(pair) == 2)
+                key, value = pair
+                require(type(key) is str and len(key) <= 128 and key not in names)
+                names.add(key)
+                validate(value, depth + 1)
+        elif kind in {"tuple", "list"}:
+            require(len(values) <= 512)
+            for value in values:
+                validate(value, depth + 1)
+        elif kind in {"protobuf", "enum"}:
+            require(len(values) == (2 if kind == "protobuf" else 3))
+            require(type(values[0]) is str and 0 < len(values[0]) <= 256)
+            if kind == "protobuf":
+                hex_string(values[1])
+            else:
+                require(type(values[1]) is str and 0 < len(values[1]) <= 128)
+                validate(values[2], depth + 1)
+        else:
+            require(kind in {"str", "int", "float", "Decimal", "bool", "NoneType", "bytes"})
+            require(len(values) == 1 and type(values[0]) is str)
+            value = values[0]
+            if kind == "int":
+                require(len(value) <= 79 and re.fullmatch(r"0|-?[1-9][0-9]*", value) is not None)
+                require(int(value).bit_length() <= 256)
+            elif kind == "float":
+                require(float.fromhex(value).hex() == value)
+            elif kind == "Decimal":
+                # Decimal.__str__ uses the thread's capitals setting. Both E/e
+                # spellings can be genuine encoder output; preserve source bytes
+                # and compare all other characters exactly, including precision.
+                require(str(Decimal(value)).replace("E", "e") == value.replace("E", "e"))
+            elif kind == "bool":
+                require(value in {"True", "False"})
+            elif kind == "NoneType":
+                require(value == "None")
+            elif kind == "bytes":
+                hex_string(value)
+
+    def hex_string(value: object) -> None:
+        require(
+            type(value) is str
+            and len(value) % 2 == 0
+            and re.fullmatch(r"[0-9a-f]*", value) is not None
+        )
+
     def restore(node: list) -> object:
         kind, *values = node
         if kind in {"dict", "object"}:
@@ -306,14 +378,40 @@ def _decode(source: bytes) -> object:
             "bytes": lambda: bytes.fromhex(value),
         }[kind]()
 
-    return restore(json.loads(source))
+    try:
+        require(type(source) is bytes and len(source) <= 262_144)
+        # Encoder output is ASCII JSON with tagged arrays, never JSON objects or
+        # bare numbers/constants. Reject those while parsing, before coercion.
+        tree = json.loads(
+            source.decode("ascii"),
+            object_pairs_hook=invalid,
+            parse_int=invalid,
+            parse_float=invalid,
+            parse_constant=invalid,
+        )
+        validate(tree, 0)
+        return restore(tree)
+    except (ValueError, TypeError, ArithmeticError, RecursionError):
+        invalid()
+
+
+def _arguments(source: bytes) -> tuple[tuple, dict]:
+    value = _decode(source)
+    obs.require(
+        type(value) is tuple
+        and len(value) == 2
+        and type(value[0]) is tuple
+        and type(value[1]) is dict,
+        "source_encoding_invalid",
+    )
+    return value
 
 
 def _fields(name: str, source: bytes, *, native: bool = False) -> dict:
     catalog = FIELDS | (NATIVE_FIELDS if native else {})
     if name not in catalog:
         raise obs.ObservationError("unsupported_callback")
-    args, kwargs = _decode(source)
+    args, kwargs = _arguments(source)
     signature = inspect.Signature(
         inspect.Parameter(
             field,
@@ -671,7 +769,7 @@ class CallbackBridge:
                             pending is None and capture.packet_id not in paired,
                             "bootstrap_pair_duplicate",
                         )
-                        args, kwargs = _decode(capture.source)
+                        args, kwargs = _arguments(capture.source)
                         source = bind_bootstrap(capture.name, args, kwargs)
                         fields = bootstrap_fields(
                             capture.name, source, self._bootstrap_types[capture.name]
@@ -865,7 +963,7 @@ def _native_classic_correspondence(captures: tuple[Capture, ...]) -> tuple[str, 
                 and raw.received_ns <= callback.received_ns,
                 "native_classic_packet_correspondence",
             )
-            args, kwargs = _decode(raw.source)
+            args, kwargs = _arguments(raw.source)
             obs.require(not kwargs and len(args) == 2, "native_classic_packet_correspondence")
             validate_native_classic_callback(
                 raw.message_id,
@@ -958,7 +1056,7 @@ def replay_native_captures(
             last_packet = capture.packet_id
         if capture.name == "nativeClassicFields":
             try:
-                args, kwargs = _decode(capture.source)
+                args, kwargs = _arguments(capture.source)
                 obs.require(
                     not kwargs and len(args) == 2 and capture.packet_id not in raw_packets,
                     "native_classic_source_packet",

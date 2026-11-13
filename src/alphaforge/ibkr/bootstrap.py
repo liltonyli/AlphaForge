@@ -129,6 +129,17 @@ NATIVE = {
 }
 ALL_PAIRS = PAIRS | NATIVE
 
+# Pinned 1052.1 utils.decode(Decimal): exact lexical tokens map to const.UNSET_DECIMAL.
+# The same-looking ordinary values/spellings are not interchangeable with it.
+_CLASSIC_DECIMAL_SLOTS = {3: {2, 3}, 11: {18, 23}}
+_CLASSIC_UNSET_DECIMAL = {
+    b"2147483647",
+    b"9223372036854775807",
+    b"1.7976931348623157E308",
+    b"-9223372036854775808",
+}
+_SDK_UNSET_DECIMAL = Decimal(2**127 - 1)
+
 
 def validate_native_classic_fields(
     message_id: int, fields: tuple[bytes, ...], version: int
@@ -183,6 +194,11 @@ def validate_native_classic_fields(
         sentinel_metadata = (message_id == 11 and index == 6) or (
             message_id == 59 and index in {4, 5}
         )
+        if (
+            index in _CLASSIC_DECIMAL_SLOTS.get(message_id, ())
+            and fields[index] in _CLASSIC_UNSET_DECIMAL
+        ):
+            continue  # Retain the SDK sentinel as unknown, never a financial quantity.
         if sentinel_metadata and fields[index] in {
             b"1.7976931348623157E308",
             b"1.7976931348623157e+308",
@@ -325,7 +341,11 @@ def validate_native_classic_callback(
         if index in integers:
             expected = int(raw)
         elif index in decimals:
-            expected = Decimal(raw.decode("ascii"))
+            expected = (
+                _SDK_UNSET_DECIMAL
+                if raw in _CLASSIC_UNSET_DECIMAL
+                else Decimal(raw.decode("ascii"))
+            )
         elif index in floats:
             expected = float(raw)
         elif index in booleans:

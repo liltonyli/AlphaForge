@@ -92,6 +92,31 @@ Tests preserve their original bytes. Internally matching raw/callback forms rema
 claims: an attacker supplying two coherent forgeries is not authenticated by this
 consistency check.
 
+F2 remediation validates the complete existing type-tagged source grammar before
+constructing dictionaries or SDK-like objects. Duplicate member names are rejected
+even when identical or located in unprojected metadata. Type tags, payload arity,
+Boolean/None spelling, canonical numeric and hex strings and structural/byte bounds
+must match the encoder. Bare JSON objects/numbers/constants cannot hide coercions;
+all callback/raw envelopes must have tuple args and dict kwargs. No malformed
+Boolean becomes False, no extra payload is ignored and no duplicate member can
+overwrite its predecessor. The fixed diagnostic is `source_encoding_invalid`;
+raw Classic validation also retains its existing fixed failure diagnostics.
+Original source bytes, including contradictory forms, remain unchanged in receipts.
+This validation is not financial admission: canonical nonfinite/unset values may
+be retained as data while existing semantic/financial checks still reject them.
+
+F3 follows the pinned SDK's `utils.decode(Decimal)` lexical semantics in all four
+native Classic Decimal slots: orderStatus filled/remaining and execution
+shares/cumQty. Exactly `2147483647`, `9223372036854775807`,
+`1.7976931348623157E308` and `-9223372036854775808` decode to the SDK's Decimal
+UNSET value, `Decimal(2**127 - 1)`. A normal Decimal made directly from these tokens
+does not correspond. Alternate ordinary numeric spellings are not inferred to be
+sentinels. The comparison retains exact type and Decimal representation. Empty
+fields remain forbidden by H1; explicit zeros retain their representation. An
+unset execution quantity remains unusable by the unchanged Reducer; orderStatus
+is still only identity evidence, never fill accounting. No sentinel becomes zero,
+financial completeness or permission.
+
 Protobuf import requires explicitly supplied verified SDK `EWrapper` generated
 types. Recovery itself constructs no SDK client, decoder or transport and cannot
 query the Broker. Omitting/changing the registered replay capability cannot open
@@ -175,5 +200,9 @@ and must run against rejected production source; it is not a production bypass.
 old-candidate journals in reproduction mode. Against remediated source without
 that mode it only verifies those known synthetic journals are rejected unchanged.
 Actual command results are recorded in `PROGRESS.md` after local verification.
+`--f23-only --reproduce-f23` reproduces the F2/F3 assertions against rejected
+production source. `--f23-only --f23-synthetic-journals <known-fictional-directory>`
+verifies the three retained pre-remediation synthetic journals reject unchanged.
+These verifier-only flags confer no runtime capability or authorization.
 Independent Astra High review is still required; no new independent acceptance
 is claimed here.

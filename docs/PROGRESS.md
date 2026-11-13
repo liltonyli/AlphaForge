@@ -1,5 +1,114 @@
 # Progress
 
+## Native persistence F2/F3 targeted remediation (2026-11-13)
+
+Original Base: `8ab6f60577ebaf41048c218fea7432c5385781fe`.
+Rejected parent: `3a8223eb167ddc7399981686740d070abb5f117a`, preserved in history
+on the same `feature/ibkr-native-evidence-persistence-v1` branch and designated
+worktree. Verified exact clean HEAD before production edits. Main remains at Base;
+no fetch, rebase, reset or unrelated branch/worktree/stash changes. The operator
+reports independent F1 acceptance and new F2/F3 MEDIUM findings; this entry records
+developer verification, not new independent acceptance. Exact new HEAD is reported
+after the local commit.
+
+Before changing repository production or test files, independently reproduced all
+three findings on the rejected HEAD using a temporary script, pinned SDK 1052.1,
+fictional FakeSocket ingress, isolated Python and macOS OS deny-all-network.
+Retained only the three newly created fictional journals under
+`/private/tmp/alphaforge-f23-synthetic-o0gddrgz`; no historical Broker evidence was
+accessed. Repeated the current verifier against a temporary export of the exact
+rejected tracked source; F2 also reproduced in a Protobuf/Classic paired callback.
+
+| Independent counterexample | Rejected append/reopen | Remediated append/reopen | Old journal reopen |
+| --- | --- | --- | --- |
+| Duplicate conflicting acctNumber members | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+| Encoded bool not-a-bool | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+| Raw filled=2147483647 with ordinary Decimal substitute | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+
+F2: added a complete bounded validation pass inside the existing source decoder,
+before dictionary/namespace reconstruction. Tagged member pairs stay lists until
+all names are checked unique, including equal duplicates and unprojected SDK
+members. Enforces exact tags/arity, Boolean/None spelling, numeric/hex
+representations, 256-bit ints, 262144 source bytes, 4096 nodes, depth 10, 512
+members/items and bounded names. Bare JSON objects/numbers/constants cannot
+trigger dictionary overwrite or scalar coercion. All callback and raw envelopes
+must be the encoder's tuple(args tuple, kwargs dict), before argument binding or
+empty-kwargs checks. Invalid data uses fixed source_encoding_invalid diagnostics
+(and existing fixed Classic source diagnostics), retaining the original bytes.
+Decimal E/e spelling is allowed for both legitimate encoder capitals contexts;
+all other numeric representation/precision checks remain exact, with no source
+rewrite. No new generic codec/serialization framework is introduced.
+
+Adjacent cases tested: duplicate equal/contradictory members, duplicate dictionary
+keys, Unicode-escaped duplicate names, ignored metadata, JSON Boolean-to-int
+coercion, leading-zero/whitespace numeric spellings, extra scalar/enum/protobuf
+payloads, None defaults, permissive fromhex spellings, wrong callback envelopes,
+unknown tags, malformed JSON and all structural bounds. A constructor spy proves
+the complete source validates before any namespace construction. Unit fixtures
+model old lossy materialization while keeping real StateStore hashes/checkpoints;
+new recovery rejects those old consistent checkpoints without rewriting them.
+
+F3: inspected exact official utils.decode and const.UNSET_DECIMAL semantics.
+All four native Classic Decimal slots (3: filled/remaining; 11: shares/cumQty)
+recognize only the four exact SDK sentinel tokens and compare against the actual
+Decimal(2**127 - 1) value/type/representation. Ordinary Decimal substitutes and
+integer substitutes cannot match. Nonempty legitimate unset tokens are retained
+as unknown; empty fields still fail H1 before default conversion. Valid explicit
+zero/exponents remain distinct. Unset execution quantities still quarantine under
+the unchanged Reducer; orderStatus remains identity-only and never fill accounting.
+No unset value becomes zero, a booked quantity or permission.
+
+The existing journal _apply already replays source for append and reopen, so its
+implementation/SQLite schema remain unchanged. A recomputed source hash or old
+consistent checkpoint cannot bypass either new check. Newly appended invalid
+evidence reopens quarantined with exact captures; old inconsistent checkpoints
+reject with fixed StorageError and unchanged database bytes. There is no repair,
+normalization, replacement, source omission, reservation release or resend.
+
+Actual final verification, existing locked Python 3.12.16 environment, no installs:
+
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr_bootstrap.py
+  tests/test_ibkr_native_persistence.py tests/test_ibkr_native_execution.py
+  tests/test_ibkr_callback_bridge.py`: **370 passed**, 1 dependency warning, 2.58s.
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr*.py
+  tests/test_durable_execution.py tests/test_fake_execution.py
+  tests/test_pinned_execution.py`: **1430 passed**, 3 dependency warnings, 11.94s.
+- Full suite required by shared source-decoder/bootstrap changes:
+  `PYTHONPATH=src python -m pytest -q`: **5940 passed**, 2527 existing dependency
+  deprecation warnings, 182.90s; no failures or skips.
+- Official pinned 1052.1 SDK/protobuf 7.36.2, isolated `python -I`, FakeSocket and
+  Python audit denial, under `/usr/bin/sandbox-exec -p
+  '(version 1) (allow default) (deny network*)'`: Native **28**, Bridge **5**,
+  Runtime **7**, Bootstrap **20**, Scoped **19**, prior remediation **8**,
+  Wire **30**, Handshake-only **21**, Activation Gate **13**: **151 passed**.
+  Includes all original F1 eight cases, full Classic correspondence, valid
+  Protobuf pairs, all four Decimal slots/four sentinel tokens, ordinary Decimal,
+  integer substitutes, missing/explicit-zero cases, duplicate events, missing/
+  delayed commissions, corrections, duplicate End and execution isolation.
+- SDK verifier arguments: `--sdk-source <official-pythonclient>`; Handshake uses
+  `verify_ibkr_wire.py --handshake-only`. `--f23-only --reproduce-f23` runs against
+  rejected source; `--f23-only --f23-synthetic-journals <known-fictional-directory>`
+  checks the three old journals reject unchanged. Test flags grant no capability.
+- `ruff check .`, `ruff format --check .` (235 files) and diff checks: PASS.
+  Existing transaction-boundary crash, journal/checkpoint tampering, recovery,
+  reservation retention and Fake-only isolation tests all pass.
+
+Only the Bridge source decoder/envelope checks, bootstrap sentinel comparison,
+unit tests, SDK verifier and documentation changed. F1 correspondence guards are
+preserved; raw/callback comparison logic only gains strict argument decoding and
+correct SDK Decimal semantics. Risk/Kill Switch, Contract A/B, idempotency,
+execution core, Reducer, SQLite/codec, native persistence, read-only acquisition
+and outbound Broker permissions are unchanged.
+
+No real TWS connection, Broker request/order, actual credentials/.env or historical
+private Broker evidence access occurred. No push/PR/merge; all earlier rejected
+commits, stashes and unrelated worktrees are preserved. Remaining limits are
+unchanged: locally coherent evidence is not authenticated Broker/Paper identity,
+complete finances/history, final fees or recovery/execution permission. All results
+retain execution_authorized=false and recovery fences. Ready for independent
+Astra High targeted re-audit only; no PR delivery self-approval. Paper Execution
+and Live Trading remain **NO-GO**.
+
 ## Native persistence F1 targeted correspondence remediation (2026-11-13)
 
 Base remains `8ab6f60577ebaf41048c218fea7432c5385781fe`; rejected parent
