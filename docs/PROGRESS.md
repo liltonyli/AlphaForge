@@ -1,5 +1,74 @@
 # Progress
 
+## Offline IBKR native execution evidence V1 (2026-11-13)
+
+Base: `460f2086f03363be91969ccc4c4ab2dcd1d1f7d7`.
+Branch/worktree: `feature/ibkr-native-execution-evidence-v1` /
+`/private/tmp/alphaforge-ibkr-native-execution-v1`.
+The exact local HEAD is supplied in delivery after committing. Fetched main
+matched Base. Before any code changes, PR #53 was confirmed merged at Base and
+its post-merge main push CI run 43419435779 was completed/success: Tests and Ruff
+and Frontend verification both passed. Main and prior worktrees/stashes remain
+unchanged; no push, PR or merge was performed for this milestone.
+
+Extended the existing CallbackBridge/bootstrap/observations Reducer with an
+explicit nonempty native-order pin opt-in. Pins bind account, nonzero clientId,
+orderId (including explicit zero), positive int64 permId, conId and symbol.
+Native execution/commission/end/status-identity facts use the existing Event
+sequence and replay/reduce path; no second financial state machine or ledger.
+Default read-only catalogs, Collector/Runtime/Wire, launchers and outbound scope
+remain unchanged and reject execution callbacks. No SDK requests are added.
+
+Raw callback source and protobuf presence survive capture. Classic/Protobuf
+dual dispatch is paired in one fully validated packet; only one typed projection
+folds. The official 1052.1 End callback's wrong parameter/type annotation has a
+narrow checked compatibility path to the decoder's actual generated End type.
+Execution enum data and native Decimal/float representations are preserved;
+STK UNSET strike remains a sentinel, not an inferred zero. Partial/trailing
+Classic packets, missing protobuf fields, unknown fields and conflicting halves
+quarantine evidence. Packet completion must explicitly certify full validation.
+
+Exact execId duplicates do not duplicate execution observations, including query
+replays with another reqId. Fees associate by exact execId; missing fees stay
+None, early fees remain orphan observations and delayed fees can resolve that
+incompleteness. Conflicting identities/duplicates, unsupported execution/fee
+fields and uncertain/corrected execId families quarantine the prefix with source
+retained. orderStatus corroborates identity only, never fill accounting. No
+totals, booking, reservation release, settlement or recovery is inferred.
+
+Native reports are INCOMPLETE/QUARANTINED/CONSISTENT_UNVERIFIED, never scoped
+COMPLETE. execution_authorized=false and stream_complete=false are permanent.
+Public JSON omits private identity/source/amounts and uses null, not zero, when
+no valid snapshot exists. Native evidence is not cast to FakeObservation or
+ingested into SQLite; existing durable codecs/idempotency and fake-only guards
+remain unchanged, as do Risk, Kill Switch, Contract A/B and admission contracts.
+
+Actual verification (existing Python 3.12.16 environment; no dependency changes):
+
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr_native_execution.py`:
+  **51 passed**, 1 dependency warning, 0.51s.
+- Affected command: `PYTHONPATH=src python -m pytest -q tests/test_ibkr*.py
+  tests/test_durable_execution.py tests/test_fake_execution.py
+  tests/test_pinned_execution.py`: **1230 passed**, 3 dependency warnings, 10.88s.
+- Final full-suite `PYTHONPATH=src python -m pytest -q`: **5740 passed**,
+  2527 existing dependency deprecation warnings, 186.67s. This covers the shared
+  Bridge/Reducer changes and existing durable/idempotency/ledger protections.
+- `ruff check .`: passed; `ruff format --check .`: 232 files already formatted.
+- Pinned SDK 1052.1 / protobuf 7.36.2 verification with isolated `python -I`,
+  real socket audit denial, fictional fixtures and existing controlled FakeSocket:
+  new native verifier **11 passed** (plus per-field subtests); existing scoped
+  **19**, remediation/H1/H2 **8**, bootstrap **20**, Callback Bridge **5**,
+  Runtime **7**, all passed. Source manifest/setup/import pins are unchanged.
+  The native verifier opens no connection and emits no outbound bytes.
+
+Remaining limitations: identity pins and captured origin are not independently
+authenticated Paper identity, completeness, fee finality or financial admission.
+No native durable-ingestion/booking or execution/recovery authority is added.
+Correction semantics remain quarantined. Independent Astra High audit is pending;
+no acceptance is claimed. No credentials, .env, private Broker evidence, real
+TWS connection, Broker request or order occurred. Paper Execution and Live
+Trading remain **NO-GO**.
+
 ## Offline IBKR execution evidence/admission contracts V1 (2026-11-13)
 
 Base: `92973e611073e55c853f72585c8a70f28d8457e2`.

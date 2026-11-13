@@ -100,6 +100,34 @@ SNAPSHOT = {
 }
 PAIRS = BOOTSTRAP | SNAPSHOT
 
+# Opt-in offline execution evidence only; never added to read-only PAIRS.
+NATIVE = {
+    "executionDetailsProtoBuf": (
+        211,
+        "execDetails",
+        "executionDetailsProto",
+        "ExecutionDetails",
+        (("reqId", "reqId"),),
+    ),
+    "executionDetailsEndProtoBuf": (
+        255,
+        "execDetailsEnd",
+        "executionDetailsProto",
+        "ExecutionDetailsEnd",
+        (("reqId", "reqId"),),
+    ),
+    "commissionAndFeesReportProtoBuf": (
+        259,
+        "commissionAndFeesReport",
+        "commissionAndFeesReportProto",
+        "CommissionAndFeesReport",
+        tuple(
+            (k, "commissionAndFeesReport." + k) for k in ("execId", "commissionAndFees", "currency")
+        ),
+    ),
+}
+ALL_PAIRS = PAIRS | NATIVE
+
 
 @dataclass(frozen=True, slots=True)
 class ProtobufEvidence:
@@ -107,14 +135,28 @@ class ProtobufEvidence:
     data: bytes
 
 
-def bootstrap_types(wrapper: type, *, snapshot: bool = False) -> dict[str, type]:
+def bootstrap_types(
+    wrapper: type, *, snapshot: bool = False, native: bool = False
+) -> dict[str, type]:
     result = {}
-    for name, (_, _, argument, message, _) in (PAIRS if snapshot else BOOTSTRAP).items():
+    catalog = (PAIRS if snapshot else BOOTSTRAP) | (NATIVE if native else {})
+    for name, (_, _, argument, message, _) in catalog.items():
         method = getattr(wrapper, name, None)
         require(callable(method), "incompatible_bootstrap_wrapper")
         parameters = inspect.signature(method).parameters
         require(tuple(parameters) == ("self", argument), "incompatible_bootstrap_signature")
         cls = parameters[argument].annotation
+        if name == "executionDetailsEndProtoBuf":
+            # Official 1052.1 uses executionDetailsProto: ExecutionDetailsProto
+            # here, although its decoder dispatches ExecutionDetailsEnd. Verify
+            # that exact quirk and use the wrapper's actual imported end type.
+            require(
+                isinstance(cls, type)
+                and cls.__name__ == "ExecutionDetails"
+                and cls.DESCRIPTOR.full_name == "protobuf.ExecutionDetails",
+                "incompatible_bootstrap_type",
+            )
+            cls = method.__globals__.get("ExecutionDetailsEndProto")
         require(
             isinstance(cls, type)
             and cls.__name__ == message
@@ -128,7 +170,7 @@ def bootstrap_types(wrapper: type, *, snapshot: bool = False) -> dict[str, type]
 
 
 def bind_bootstrap(name: str, args: tuple, kwargs: dict) -> object:
-    argument = PAIRS[name][2]
+    argument = ALL_PAIRS[name][2]
     signature = inspect.Signature(
         [inspect.Parameter(argument, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
     )
@@ -149,12 +191,56 @@ def bootstrap_fields(name: str, source: ProtobufEvidence, cls: type) -> dict:
             "bootstrap_unknown_fields",
         )
         result = {}
-        for native, classic in PAIRS[name][4]:
+        for native, classic in ALL_PAIRS[name][4]:
             present = message.HasField(native)
             # This optional SDK error-detail field has an explicit empty default;
             # all identity, ID, time, code and message fields require presence.
             require(present or native == "advancedOrderRejectJson", "bootstrap_missing_field")
             result[classic] = getattr(message, native) if present else ""
+        if name == "executionDetailsProtoBuf":
+            require(
+                message.HasField("contract") and message.HasField("execution"),
+                "bootstrap_missing_field",
+            )
+            for key in ("conId", "symbol", "secType", "currency", "exchange"):
+                require(message.contract.HasField(key), "bootstrap_missing_field")
+                result["contract." + key] = getattr(message.contract, key)
+            mapping = {
+                "orderId": "orderId",
+                "clientId": "clientId",
+                "permId": "permId",
+                "execId": "execId",
+                "time": "time",
+                "acctNumber": "acctNumber",
+                "exchange": "exchange",
+                "side": "side",
+                "shares": "shares",
+                "price": "price",
+                "cumQty": "cumQty",
+                "avgPrice": "avgPrice",
+                "orderRef": "orderRef",
+                "isLiquidation": "liquidation",
+                "evRule": "evRule",
+                "evMultiplier": "evMultiplier",
+                "modelCode": "modelCode",
+                "lastLiquidity": "lastLiquidity",
+                "isPriceRevisionPending": "pendingPriceRevision",
+                "submitter": "submitter",
+            }
+            for native, classic in mapping.items():
+                require(message.execution.HasField(native), "bootstrap_missing_field")
+                value = getattr(message.execution, native)
+                if native in {"shares", "cumQty"}:
+                    value = Decimal(value)
+                elif native == "isLiquidation":
+                    value = int(value)
+                result["execution." + classic] = value
+            # An explicitly supplied option lifecycle is outside this STK scope.
+            if message.execution.HasField("optExerciseOrLapseType"):
+                require(
+                    message.execution.optExerciseOrLapseType == "None",
+                    "bootstrap_unsupported_execution",
+                )
         if name in {"positionProtoBuf", "openOrderProtoBuf"}:
             require(message.HasField("contract"), "bootstrap_missing_field")
             for native, classic in (
