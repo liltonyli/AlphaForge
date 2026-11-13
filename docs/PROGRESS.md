@@ -5919,3 +5919,118 @@ Generated evidence and market data are excluded from Git.
 After explicit investor approval, implement the Phase 2 deterministic daily-bar
 portfolio-accounting core with next-session execution and synthetic accounting
 tests before interpreting any strategy performance.
+
+## Dashboard V0.1 — Stage 1B local frontend foundation (2026-11-12)
+
+This is a frontend-only milestone, not Phase 2 research or execution approval.
+Work was performed in the dedicated `AlphaForge-dashboard-v0.1` worktree on
+`feature/dashboard-v0.1`, with an initially clean working tree at
+`426ecc34078d5e10a34bfa29e82ace40cfea15db`. No commit was made.
+
+Implemented an isolated `dashboard/` React/TypeScript/Vite application with four
+Simplified Chinese pages, reusable cards/table/empty states, centralized design
+tokens, responsive sidebar navigation, light/dark/system appearance, keyboard
+focus handling and reduced-motion support. All missing financial/service data is
+explicitly unknown, unavailable or not connected. No synthetic financial data,
+market-data access, API, brokerage connection or order controls were introduced.
+
+Actual verification: the standard-library offline source/lock guards passed
+(56 locked package entries, 12 production TS/TSX sources). A locally bundled
+TypeScript 5.9.3 parser reported no syntax diagnostics for all 14 TS/TSX files;
+supplemental assertions against the actual production pure modules passed route
+fallback, research-scope boundaries, theme resolution and storage failure cases.
+Ruff check and format check passed. `git diff --check` passed.
+The new source-guard script initially needed formatting and was fixed and rechecked.
+
+External blocker: this shell has no Node.js or npm and no user npm cache.
+`npm ci --offline`, `npm run typecheck`, `npm test` and `npm run build` each failed
+to start with exit 127. No npm test/build pass, browser preview, screenshot,
+visual/accessibility acceptance or independently audited result is claimed.
+The frontend lockfile was derived offline from an existing local template lock,
+preserving source versions and hashes; npm installation verification remains
+pending. No dependency download or external service was accessed.
+
+See `dashboard/README.md` for architecture, local instructions and the manual
+verification matrix; `dashboard/VERIFICATION.md` records actual checks, limits and
+the independent Astra High source-audit handoff. Runtime acceptance remains
+blocked on provisioned offline frontend tooling. Broker, Risk, Kill Switch,
+Contract A/B, execution and existing calculations remain untouched. No spending,
+commit, push, PR, merge or deployment occurred. Stage 1B stops for review.
+
+### Stage 1B targeted visual repair (2026-11-12)
+
+The initial preview failed visual acceptance. CSS import paths and selectors
+were present, but Vite's injected inline style elements conflicted with the
+HTML `style-src 'self'` policy. Replaced JavaScript CSS imports with ordered
+same-origin stylesheet links, keeping CSP intact. Added intrinsic SVG dimensions
+and CSS size ceilings, keyboard-focus-only skip-link visibility and a matching
+small icon height. No redesign, dependency addition or data-state change.
+
+Node/npm and dependencies are now available. Actual verification: typecheck
+passed; all 10 frontend tests passed; production build passed. Vite transformation
+assertions and live local HTTP checks confirmed external CSS loading. Browser
+automation reported an unavailable access host, so desktop/mobile visual review,
+computed icon sizes and interactive theme/focus verification remain pending.
+See `dashboard/VERIFICATION.md` for detailed results and sandbox listener limits.
+No Python trading modules, brokerage access, credentials or execution were used.
+No commit, push, PR or merge occurred. Targeted repair stops pending visual review.
+
+
+### Dashboard Stage 1E final verification (2026-11-12)
+
+Verified the dedicated Dashboard worktree, `feature/dashboard-v0.1`, remote
+`liltonyli/AlphaForge`, and HEAD/base
+`426ecc34078d5e10a34bfa29e82ace40cfea15db`. The prior uncommitted delivery remains
+26 new Dashboard files and the tracked progress update. Stage 1E changes only
+Dashboard README/verification documentation and this progress entry. Ignored
+caches, build/test output and node_modules were enumerated and excluded.
+
+Evidence is explicitly separated: the user reports an independent Astra High
+CONDITIONAL audit (AUD-01 MEDIUM, AUD-02 LOW); the operator reports nine Chrome
+manual PASS checks (1440px/four pages, 768px, 320px/menu, light/dark/system,
+keyboard interaction, skip-link/Escape, normal console/CSP, refresh/history,
+200% zoom). These operator observations close AUD-01's manual acceptance gap
+locally, without claiming independent automated browser verification or changing
+the historical independent audit verdict. Independent browser automation remains
+NOT VERIFIED. AUD-02 is accepted as a nonblocking Vite development error-overlay
+limitation under unchanged strict CSP; no unsafe-inline/unsafe-eval is added.
+
+Developer final regressions actually passed using inspected scripts and
+`npm --ignore-scripts --offline`: typecheck; all 10 tests (0 failures/skips);
+production build (Vite 8.0.13). The standard-library offline source guard passed
+(56 lock entries, 12 production TS/TSX files). Git tracked-diff and all-candidate
+whitespace/scope checks passed. Production/config/test hashes were unchanged by
+this documentation-only finalization. No lifecycle hooks or installation ran.
+
+No blocking finding remains for a Stage 1 frontend commit and PR review with
+limitations disclosed. Fresh offline installation, independent automation,
+full accessibility, cross-browser and dependency vulnerability assessment remain
+unverified. This is not deployment, trading or Phase 2 approval. Exact candidate
+inventory, ignored-file snapshot, audit dispositions and evidence attribution are
+in `dashboard/VERIFICATION.md`. No financial/safety module, credentials, network
+capability, broker connection, other worktree or stash was changed. No commit,
+push, PR or merge occurred.
+
+### Dashboard Stage 1F pre-delivery verification (2026-11-12)
+
+GitHub `refs/heads/main` was queried directly before delivery and still equals
+the expected base `426ecc34078d5e10a34bfa29e82ace40cfea15db`. The dedicated
+Dashboard worktree and feature branch match the approved scope. All 24
+non-document candidate files match the verified Stage 1E hashes; the complete
+candidate inventory remains 26 Dashboard files plus this progress document.
+
+Actual final frontend checks passed with `npm --ignore-scripts --offline`:
+typecheck, 10 tests (0 failures/skips), production build (Vite 8.0.13). The offline
+source guard, candidate scope, credential-pattern and whitespace checks passed.
+No dependencies were installed and no brokerage services were accessed.
+
+The existing `.github/workflows/ci.yml` runs Python tests and Ruff only. It does
+not run Dashboard typecheck, frontend tests or the production build. This CI
+coverage gap is disclosed rather than changing unrelated CI configuration.
+The requested feature commit/push/PR and remote CI verification follow this
+pre-delivery record; their actual SHA, PR and run results will be reported with
+the delivery. No remote CI success is claimed in this pre-commit record.
+The independent audit remains CONDITIONAL; operator manual acceptance closes
+the local AUD-01 manual gap, independent browser automation stays NOT VERIFIED,
+and AUD-02 remains a nonblocking LOW development-overlay limitation under strict
+CSP. No merge, auto-merge, deployment or Phase 2 approval is authorized here.
