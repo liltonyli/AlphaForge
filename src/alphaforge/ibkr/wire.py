@@ -15,6 +15,7 @@ from time import monotonic_ns
 from types import FunctionType, MethodType, SimpleNamespace
 from typing import Literal
 
+from alphaforge.ibkr.bootstrap import PAIRS
 from alphaforge.ibkr.collector import CollectorConfig, CollectorReport
 from alphaforge.ibkr.observations import ObservationError, require
 from alphaforge.ibkr.runtime import Dispatch, ReadOnlyRuntimeAdapter
@@ -135,6 +136,7 @@ class _WireBoundary(OfflineSDKBoundary):
         self.connection: FramedConnection | None = None
         self.closing = False
         self.connecting = False
+        self._decoding = False
         self.problems: set[str] = set()
         self.queue = _PacketQueue(self)
         self.reader = None
@@ -238,6 +240,8 @@ class _WireBoundary(OfflineSDKBoundary):
         self.connection.sendMsg(packet)
 
     def invoke(self, operation: str, args: tuple = ()) -> None:
+        if self._decoding and operation not in {"cancelAccountSummary", "cancelPositions"}:
+            self._deny("wire_dispatch_during_decode")
         if operation != "startApi":
             super().invoke(operation, args)
             return
@@ -284,12 +288,17 @@ class _WireBoundary(OfflineSDKBoundary):
         return message_id, payload
 
     def decode(self, packet: Packet) -> None:
-        message_id, payload = self._message(packet)
-        if message_id > 200:
-            self._client.decoder.processProtoBuf(payload, message_id - 200)
-        else:
-            require(payload.endswith(b"\0"), "wire_field_termination")
-            self._client.decoder.interpret(self.sdk.comm.read_fields(payload), message_id)
+        require(not self._decoding, "wire_decode_overlap")
+        self._decoding = True
+        try:
+            message_id, payload = self._message(packet)
+            if message_id > 200:
+                self._client.decoder.processProtoBuf(payload, message_id - 200)
+            else:
+                require(payload.endswith(b"\0"), "wire_field_termination")
+                self._client.decoder.interpret(self.sdk.comm.read_fields(payload), message_id)
+        finally:
+            self._decoding = False
 
     def close(self) -> None:
         self._closed = True  # Fence encoder entry before any external close work.
@@ -355,6 +364,18 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
     def start_offline(self) -> None:
         raise ObservationError("wire_activation_required")
 
+    def _make_wrapper(self) -> object:
+        self._collector._bridge._enable_bootstrap(
+            self._wrapper_type, snapshot=self._activation_purpose == "snapshot"
+        )
+        return super()._make_wrapper()
+
+    def _drain(self) -> None:
+        # Callback routing can prepare intents, but a packet is the atomic
+        # validation boundary. Reentrant receive/poll cannot emit acquisition.
+        if self._packet_inflight is None:
+            super()._drain()
+
     def _start_with_activation(self, activation: _Activation) -> None:
         require(
             type(activation) is _Activation and self._activation is None, "wire_activation_required"
@@ -387,6 +408,7 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
             )
             if self._packet_inflight is None and not lifecycle:
                 self._faults.add("callback_without_wire_packet")
+            canonical = PAIRS[name][1] if type(name) is str and name in PAIRS else name
             required = (
                 {
                     "nextValidId": "startApi",
@@ -398,8 +420,8 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                     "openOrder": "reqAllOpenOrders",
                     "orderStatus": "reqAllOpenOrders",
                     "openOrderEnd": "reqAllOpenOrders",
-                }.get(name)
-                if type(name) is str
+                }.get(canonical)
+                if type(canonical) is str
                 else None
             )
             if required is not None:
@@ -441,12 +463,18 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                             raise
                     finally:
                         self._packet_inflight = None
+                    self._drain()
                     if self._finished:
                         break
             return self.poll()
 
     def _decode_packet(self, packet: Packet) -> None:
-        self._port.decode(packet)
+        bridge = self._collector._bridge
+        bridge._begin_packet(self._port._message(packet)[0])
+        try:
+            self._port.decode(packet)
+        finally:
+            bridge._end_packet()
 
     def poll(self) -> WireReport:
         with self._lock:

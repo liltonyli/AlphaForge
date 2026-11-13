@@ -51,7 +51,7 @@ class _Activation:
         )
         require(
             (purpose == "snapshot" and generation is None)
-            or (purpose == "handshake_only" and type(generation) is int and generation > 0),
+            or (type(generation) is int and generation > 0),
             "wire_activation_generation",
         )
         if test_factory is None:

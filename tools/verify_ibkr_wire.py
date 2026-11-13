@@ -646,7 +646,7 @@ def main() -> int:
                     self.assertEqual(report.status, "INCOMPLETE")
                     self.assertNotIn(61, [item[0] for item in peer.frames])
 
-            def test_real_protobuf_dual_dispatch_preserved_incomplete(self):
+            def test_real_protobuf_dual_dispatch_completes_with_native_end(self):
                 def reply(peer, code):
                     if code == 262:
                         proto = AccountSummary(
@@ -656,16 +656,18 @@ def main() -> int:
                             value="2000",
                             currency="USD",
                         )
-                        return comm.make_msg_proto(263, proto.SerializeToString(deterministic=True))
+                        return comm.make_msg_proto(
+                            263, proto.SerializeToString(deterministic=True)
+                        ) + peer.classic(64, 1, 41)
                     return peer.default_reply(code)
 
                 adapter, _ = self.make(FakeSocket(226, reply=reply))
                 report = self.until(adapter)
-                self.assertEqual(report.status, "INCOMPLETE")
+                self.assertEqual(report.status, "COMPLETE")
                 names = [c.name for c in adapter._collector._bridge.observation().captures]
                 self.assertIn("accountSummaryProtoBuf", names)
                 self.assertIn("accountSummary", names)
-                self.assertIsNone(report.initial_snapshot)
+                self.assertIsNotNone(report.initial_snapshot)
 
             def test_config_presence_is_not_paper_authentication(self):
                 self.assertEqual(MIN_SERVER_VER_CONFIG, 219)

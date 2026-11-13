@@ -29,13 +29,13 @@ from alphaforge.ibkr.handshake import (
 from alphaforge.ibkr.observations import ObservationError, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.sdk_source import SOURCE_HASH, stage_sdk
-from alphaforge.ibkr.wire import SDKBindings
+from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, SDKBindings
 from alphaforge.ibkr.wire_transport import _SEAL, _Activation, _scope
 
 OPERATION = "ibkr_paper_handshake_only"
 # A failed physical close must retain strong ownership while this process lives.
 # The CLI stops here for operator intervention; it never retries/unlocks the run.
-_RETAINED: list[PaperHandshakeOnlyAdapter] = []
+_RETAINED: list[PaperReadOnlyWireAdapter] = []
 
 
 def _pairs(pairs: list[tuple[str, object]]) -> dict:
@@ -95,7 +95,7 @@ def _parse(data: bytes) -> tuple[CollectorConfig, OperatorPreflight]:
     return config, preflight
 
 
-def _raw(adapter: PaperHandshakeOnlyAdapter) -> dict:
+def _raw(adapter: PaperReadOnlyWireAdapter) -> dict:
     observation = adapter._collector._bridge.observation()
     port = adapter._port
     return {
@@ -105,7 +105,7 @@ def _raw(adapter: PaperHandshakeOnlyAdapter) -> dict:
     }
 
 
-def _account_match(adapter: PaperHandshakeOnlyAdapter) -> str:
+def _account_match(adapter: PaperReadOnlyWireAdapter) -> str:
     matches = []
     for capture in adapter._collector._bridge.observation().captures:
         if capture.name == "managedAccounts" and capture.generation == adapter.generation:

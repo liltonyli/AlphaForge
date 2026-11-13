@@ -15,6 +15,7 @@ from time import monotonic_ns
 from types import MethodType
 from typing import Literal, Self
 
+from alphaforge.ibkr.bootstrap import PAIRS
 from alphaforge.ibkr.collector import CollectorConfig, CollectorReport, PaperReadOnlyCollector
 from alphaforge.ibkr.observations import ObservationError, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
@@ -202,7 +203,8 @@ class ReadOnlyRuntimeAdapter:
                 "orderStatus": "reqAllOpenOrders",
                 "openOrderEnd": "reqAllOpenOrders",
             }
-            required = expected.get(name) if type(name) is str else None
+            canonical = PAIRS[name][1] if type(name) is str and name in PAIRS else name
+            required = expected.get(canonical) if type(canonical) is str else None
             if required is not None and (
                 self._port is None or not any(f.operation == required for f in self._port.frames)
             ):
@@ -346,6 +348,18 @@ class ReadOnlyRuntimeAdapter:
         finally:
             if self._lease is not None:
                 self._lease.close()  # Only after outbound port is fenced.
+        if getattr(self._port, "native_close_expected", False) and not self._native_close_seen:
+            self._faults.add("native_close_missing")
+        # A retained prefix cannot conceal evidence lost during native shutdown.
+        # These three diagnostics are expected local invalidation, not evidence loss.
+        if candidate is not None:
+            final = self._collector.poll()
+            if set(final.problems) - {
+                "connection_closed",
+                "local_disconnect",
+                "reducer:incomplete_stream",
+            }:
+                self._faults.add("snapshot_evidence_incomplete")
         if candidate is not None and not self._faults:
             self._snapshot = candidate
 

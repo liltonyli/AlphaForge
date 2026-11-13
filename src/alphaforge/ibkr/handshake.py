@@ -16,7 +16,7 @@ from alphaforge.ibkr.collector import CollectorConfig, CollectorReport, PaperRea
 from alphaforge.ibkr.observations import ObservationError, integer, require, text
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, SDKBindings, WireReport, _WireBoundary
-from alphaforge.ibkr.wire_transport import Packet, _Activation, _controlled_activation, _scope
+from alphaforge.ibkr.wire_transport import _Activation, _controlled_activation, _scope
 
 type SettingEvidence = Literal["OPERATOR_ATTESTED", "UNKNOWN", "BLOCKED"]
 _APPROVAL_SEAL = object()
@@ -127,14 +127,15 @@ class _HandshakeApproval:
             )
             self._epoch = lease.epoch
 
-    def _check(self, lease: LocalClientLease, now: int) -> None:
+    def _check(self, lease: LocalClientLease, now: int, *, cleanup: bool = False) -> None:
         lease.check()
         require(
             os.getpid() == self._pid and self._used and lease.epoch == self._epoch,
             "handshake_approval_owner",
         )
         require(
-            type(now) is int and self._issued <= now < self._expires,
+            type(now) is int
+            and self._issued <= now < self._expires + (250_000_000 if cleanup else 0),
             "handshake_approval_expired_or_clock",
         )
 
@@ -214,18 +215,6 @@ class PaperHandshakeOnlyAdapter(PaperReadOnlyWireAdapter):
         self, config: CollectorConfig, clock: Callable[[], int]
     ) -> PaperReadOnlyCollector:
         return PaperReadOnlyCollector(config, clock=clock, handshake_only=True)
-
-    def _make_wrapper(self) -> object:
-        self._collector._bridge._enable_bootstrap(self._wrapper_type)
-        return super()._make_wrapper()
-
-    def _decode_packet(self, packet: Packet) -> None:
-        bridge = self._collector._bridge
-        bridge._begin_packet(self._port._message(packet)[0])
-        try:
-            super()._decode_packet(packet)
-        finally:
-            bridge._end_packet()
 
     def _start_with_activation(self, activation: _Activation) -> None:
         raise ObservationError("handshake_operator_approval_required")
