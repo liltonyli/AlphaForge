@@ -47,6 +47,18 @@ def _bound(function: Callable, **overrides: object) -> Callable:
     return result
 
 
+def _consuming_process(original: Callable) -> Callable:
+    """Reuse SDK parsing, but require exhaustion of its actual field iterator."""
+
+    def checked(decoder, fields):
+        fields = iter(fields)
+        original(decoder, fields)
+        end = object()
+        require(next(fields, end) is end, "wire_classic_trailing_fields")
+
+    return checked
+
+
 @dataclass(frozen=True, slots=True)
 class SDKBindings:
     """Explicit, externally integrity-verified official 1052.1 components."""
@@ -222,6 +234,8 @@ class _WireBoundary(OfflineSDKBoundary):
                 entry = copy(original)
                 if original.processMeth is not None:
                     entry.processMeth = methods[original.processMeth.__name__]
+                    if table == "msgId2handleInfo":
+                        entry.processMeth = _consuming_process(entry.processMeth)
                 entries[key] = entry
             methods[table] = entries
         return type("QuietOfficialDecoder", (native,), methods)(wrapper, version)
@@ -296,7 +310,16 @@ class _WireBoundary(OfflineSDKBoundary):
                 self._client.decoder.processProtoBuf(payload, message_id - 200)
             else:
                 require(payload.endswith(b"\0"), "wire_field_termination")
-                self._client.decoder.interpret(self.sdk.comm.read_fields(payload), message_id)
+                fields = self.sdk.comm.read_fields(payload)
+                decoder = self._client.decoder
+                handler = decoder.msgId2handleInfo.get(message_id)
+                if handler is not None and handler.wrapperMeth is not None:
+                    require(
+                        handler.wrapperParams is not None
+                        and len(fields) == len(handler.wrapperParams),
+                        "wire_classic_field_count",
+                    )
+                decoder.interpret(fields, message_id)
         finally:
             self._decoding = False
 
@@ -428,9 +451,9 @@ class PaperReadOnlyWireAdapter(ReadOnlyRuntimeAdapter):
                 write = port.connection.writes.get(required) if port.connection else None
                 if (
                     write is None
-                    or not write[1]
+                    or write.completed_record is None
                     or self._packet_inflight is None
-                    or self._packet_inflight.first_record <= write[0]
+                    or self._packet_inflight.first_record <= write.completed_record
                 ):
                     self._faults.add("callback_without_acquired_request_window")
         super().receive(generation, name, *args, **kwargs)

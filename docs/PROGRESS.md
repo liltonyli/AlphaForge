@@ -1,5 +1,53 @@
 # Progress
 
+## Scoped acquisition H1/H2 protocol remediation (2026-11-12)
+
+Original Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`.
+Rejected candidate / remediation parent:
+`9394f7dd32894942ff5d94b3149d193f60344ce3`.
+Independent audit rejected that candidate: Security Acceptance FAIL, PR Delivery
+NO-GO and Real Scoped Acquisition NO-GO. This developer milestone does not change
+those verdicts or claim external acceptance. B1 activation work remains pending
+in this first remediation commit.
+
+Before changing the protocol code, reproduced both H1 and H2 with the pinned
+official SDK 1052.1 and controlled fake transport: Classic Position plus an extra
+field incorrectly completed; summary ingress acquired between write_begin and
+completed outbound write also incorrectly completed. Both reproduction assertions
+passed against the rejected source tree. The before log is retained at
+`/private/tmp/alphaforge-remediation-before.log` outside Git; no broker data or
+existing private evidence was used.
+
+H1: inspected SDK iterator processors and signature dispatch. Owned Classic
+processor entries now require exhaustion of the actual SDK field iterator;
+signature entries require the complete native parameter count before callback
+dispatch. SDK parsing remains unchanged. Incomplete messages fail closed, and
+packet ownership prevents a supported prefix from dispatching a new acquisition
+request before final validation. Native packet bytes remain in private evidence.
+
+H2: WriteReceipt now records begin and demonstrable completion separately. A
+request window requires ingress strictly after its completed outbound record,
+never merely after write_begin. Existing FramedConnection serializes socket I/O
+and evidence commits, with bounded writer-priority admission to prevent reader
+starvation. An acquired read cannot be recorded after a concurrent completed
+write. Early reentrant fake ingress retains its earlier sequence and is rejected
+even if a later write succeeds. This proves acquisition ordering only, not
+broker-side causality or kernel-arrival time for bytes not yet read.
+
+Actual designated-worktree verification: protocol/Runtime/Wire Pytest **104
+passed**, 1 dependency warning, 0.67 seconds; official SDK remediation **3 unittest
+tests passed** (including both exact counterexamples and extra/missing-field
+subcases across ten supported Classic shapes); Ruff lint and git diff --check
+passed. Concurrency tests cover partial writes, delayed ingress evidence commits,
+concurrent readers/writers and failed partial writes. A first naive shared mutex
+starved writes; bounded writer priority fixed it before this milestone.
+
+No real TWS connection, Broker request, credentials/.env/private broker evidence
+access, order/trading action, Risk/Kill Switch/Contract A/B/execution-core change,
+push, PR or merge occurred. Existing worktrees/stashes are preserved; main is
+unchanged. Full regression is required after the shared protocol and B1 changes
+are combined. No real Scoped Acquisition GO or Paper Execution GO is declared.
+
 ## IBKR Paper scoped read-only acquisition V1 — offline developer milestone (2026-11-12)
 
 Base: `426ecc34078d5e10a34bfa29e82ace40cfea15db`. Worktree:

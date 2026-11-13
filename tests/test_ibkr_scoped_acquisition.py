@@ -13,7 +13,7 @@ from alphaforge.ibkr.observations import ObservationError
 from alphaforge.ibkr.scoped_acquisition import PaperScopedReadOnlyAdapter, _requests
 from alphaforge.ibkr.sdk_boundary import SDKFrame
 from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter
-from alphaforge.ibkr.wire_transport import Packet, WireTrace, _controlled_activation
+from alphaforge.ibkr.wire_transport import Packet, WireTrace, WriteReceipt, _controlled_activation
 
 
 def test_scoped_default_entry_points_are_inert(monkeypatch):
@@ -48,7 +48,7 @@ def test_wire_callback_intents_wait_for_complete_packet_validation(monkeypatch):
     adapter._port = SimpleNamespace(
         frames=(SDKFrame("startApi", 71, "classic", b"Synthetic startApi"),),
         violated=False,
-        connection=SimpleNamespace(writes={"startApi": (1, True)}),
+        connection=SimpleNamespace(writes={"startApi": WriteReceipt(0, 1)}),
         connecting=False,
         closing=False,
         problems=set(),
