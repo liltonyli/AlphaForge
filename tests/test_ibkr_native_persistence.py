@@ -627,3 +627,142 @@ def test_imported_client_id_requires_exact_native_integer_type(binding):
         assert "callback_scope_mismatch" in report.quarantine
     with NativeEvidenceJournal.open(binding, policy) as journal:
         assert journal.report(evaluated_at=T).status == "QUARANTINED"
+
+
+F1_CASES = (
+    ("orderId", 11, 1, b"13"),
+    ("conId", 11, 2, b"756734"),
+    ("account", 11, 15, b"DU7654321"),
+    ("permId", 11, 20, b"998878"),
+    ("clientId", 11, 21, b"6"),
+    ("execId", 11, 13, b"fictional.other.01"),
+    ("commission", 59, 2, b"0.25"),
+    ("end", 55, 1, b"42"),
+)
+
+
+def contradiction(binding, case):
+    from alphaforge.ibkr.callback_bridge import _decode, _encode
+
+    _, code, index, value = case
+    bridge = complete_bridge()
+    send(bridge, "execDetailsEnd", 41)
+    entry = receipt(bridge, binding)
+    original = entry.native.observation
+    captures = list(original.captures)
+    for i, capture in enumerate(captures):
+        if capture.name == "nativeClassicFields" and capture.message_id == code:
+            (version, fields), kwargs = _decode(capture.source)
+            tokens = list(fields)
+            tokens[index] = value
+            captures[i] = replace(
+                capture, source=_encode(((version, tuple(tokens)), kwargs), 65536)
+            )
+    native = NativeObservation(replace(original, captures=tuple(captures)))
+    return replace(
+        entry,
+        native=native,
+        provenance=replace(entry.provenance, source_sha256=native_source_sha256(native)),
+    )
+
+
+@pytest.mark.parametrize("case", F1_CASES, ids=[c[0] for c in F1_CASES])
+def test_f1_append_and_reopen_recompute_raw_correspondence(binding, case):
+    entry = contradiction(binding, case)
+    assert entry.native.status == "CONSISTENT_UNVERIFIED"  # Untrusted cached projection.
+    assert entry.native.observation.problems == ()
+    with NativeEvidenceJournal.create(binding, POLICY) as journal:
+        result = journal.record(entry, evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert "native_classic_correspondence" in result.native.observation.problems
+        assert result.native.observation.captures == entry.native.observation.captures
+        assert_fenced(result, binding)
+    with NativeEvidenceJournal.open(binding, POLICY) as journal:
+        result = journal.report(evaluated_at=T)
+        assert result.status == "QUARANTINED"
+        assert result.native.observation.captures == entry.native.observation.captures
+
+
+@pytest.mark.parametrize("case", F1_CASES, ids=[c[0] for c in F1_CASES])
+def test_f1_legacy_matching_hash_and_consistent_checkpoint_cannot_bypass_replay(
+    binding, case, monkeypatch
+):
+    import alphaforge.ibkr.callback_bridge as module
+
+    entry = contradiction(binding, case)
+    # Synthetic legacy fixture: disable only the new F1 check to write the old
+    # candidate's accepted state, preserving its real StateStore hash/checkpoint.
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_native_classic_correspondence", lambda captures: ())
+        with NativeEvidenceJournal.create(binding, POLICY) as journal:
+            assert journal.record(entry, evaluated_at=T).status == "CONSISTENT_UNVERIFIED"
+    original = Path(binding.path).read_bytes()
+    with pytest.raises(StorageError):
+        NativeEvidenceJournal.open(binding, POLICY)
+    assert Path(binding.path).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_raw",
+        "missing_callback",
+        "extra_callback",
+        "extra_raw",
+        "name",
+        "generation",
+        "packet",
+        "interleave",
+    ],
+)
+def test_f1_packet_cardinality_identity_and_ordering(binding, fault):
+    from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS, Capture
+
+    native = complete_bridge().native_observation()
+    captures = list(native.observation.captures)
+    if fault == "missing_raw":
+        del captures[2]
+    elif fault == "missing_callback":
+        del captures[3]
+    elif fault == "extra_callback":
+        captures.insert(4, captures[3])
+    elif fault == "extra_raw":
+        captures.insert(3, captures[2])
+    elif fault == "name":
+        captures[3] = replace(captures[3], name="execDetailsEnd")
+    elif fault == "generation":
+        captures[3] = replace(captures[3], generation=6)
+    elif fault == "packet":
+        # Two complete execution pairs claim the same packet identity/code.
+        captures[4:4] = captures[2:4]
+    else:
+        captures.insert(3, Capture(7, 4, 100, "connectAck", captures[0].source))
+    captures = tuple(replace(c, sequence=i) for i, c in enumerate(captures, 1))
+    result = replay_native_captures(
+        POLICY,
+        client_id=5,
+        limits=DEFAULT_LIMITS,
+        started_ns=100,
+        observed_ns=100,
+        captures=captures,
+        problems=(),
+    )
+    assert result.status == "QUARANTINED"
+    assert result.observation.captures == captures
+
+
+def test_f1_duplicate_event_sequence_is_rejected_without_repair():
+    from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS
+
+    captures = list(complete_bridge().native_observation().observation.captures)
+    captures[3] = replace(captures[3], sequence=3)
+    with pytest.raises(ValueError, match="native_replay_sequence"):
+        replay_native_captures(
+            POLICY,
+            client_id=5,
+            limits=DEFAULT_LIMITS,
+            started_ns=100,
+            observed_ns=100,
+            captures=tuple(captures),
+            problems=(),
+        )

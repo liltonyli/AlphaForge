@@ -69,6 +69,29 @@ consistency. For Classic native callbacks it requires the retained pre-SDK raw
 field capture. Existing H1 absent-versus-zero checks and M1 single-End/query
 lifecycle checks still apply.
 
+F1 remediation additionally requires each supported Classic packet (3/11/55/59)
+to contain exactly one raw capture immediately followed by its corresponding
+callback. Packet ID/message ID/generation and source ordering must agree. A
+closed correspondence check covers every raw field, callback parameter type,
+float bits, Decimal exponent and retained SDK constructor member, including
+unprojected contract/commission metadata. Missing members are rejected, never
+filled with defaults. The four pinned shapes are checked against the official
+1052.1 decoder: changing raw fields alone quarantines; decoding those changed
+fields with the SDK produces the matching native values accepted by this check.
+It constructs no financial event or SDK decoder during recovery and cannot accept
+arbitrary message shapes. The unchanged Reducer separately decides whether the
+corresponding native values are supported.
+
+The same check runs in native Bridge observations and again when the existing
+journal `_apply` imports sources for append or reopen. A caller-supplied consistent
+snapshot/hash is insufficient. Fixed `native_classic_correspondence` diagnostics
+quarantine contradictions while retaining both byte sources. Older contradictory
+journals with an accepted consistent checkpoint fail replay/checkpoint comparison
+and cannot open; there is no automatic repair, migration or checkpoint rewrite.
+Tests preserve their original bytes. Internally matching raw/callback forms remain
+claims: an attacker supplying two coherent forgeries is not authenticated by this
+consistency check.
+
 Protobuf import requires explicitly supplied verified SDK `EWrapper` generated
 types. Recovery itself constructs no SDK client, decoder or transport and cannot
 query the Broker. Omitting/changing the registered replay capability cannot open
@@ -144,6 +167,13 @@ The existing Fake core rejects this profile without touching its data.
 `tools/verify_ibkr_native_execution.py --sdk-source <official-pythonclient>`
 adds Classic and paired Protobuf persistence/restart/delayed-fee verification with
 the official pinned SDK 1052.1, fictional FakeSocket packets and socket audit denial.
+F1 verification also runs under macOS Seatbelt `(deny network*)`, including all
+52 Classic raw positions, retained callback member types, missing/extra callbacks
+and Protobuf pairing. `--f1-only --reproduce-f1` selects the rejected expectations
+and must run against rejected production source; it is not a production bypass.
+`--f1-synthetic-journals <fresh-synthetic-directory>` retains the eight fictional
+old-candidate journals in reproduction mode. Against remediated source without
+that mode it only verifies those known synthetic journals are rejected unchanged.
 Actual command results are recorded in `PROGRESS.md` after local verification.
 Independent Astra High review is still required; no new independent acceptance
 is claimed here.

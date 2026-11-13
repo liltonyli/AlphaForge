@@ -16,6 +16,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-source", required=True, type=Path)
     parser.add_argument("--reproduce-rejected", action="store_true")
+    parser.add_argument("--reproduce-f1", action="store_true")
+    parser.add_argument("--f1-only", action="store_true")
+    parser.add_argument("--f1-synthetic-journals", type=Path)
     args = parser.parse_args()
 
     def deny(event, arguments):
@@ -83,8 +86,292 @@ def main() -> int:
             )
 
         class NativeSDK(unittest.TestCase):
+            def f1_binding(self, directory):
+                from datetime import UTC, datetime, timedelta
+                from decimal import Decimal
+
+                from alphaforge.backtesting.models import OrderRequest, Side
+                from alphaforge.ibkr.execution_evidence import Binding
+                from alphaforge.ibkr.native_persistence import NativeJournalBinding
+                from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
+                from alphaforge.paper.models import OrderIntent
+
+                at = datetime(2026, 1, 2, 20, tzinfo=UTC)
+                intent = OrderIntent(OrderRequest("SPY", Side.BUY, 2), Decimal(100), Decimal(1))
+                return NativeJournalBinding(
+                    1,
+                    str(directory / "native.sqlite3"),
+                    Binding(
+                        identity.account,
+                        "fictional-session",
+                        5,
+                        "owner",
+                        1,
+                        "lease",
+                        "database",
+                        0,
+                        "p1",
+                    ),
+                    PreparedOrder("local-1", "client-1", "key-1", intent, at),
+                    identity,
+                    Reservation(Decimal(200), 0, Decimal(1)),
+                    Transmission.POTENTIALLY_SENT,
+                    at,
+                    at,
+                    timedelta(seconds=30),
+                )
+
+            def test_f1_eight_raw_callback_counterexamples(self):
+                import hashlib
+                from datetime import timedelta
+                from tempfile import TemporaryDirectory
+
+                from alphaforge.ibkr.callback_bridge import NativeObservation, _decode, _encode
+                from alphaforge.ibkr.execution_evidence import Provenance, SourceKind
+                from alphaforge.ibkr.native_persistence import (
+                    NativeEvidenceJournal,
+                    NativeReceipt,
+                    native_source_sha256,
+                )
+                from alphaforge.paper.storage import StorageError
+
+                cases = (
+                    ("orderId", 11, 1, b"13"),
+                    ("conId", 11, 2, b"756734"),
+                    ("account", 11, 15, b"DU7654321"),
+                    ("permId", 11, 20, b"998878"),
+                    ("clientId", 11, 21, b"6"),
+                    ("execId", 11, 13, b"fictional.other.01"),
+                    ("commission", 59, 2, b"0.25"),
+                    ("end", 55, 1, b"42"),
+                )
+                for name, code, index, value in cases:
+                    with self.subTest(case=name), TemporaryDirectory() as temporary:
+                        directory = Path(temporary).resolve()
+                        if args.f1_synthetic_journals is not None:
+                            directory = args.f1_synthetic_journals.resolve() / name
+                            if args.reproduce_f1:
+                                directory.mkdir(mode=0o700)
+                        binding = self.f1_binding(directory)
+                        at = binding.acquisition_started_at
+                        if not args.reproduce_f1 and args.f1_synthetic_journals is not None:
+                            before = hashlib.sha256(Path(binding.path).read_bytes()).hexdigest()
+                            with self.assertRaises(StorageError):
+                                NativeEvidenceJournal.open(
+                                    binding, policy, wrapper_type=sdk.wrapper
+                                )
+                            self.assertEqual(
+                                hashlib.sha256(Path(binding.path).read_bytes()).hexdigest(), before
+                            )
+                            print(f"F1 legacy {name}: REJECTED without rewriting", flush=True)
+                            continue
+                        system = self.make()
+                        self.feed(system, 11, self.classic())
+                        self.feed(system, 59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0")
+                        self.feed(system, 55, b"1\x0041\0")
+                        original = system[0].native_observation().observation
+                        captures = list(original.captures)
+                        for i, capture in enumerate(captures):
+                            if capture.name == "nativeClassicFields" and capture.message_id == code:
+                                (version, tokens), kwargs = _decode(capture.source)
+                                changed = list(tokens)
+                                changed[index] = value
+                                captures[i] = replace(
+                                    capture,
+                                    source=_encode(((version, tuple(changed)), kwargs), 65536),
+                                )
+                        native = NativeObservation(replace(original, captures=tuple(captures)))
+                        entry = NativeReceipt(
+                            1,
+                            Provenance(
+                                1,
+                                "fictional-f1",
+                                SourceKind.SYNTHETIC,
+                                binding.owner,
+                                "fictional",
+                                native_source_sha256(native),
+                                "1052.1",
+                                at,
+                                at,
+                                at + timedelta(seconds=20),
+                            ),
+                            native,
+                            True,
+                            at,
+                            at,
+                        )
+                        expected = "CONSISTENT_UNVERIFIED" if args.reproduce_f1 else "QUARANTINED"
+                        with NativeEvidenceJournal.create(
+                            binding, policy, wrapper_type=sdk.wrapper
+                        ) as journal:
+                            result = journal.record(entry, evaluated_at=at)
+                            self.assertEqual(result.status, expected)
+                            self.assertEqual(result.native.observation.captures, tuple(captures))
+                            self.assertFalse(result.execution_authorized)
+                        with NativeEvidenceJournal.open(
+                            binding, policy, wrapper_type=sdk.wrapper
+                        ) as journal:
+                            result = journal.report(evaluated_at=at)
+                            self.assertEqual(result.status, expected)
+                            self.assertEqual(result.native.observation.captures, tuple(captures))
+                        print(f"F1 append/reopen {name}: {expected}", flush=True)
+
             def expected_remediation_status(self):
                 return "CONSISTENT_UNVERIFIED" if args.reproduce_rejected else "QUARANTINED"
+
+            def f1_replay(self, original, captures):
+                from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS, replay_native_captures
+
+                return replay_native_captures(
+                    policy,
+                    client_id=5,
+                    limits=DEFAULT_LIMITS,
+                    started_ns=original.started_ns,
+                    observed_ns=original.observed_ns,
+                    captures=tuple(captures),
+                    problems=(),
+                    wrapper_type=sdk.wrapper,
+                )
+
+            def test_f1_complete_classic_correspondence_against_official_decoder(self):
+                from decimal import Decimal
+
+                from alphaforge.ibkr.bootstrap import validate_native_classic_callback
+                from alphaforge.ibkr.callback_bridge import _decode, _encode, _fields
+
+                seeds = (
+                    (
+                        3,
+                        b"12\0Submitted\x000.000\x002.000\x000\x00998877\x000\x000\x005\0\x000\0",
+                        {0, 5, 6, 8},
+                        {2, 3, 4, 7, 10},
+                        set(),
+                    ),
+                    (11, self.classic(), {0, 1, 2, 20, 21, 22, 29}, {6, 18, 19, 23, 24, 27}, {30}),
+                    (55, b"1\x0041\0", {0, 1}, set(), set()),
+                    (
+                        59,
+                        b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0",
+                        {0, 6},
+                        {2, 4, 5},
+                        set(),
+                    ),
+                )
+                for code, payload, integers, numbers, booleans in seeds:
+                    system = self.make()
+                    self.feed(system, code, payload)
+                    original = system[0].native_observation().observation
+                    self.assertEqual(original.problems, ())
+                    self.assertEqual(
+                        self.f1_replay(original, original.captures).observation, original
+                    )
+                    raw_index = next(
+                        i
+                        for i, c in enumerate(original.captures)
+                        if c.name == "nativeClassicFields"
+                    )
+                    raw, callback = original.captures[raw_index : raw_index + 2]
+                    (version, tokens), kwargs = _decode(raw.source)
+                    for index, token in enumerate(tokens):
+                        with self.subTest(message_id=code, field=index):
+                            # Independently change every wire field, including metadata
+                            # ignored by the Reducer. Do not manufacture callback values.
+                            replacement = (
+                                (b"0" if token == b"1" else b"1")
+                                if index in booleans
+                                else (b"3" if token == b"2" else b"2")
+                                if index in integers
+                                else (b"4.125" if token == b"3.125" else b"3.125")
+                                if index in numbers
+                                else token + b"X"
+                            )
+                            changed = list(tokens)
+                            changed[index] = replacement
+                            captures = list(original.captures)
+                            captures[raw_index] = replace(
+                                raw, source=_encode(((version, tuple(changed)), kwargs), 65536)
+                            )
+                            result = self.f1_replay(original, captures)
+                            self.assertEqual(result.status, "QUARANTINED")
+                            self.assertIn(
+                                "native_classic_correspondence", result.observation.problems
+                            )
+                            self.assertEqual(result.observation.captures, tuple(captures))
+                            if not (code in {55, 59} and index == 0):
+                                # Independent oracle: the unchanged official SDK
+                                # decodes the modified raw fields too. When both
+                                # forms correspond, this check must pass even if
+                                # the separate Reducer rejects the native scope.
+                                other = self.make()
+                                self.feed(other, code, b"\0".join(changed) + b"\0")
+                                decoded = other[0].native_observation().observation.captures[-1]
+                                validate_native_classic_callback(
+                                    code,
+                                    tuple(changed),
+                                    version,
+                                    decoded.name,
+                                    _fields(decoded.name, decoded.source, native=True),
+                                )
+
+                    # Type/value correspondence also covers all retained members and
+                    # SDK constructor fields, rather than only projected financial IDs.
+                    fields = _fields(callback.name, callback.source, native=True)
+                    targets = []
+                    for key, value in fields.items():
+                        if hasattr(value, "__dict__"):
+                            targets.extend((key, member) for member in vars(value))
+                        else:
+                            targets.append((key, None))
+                    for key, member in targets:
+                        with self.subTest(message_id=code, callback_field=(key, member)):
+                            changed = _fields(callback.name, callback.source, native=True)
+                            container = changed if member is None else vars(changed[key])
+                            target = key if member is None else member
+                            value = container[target]
+                            container[target] = str(value) if type(value) is not str else 0
+                            captures = list(original.captures)
+                            captures[raw_index + 1] = replace(
+                                callback, source=_encode(((), changed), 65536)
+                            )
+                            self.assertEqual(
+                                self.f1_replay(original, captures).status, "QUARANTINED"
+                            )
+                    if code == 11:
+                        # Equal numerical value with a different Decimal exponent is
+                        # not the representation decoded by SDK utils.decode.
+                        changed = _fields(callback.name, callback.source, native=True)
+                        changed["execution"].shares = Decimal("1.0")
+                        captures = list(original.captures)
+                        captures[raw_index + 1] = replace(
+                            callback, source=_encode(((), changed), 65536)
+                        )
+                        self.assertEqual(self.f1_replay(original, captures).status, "QUARANTINED")
+
+            def test_f1_protobuf_pair_replay_cardinality_and_order(self):
+                for code, source in (
+                    (211, execution_message()),
+                    (259, fee_message()),
+                    (255, ExecutionDetailsEnd(reqId=41)),
+                ):
+                    system = self.make()
+                    self.feed(system, code, source)
+                    original = system[0].native_observation().observation
+                    self.assertEqual(
+                        self.f1_replay(original, original.captures).observation, original
+                    )
+                    for variant in (
+                        original.captures[:-1],
+                        original.captures[:-2] + original.captures[-1:],
+                        original.captures + original.captures[-1:],
+                        original.captures[:-2] + original.captures[-2:][::-1],
+                    ):
+                        with self.subTest(message_id=code, variant_size=len(variant)):
+                            captures = tuple(
+                                replace(c, sequence=i) for i, c in enumerate(variant, 1)
+                            )
+                            self.assertEqual(
+                                self.f1_replay(original, captures).status, "QUARANTINED"
+                            )
 
             def make(self, native_policy=policy):
                 bridge = CallbackBridge(native_policy, client_id=5, clock=lambda: 100)
@@ -673,9 +960,14 @@ def main() -> int:
                             with self.assertRaises(StorageError):
                                 NativeEvidenceJournal.open(binding, policy)
 
-        result = unittest.TextTestRunner(verbosity=2).run(
-            unittest.defaultTestLoader.loadTestsFromTestCase(NativeSDK)
+        suite = (
+            unittest.defaultTestLoader.loadTestsFromName(
+                "test_f1_eight_raw_callback_counterexamples", NativeSDK
+            )
+            if args.f1_only
+            else unittest.defaultTestLoader.loadTestsFromTestCase(NativeSDK)
         )
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if result.wasSuccessful() else 1
 
 

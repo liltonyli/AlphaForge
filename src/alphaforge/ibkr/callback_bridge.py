@@ -25,6 +25,7 @@ from alphaforge.ibkr.bootstrap import (
     bind_bootstrap,
     bootstrap_fields,
     bootstrap_types,
+    validate_native_classic_callback,
     validate_native_classic_fields,
 )
 
@@ -644,6 +645,8 @@ class CallbackBridge:
             now = self._time()
             captures = tuple(self._captures)
             problems = sorted(self._failures)
+            if self._native:
+                problems.extend(_native_classic_correspondence(captures))
             if self._native and self._active_packet is not None:
                 problems.append("native_packet_inflight")
             events: list[obs.Event] = []
@@ -833,6 +836,48 @@ class CallbackBridge:
                 self._native_classic_fields(message_id, fields, version)
             )
         return type("ReadOnlyCallbacks", (wrapper_type,), methods)()
+
+
+def _native_classic_correspondence(captures: tuple[Capture, ...]) -> tuple[str, ...]:
+    """One raw token capture then exactly one corresponding callback per packet."""
+    packets: dict[int, list[Capture]] = {}
+    problems = []
+    for capture in captures:
+        if capture.packet_id is not None:
+            packets.setdefault(capture.packet_id, []).append(capture)
+        elif capture.name in {*NATIVE_FIELDS, "orderStatus", "nativeClassicFields"}:
+            problems.append("native_classic_packet_correspondence")
+    for group in packets.values():
+        if not any(
+            c.message_id in {3, 11, 55, 59} or c.name == "nativeClassicFields" for c in group
+        ):
+            continue  # Protobuf uses the existing presence-preserving pair checks.
+        try:
+            obs.require(len(group) == 2, "native_classic_packet_correspondence")
+            raw, callback = group
+            obs.require(
+                raw.name == "nativeClassicFields"
+                and raw.message_id in {3, 11, 55, 59}
+                and raw.message_id == callback.message_id
+                and raw.packet_id == callback.packet_id
+                and raw.generation == callback.generation
+                and callback.sequence == raw.sequence + 1
+                and raw.received_ns <= callback.received_ns,
+                "native_classic_packet_correspondence",
+            )
+            args, kwargs = _decode(raw.source)
+            obs.require(not kwargs and len(args) == 2, "native_classic_packet_correspondence")
+            validate_native_classic_callback(
+                raw.message_id,
+                args[1],
+                args[0],
+                callback.name,
+                _fields(callback.name, callback.source, native=True),
+            )
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError):
+            # Retain every raw/callback byte; publish no source values or exception text.
+            problems.append("native_classic_correspondence")
+    return tuple(dict.fromkeys(problems))
 
 
 def replay_native_captures(
