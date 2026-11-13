@@ -96,13 +96,33 @@ Raw records share existing capture bounds and do not become Reducer events.
 Default read-only wrappers do not install this native hook.
 
 M1: End IDs require exact int type and exact policy request identity. The existing
-Snapshot.execution_ends remains generation-bound and idempotent; it never reopens
-a request. Every query-owned Details after that request's End, including a replay,
+Snapshot.execution_ends remains generation-bound and accepts exactly one semantic
+End per request; it never reopens a request. Every query-owned Details after that request's End, including a replay,
 is rejected with native_details_after_request_end. Explicit reqId=-1 asynchronous
 notifications remain distinct and may arrive after End, including deduplicated
 replays of already observed executions. Delayed/orphan fees still associate by
 execId and cannot reopen queries. End is not a global callback barrier or proof
 of fee finality. Cross-request and stale-generation evidence still fail closed.
+
+### Final single-End correction after re-audit
+
+The independent re-audit of `ce92eb4108cc7c3f97db5cd0c19e6719247cba6b`
+passed H1, Classic/Protobuf compatibility and read-only isolation, but rejected
+M1: its dict.fromkeys deduplication silently accepted independent End packets.
+Before production changes, the official SDK/FakeSocket verifier reproduced
+CONSISTENT_UNVERIFIED for Classic/Classic, Protobuf/Protobuf and both mixed
+independent-packet sequences after valid execution/fee evidence.
+
+The only production change replaces that deduplication with a membership guard
+and append in the existing Reducer. A second semantic End raises the fixed
+native_duplicate_execution_end diagnostic and quarantines the observation;
+both original captures and their distinct packet metadata remain available.
+One validated Protobuf/Classic pair still produces only one semantic End through
+the unchanged Bridge pairing. A delayed fee or explicit asynchronous reqId=-1
+notification is not another End and remains supported. Query-owned post-End
+Details remain rejected. The prior permissive duplicate-End tests are corrected;
+the independently reviewed H1 code is unchanged. PR DELIVERY stays NO-GO pending
+independent Astra High targeted re-audit; this correction does not self-approve it.
 
 The original H1 and M1 cases now quarantine. Explicit-zero Classic/Protobuf cases,
 asynchronous notifications and delayed fees continue to pass claim consistency.

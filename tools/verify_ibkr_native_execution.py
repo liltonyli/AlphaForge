@@ -204,6 +204,17 @@ def main() -> int:
                 self.assertEqual(len(result.observation.snapshot.executions), 1)
                 self.assertEqual(len(result.observation.snapshot.commissions), 1)
                 self.assertEqual(result.observation.snapshot.execution_ends, (41,))
+                semantic_ends = [
+                    e for e in result.observation.events if type(e.callback) is o.NativeExecutionEnd
+                ]
+                self.assertEqual(len(semantic_ends), 1)
+                native_ends = [
+                    c
+                    for c in result.observation.captures
+                    if c.name in {"executionDetailsEndProtoBuf", "execDetailsEnd"}
+                ]
+                self.assertEqual(len(native_ends), 2)
+                self.assertEqual(native_ends[0].packet_id, native_ends[1].packet_id)
                 self.assertEqual(len(result.observation.captures), 12)
                 self.assertFalse(result.execution_authorized)
                 self.assertFalse(result.stream_complete)
@@ -428,7 +439,6 @@ def main() -> int:
                 message.reqId = 71
                 self.feed(system, 211, message)
                 self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
-                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
                 message.execution.execId = "fictional.async.01"
                 message.reqId = -1
                 self.feed(system, 211, message)
@@ -453,6 +463,69 @@ def main() -> int:
                         self.feed(system, 11, b"\0".join(parts))
                         self.feed(system, 259, fee_message())
                         self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_m1_independent_duplicate_end_packets_quarantine(self):
+                if args.reproduce_rejected:
+                    self.skipTest("single-end contract regression, not original H1 reproduction")
+                for first, second in ((55, 55), (255, 255), (55, 255), (255, 55)):
+                    with self.subTest(first=first, second=second):
+                        system = self.make(replace(policy, reqId=71))
+                        message = execution_message()
+                        message.reqId = 71
+                        self.feed(system, 211, message)
+                        self.feed(system, 259, fee_message())
+                        for code in (first, second):
+                            source = ExecutionDetailsEnd(reqId=71) if code == 255 else b"1\x0071\0"
+                            self.feed(system, code, source)
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        self.assertIn(
+                            "reducer:native_duplicate_execution_end", result.observation.problems
+                        )
+                        ends = [
+                            c for c in result.observation.captures if c.name == "execDetailsEnd"
+                        ]
+                        self.assertEqual(len(ends), 2)
+                        self.assertNotEqual(ends[0].packet_id, ends[1].packet_id)
+                        self.assertEqual([c.message_id for c in ends], [first, second])
+
+            def test_m1_duplicate_end_then_details_does_not_reopen(self):
+                if args.reproduce_rejected:
+                    self.skipTest("single-end contract regression")
+                system = self.make(replace(policy, reqId=71))
+                self.feed(system, 211, execution_message())
+                self.feed(system, 259, fee_message())
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                self.feed(system, 55, b"1\x0071\0")
+                later = execution_message()
+                later.reqId = 71
+                self.feed(system, 211, later)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "QUARANTINED")
+                self.assertIn("reducer:native_duplicate_execution_end", result.observation.problems)
+                details = [c for c in result.observation.captures if c.name == "execDetails"]
+                self.assertEqual(len(details), 2)
+                self.assertIsNone(result.fee_for("fictional.fill.01"))
+
+            def test_m1_cross_request_end_and_stale_generation(self):
+                for code in (55, 255):
+                    with self.subTest(code=code):
+                        system = self.make(replace(policy, reqId=71))
+                        self.feed(system, 211, execution_message())
+                        self.feed(system, 259, fee_message())
+                        self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                        source = ExecutionDetailsEnd(reqId=72) if code == 255 else b"1\x0072\0"
+                        self.feed(system, code, source)
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        self.assertIn("reducer:native_request_binding", result.observation.problems)
+                system = self.make(replace(policy, reqId=71))
+                bridge, wrapper, _ = system
+                wrapper.execDetailsEnd = lambda reqId: bridge.receive(6, "execDetailsEnd", reqId)
+                self.feed(system, 55, b"1\x0071\0")
+                result = bridge.native_observation()
+                self.assertEqual(result.status, "QUARANTINED")
+                self.assertIn("stale_generation", result.observation.problems)
 
             def test_h1_classic_and_protobuf_explicit_zero_agree(self):
                 bound = replace(identity, orderId=0)

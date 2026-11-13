@@ -369,8 +369,8 @@ def _native_fold(state: Snapshot, callback: object) -> Snapshot:
             type(callback.reqId) is int and callback.reqId == state.policy.reqId,
             "native_request_binding",
         )
-        ends = tuple(dict.fromkeys((*state.execution_ends, callback.reqId)))
-        return replace(state, execution_ends=ends)
+        require(callback.reqId not in state.execution_ends, "native_duplicate_execution_end")
+        return replace(state, execution_ends=(*state.execution_ends, callback.reqId))
     if type(callback) is NativeCommission:
         text(callback.execId)
         require(

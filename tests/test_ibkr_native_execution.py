@@ -288,7 +288,10 @@ def test_out_of_order_distinct_executions_and_end_do_not_invent_completeness():
         "fictional.first.01",
     ]
     send(bridge, "execDetailsEnd", 41)
-    assert bridge.native_observation().observation.snapshot.execution_ends == (41,)
+    assert bridge.native_observation().status == "QUARANTINED"
+    assert (
+        "reducer:native_duplicate_execution_end" in bridge.native_observation().observation.problems
+    )
 
 
 @pytest.mark.parametrize(
@@ -412,13 +415,39 @@ def test_unknown_commission_fields_are_not_silently_discarded():
 def test_query_owned_details_after_end_cannot_reopen_request(query_id):
     bridge = make(policy=replace(POLICY, reqId=query_id))
     send(bridge, "execDetailsEnd", query_id)
-    send(bridge, "execDetailsEnd", query_id)  # Idempotent marker, not a reopen.
     fill(bridge, req_id=query_id)
     fee(bridge)
     result = bridge.native_observation()
     assert result.status == "QUARANTINED"
     assert "reducer:native_details_after_request_end" in result.observation.problems
     assert result.fee_for("fictional.fill.01") is None
+
+
+@pytest.mark.parametrize("query_id", [0, 71])
+def test_reducer_rejects_second_semantic_end_without_discarding_captures(query_id):
+    policy = replace(POLICY, reqId=query_id)
+    bridge = make(policy=policy)
+    fill(bridge, req_id=query_id)
+    fee(bridge)
+    send(bridge, "execDetailsEnd", query_id)
+    first = bridge.native_observation()
+    assert first.status == "CONSISTENT_UNVERIFIED"
+    snapshot = first.observation.snapshot
+    duplicate = o.Event(7, len(snapshot.events) + 1, o.NativeExecutionEnd(query_id))
+    with pytest.raises(o.ObservationError, match="native_duplicate_execution_end"):
+        o.reduce(snapshot, duplicate)
+    with pytest.raises(o.ObservationError, match="native_duplicate_execution_end"):
+        o.replay(policy, (*snapshot.events, duplicate), complete=False)
+    send(bridge, "execDetailsEnd", query_id)
+    result = bridge.native_observation()
+    assert result.status == "QUARANTINED"
+    ends = [c for c in result.observation.captures if c.name == "execDetailsEnd"]
+    assert len(ends) == 2 and ends[0].packet_id != ends[1].packet_id
+    assert ends[0].source == ends[1].source
+    assert ends[0].message_id == ends[1].message_id == 55
+    assert (
+        result.observation.captures[: len(first.observation.captures)] == first.observation.captures
+    )
 
 
 def test_delayed_fees_and_async_notifications_after_query_end_remain_supported():
@@ -433,8 +462,6 @@ def test_delayed_fees_and_async_notifications_after_query_end_remain_supported()
     assert result.status == "CONSISTENT_UNVERIFIED"
     assert result.observation.snapshot.execution_ends == (71,)
     assert len(result.observation.snapshot.executions) == 2
-    send(bridge, "execDetailsEnd", 71)
-    assert bridge.native_observation().status == "CONSISTENT_UNVERIFIED"
 
 
 @pytest.mark.parametrize("request_id", [True, 1.0, "1", -1, 2])
