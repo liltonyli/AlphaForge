@@ -59,6 +59,20 @@ def _consuming_process(original: Callable) -> Callable:
     return checked
 
 
+def _native_classic_interpret(original: Callable, guard: Callable) -> Callable:
+    """Give the native bridge original tokens before any SDK default conversion."""
+
+    def checked(decoder, fields, message_id):
+        if message_id in {3, 11, 55, 59}:
+            # comm.read_fields already supplies the bounded packet's tuple.
+            # Retain it in full, including unsupported trailing fields.
+            require(type(fields) is tuple, "native_classic_source_type")
+            guard(message_id, fields, decoder.serverVersion)
+        return original(decoder, fields, message_id)
+
+    return checked
+
+
 @dataclass(frozen=True, slots=True)
 class SDKBindings:
     """Explicit, externally integrity-verified official 1052.1 components."""
@@ -228,6 +242,9 @@ class _WireBoundary(OfflineSDKBoundary):
             name: _bound(method, decode=quiet_decode, OrderDecoder=quiet_order)
             for name, method in inspect.getmembers(native, inspect.isfunction)
         }
+        native_guard = getattr(wrapper, "_native_classic_fields", None)
+        if callable(native_guard):
+            methods["interpret"] = _native_classic_interpret(methods["interpret"], native_guard)
         for table in ("msgId2handleInfo", "msgId2handleInfoProtoBuf"):
             entries = {}
             for key, original in getattr(native, table).items():

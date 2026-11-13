@@ -1,5 +1,76 @@
 # Progress
 
+## Native execution H1/M1 targeted remediation (2026-11-13)
+
+Original Base: `460f2086f03363be91969ccc4c4ab2dcd1d1f7d7`.
+Rejected candidate: `d0a058847046668a2a92b84d8e5067ea62c88429`.
+Existing branch/worktree: `feature/ibkr-native-execution-evidence-v1` /
+`/private/tmp/alphaforge-ibkr-native-execution-v1`. The exact new local HEAD is
+supplied after committing; the rejected commit remains its ancestor. No reset,
+rebase, amendment, main change, push, PR or merge occurred. Existing stashes and
+worktrees were preserved. The independent H1 HIGH / M1 MEDIUM, Security Acceptance
+FAIL and PR DELIVERY NO-GO are acknowledged; targeted Astra High re-audit is pending.
+
+Before production modification, official SDK/FakeSocket tests independently
+reproduced three rejected-candidate results: blank commission -> 0.0, blank
+orderId accepted under a zero-ID pin, and End(71) -> Details(71) -> fee all returned
+CONSISTENT_UNVERIFIED. Rejected-behavior assertions passed 14 tests; ordinary
+fail-closed assertions failed exactly those three cases. A later independent
+temporary archive of the exact rejected Git sources, with only the updated test
+verifier copied in, reconfirmed the same behavior: 19 tests, 3 new strict-only
+regressions skipped. No historical commit or worktree was changed to reproduce it.
+
+H1 fix: a native-only pre-SDK-interpret hook retains the complete original
+comm.read_fields byte tuple in existing bounded capture records. Narrow Classic
+layout/presence/representation checks occur before SDK utils.decode can turn
+blanks into numeric zero. Existing numeric bounds also reject underflow-to-zero;
+SDK values are not substituted or normalized. SDK callbacks remain retained when
+emitted, even if defaulted, but failure is permanently quarantined. Callback-only
+certification without original fields is rejected. Existing full-consumption,
+tail/truncation and packet completion checks remain. Default read-only wrappers
+do not install the hook. This profile explicitly supports Classic server versions
+198..226; numeric absence is unsupported, optional strings retain their explicit
+empty meaning, and unconsumed SDK sentinel metadata never becomes financial zero.
+
+M1 fix: the existing Reducer requires exact int End IDs and the pinned request;
+the generation-bound execution_ends set remains idempotent and cannot reopen.
+Details owned by an ended query fail with native_details_after_request_end,
+including query replays. Explicit asynchronous reqId=-1 notifications and delayed
+commissions remain supported; End is not a blanket callback barrier. Cross-request
+and stale-generation sources remain fail-closed and retained. No new query issuer,
+state machine, ledger, financial admission or execution capability was added.
+
+Actual verification, existing locked Python 3.12.16 environment:
+
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr_native_execution.py`:
+  **77 passed**, 1 dependency warning, 0.55s.
+- Native plus wire/ingress checks: `python -m pytest -q
+  tests/test_ibkr_native_execution.py tests/test_ibkr_wire.py
+  tests/test_ibkr_io_ordering.py`: **98 passed**, 1 dependency warning, 0.51s.
+- Affected `tests/test_ibkr*.py tests/test_durable_execution.py
+  tests/test_fake_execution.py tests/test_pinned_execution.py`:
+  **1256 passed**, 3 dependency warnings, 10.27s.
+- Final full suite `PYTHONPATH=src python -m pytest -q`: **5766 passed**,
+  2527 existing dependency deprecation warnings, 179.96s.
+- `ruff check .`, `ruff format --check .` (232 files) and diff checks passed.
+- Official SDK 1052.1 / protobuf 7.36.2, isolated `python -I`, pinned source and
+  controlled FakeSocket, with real socket audit denial: native verifier **19**,
+  Callback Bridge **5**, Runtime **7**, Bootstrap **20**, Scoped **19**, existing
+  H1/H2 remediation **8**, Wire **30**, Handshake-only Wire **21**, Activation Gate
+  **13**; all **142** checks passed, including per-field native negative subtests.
+  The original H1/M1 counterexamples now return QUARANTINED. Explicit-zero
+  Classic/Protobuf, asynchronous post-End details and delayed fees remain valid
+  unverified observations. The final native SDK verifier was rerun successfully
+  after removing an unnecessary tuple copy so all original tokens are retained.
+
+Risk, Kill Switch, SQLite execution core, Contract A/B, idempotency, admission and
+execution protections are untouched. No credentials, .env, private Broker evidence,
+real TWS/Broker interaction, order or account-setting change occurred. Remaining
+limitations include unsupported older Classic layouts, unverified origin/identity,
+missing fee finality/completeness, quarantined corrections and no durable native
+booking/recovery. PR DELIVERY remains NO-GO pending independent re-audit; Paper
+Execution and Live Trading remain **NO-GO**. No self-approval is claimed.
+
 ## Offline IBKR native execution evidence V1 (2026-11-13)
 
 Base: `460f2086f03363be91969ccc4c4ab2dcd1d1f7d7`.

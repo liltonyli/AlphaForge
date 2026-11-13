@@ -25,6 +25,7 @@ from alphaforge.ibkr.bootstrap import (
     bind_bootstrap,
     bootstrap_fields,
     bootstrap_types,
+    validate_native_classic_fields,
 )
 
 # Exact classic EWrapper 1052.1 parameter names, including its new errorTime.
@@ -513,6 +514,7 @@ class CallbackBridge:
         self._bootstrap_types: dict[str, type] = {}
         self._active_packet: tuple[int, int] | None = None
         self._packet_count = 0
+        self._native_classic_seen = False
 
     def _enable_bootstrap(self, wrapper_type: type, *, snapshot: bool = False) -> None:
         with self._lock:
@@ -528,12 +530,42 @@ class CallbackBridge:
             self._packet_count += 1
             obs.require(self._packet_count <= self._policy.max_events, "bootstrap_packet_bound")
             self._active_packet = self._packet_count, message_id
+            self._native_classic_seen = False
+
+    def _native_classic_fields(
+        self, message_id: int, fields: tuple[bytes, ...], version: int
+    ) -> None:
+        """Retain raw tokens and latch presence failure before SDK conversion.
+
+        Let the SDK still expose its callback on a blank/defaulted packet for
+        private evidence, but never permit that packet to certify consistency.
+        """
+        with self._lock:
+            obs.require(self._native, "native_evidence_disabled")
+            self.receive(self._policy.generation, "nativeClassicFields", version, fields)
+            try:
+                obs.require(
+                    self._active_packet is not None
+                    and self._active_packet[1] == message_id
+                    and not self._native_classic_seen,
+                    "native_classic_source_packet",
+                )
+                self._native_classic_seen = True
+                validate_native_classic_fields(message_id, fields, version)
+            except obs.ObservationError as exc:
+                self._failures.add(str(exc))
 
     def _end_packet(self, *, validated: bool = False) -> None:
         with self._lock:
             obs.require(self._active_packet is not None, "bootstrap_packet_missing")
             if self._native and validated is not True:
                 self._failures.add("native_packet_unvalidated")
+            if (
+                self._native
+                and self._active_packet[1] in {3, 11, 55, 59}
+                and not self._native_classic_seen
+            ):
+                self._failures.add("native_classic_source_missing")
             self._active_packet = None
 
     def _time(self) -> int:
@@ -623,6 +655,8 @@ class CallbackBridge:
                 if capture.problem:
                     problems.append(capture.problem)
                     continue
+                if self._native and capture.name == "nativeClassicFields":
+                    continue  # Original tokens, not a callback or financial event.
                 try:
                     if capture.name in self._bootstrap_types:
                         wire_id, classic, _, _, _ = self._pairs[capture.name]
@@ -794,4 +828,8 @@ class CallbackBridge:
         obs.require(set(FIELDS) <= methods.keys(), "incompatible_wrapper")
         # No EWrapper constructor, SDK logging hook, or client constructor runs.
         methods["__init__"] = lambda _wrapper: None
+        if self._native:
+            methods["_native_classic_fields"] = lambda _wrapper, message_id, fields, version: (
+                self._native_classic_fields(message_id, fields, version)
+            )
         return type("ReadOnlyCallbacks", (wrapper_type,), methods)()

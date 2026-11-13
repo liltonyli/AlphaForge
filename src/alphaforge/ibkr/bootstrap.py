@@ -5,10 +5,11 @@ The verified caller supplies the actual generated types from EWrapper annotation
 """
 
 import inspect
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from alphaforge.ibkr.observations import require
+from alphaforge.ibkr.observations import ObservationError, number, require
 
 # Wire ID, classic callback, native parameter, generated message and field mapping.
 BOOTSTRAP = {
@@ -127,6 +128,74 @@ NATIVE = {
     ),
 }
 ALL_PAIRS = PAIRS | NATIVE
+
+
+def validate_native_classic_fields(
+    message_id: int, fields: tuple[bytes, ...], version: int
+) -> None:
+    """Presence/lexical checks only, before SDK 1052.1 can replace blanks by zero.
+
+    This narrow native profile supports the stable 198..226 Classic layouts.
+    No values are decoded, substituted or normalized; SDK bytecode still parses
+    the original tokens and the existing consumption check still exhausts them.
+    Blank optional *strings* are preserved. Numeric absence, including unused
+    metadata/strike, is unsupported here; no undocumented default is accepted.
+    """
+    require(type(version) is int and 198 <= version <= 226, "native_classic_layout_unsupported")
+    require(
+        type(fields) is tuple and all(type(f) is bytes for f in fields),
+        "native_classic_source_type",
+    )
+    # Count, integer indices, float/Decimal indices, boolean indices, required text.
+    layouts = {
+        11: (
+            32,
+            (0, 1, 2, 20, 21, 22, 29),
+            (6, 18, 19, 23, 24, 27),
+            (30,),
+            (3, 4, 9, 10, 13, 14, 15, 16, 17),
+        ),
+        59: (7, (0, 6), (2, 4, 5), (), (1, 3)),
+        55: (2, (0, 1), (), (), ()),
+        3: (11, (0, 5, 6, 8), (2, 3, 4, 7, 10), (), (1,)),
+    }
+    require(message_id in layouts, "native_classic_layout_unsupported")
+    count, integers, numbers, booleans, text = layouts[message_id]
+    require(len(fields) == count, "native_classic_field_count")
+    for index in (*integers, *numbers, *booleans, *text):
+        require(bool(fields[index]), "native_classic_missing_field")
+    for index in integers:
+        require(
+            re.fullmatch(rb"[+-]?[0-9]+", fields[index]) is not None,
+            "native_classic_representation",
+        )
+    for index in numbers:
+        require(
+            re.fullmatch(
+                rb"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", fields[index]
+            )
+            is not None,
+            "native_classic_representation",
+        )
+        # Reuse existing native numeric bounds as validation only; never feed a
+        # parsed replacement into the SDK. This also excludes underflow-to-zero.
+        # SDK UNSET_DOUBLE is retained only for unconsumed STK/fee metadata.
+        sentinel_metadata = (message_id == 11 and index == 6) or (
+            message_id == 59 and index in {4, 5}
+        )
+        if sentinel_metadata and fields[index] in {
+            b"1.7976931348623157E308",
+            b"1.7976931348623157e+308",
+        }:
+            continue
+        try:
+            number(fields[index].decode("ascii"), signed=True)
+        except ObservationError:
+            raise ObservationError("native_classic_representation") from None
+    for index in booleans:
+        require(fields[index] in {b"0", b"1"}, "native_classic_representation")
+    if message_id in {55, 59}:
+        require(fields[0] == b"1", "native_classic_layout_unsupported")
 
 
 @dataclass(frozen=True, slots=True)

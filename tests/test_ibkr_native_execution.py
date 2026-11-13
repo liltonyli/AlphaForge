@@ -10,6 +10,7 @@ from types import SimpleNamespace as R
 import pytest
 
 from alphaforge.ibkr import observations as o
+from alphaforge.ibkr.bootstrap import validate_native_classic_fields
 from alphaforge.ibkr.callback_bridge import CallbackBridge, Limits, _decode
 
 IDENTITY = o.NativeOrderIdentity("DU1234567", 5, 12, 998877, 756733, "SPY")
@@ -91,6 +92,54 @@ def contract(**changes):
     return R(**values)
 
 
+def raw_fields(name, args):
+    """Fictional wire tokens, independent of the production presence tables."""
+    if name == "execDetails":
+        req, c, x = args
+        values = (
+            req,
+            x.orderId,
+            c.conId,
+            c.symbol,
+            c.secType,
+            c.lastTradeDateOrContractMonth,
+            c.strike,
+            c.right,
+            c.multiplier,
+            c.exchange,
+            c.currency,
+            "SPY",
+            "SPY",
+            x.execId,
+            x.time,
+            x.acctNumber,
+            x.exchange,
+            x.side,
+            x.shares,
+            x.price,
+            x.permId,
+            x.clientId,
+            x.liquidation,
+            x.cumQty,
+            x.avgPrice,
+            x.orderRef,
+            x.evRule,
+            x.evMultiplier,
+            x.modelCode,
+            x.lastLiquidity,
+            int(x.pendingPriceRevision),
+            x.submitter,
+        )
+    elif name == "commissionAndFeesReport":
+        fee = args[0]
+        values = (1, fee.execId, fee.commissionAndFees, fee.currency, 0, 0, 0)
+    elif name == "execDetailsEnd":
+        values = (1, args[0])
+    else:
+        values = args
+    return tuple(str(value).encode("ascii") for value in values)
+
+
 def send(bridge, name, *args, validated=True):
     code = {
         "execDetails": 11,
@@ -99,6 +148,8 @@ def send(bridge, name, *args, validated=True):
         "orderStatus": 3,
     }[name]
     bridge._begin_packet(code)
+    if bridge._native:
+        bridge._native_classic_fields(code, raw_fields(name, args), 226)
     bridge.receive(7, name, *args)
     bridge._end_packet(validated=validated)
 
@@ -169,7 +220,7 @@ def test_conflicting_order_identity(field, value):
     fill(bridge, **{field: value})
     result = bridge.native_observation()
     assert result.status == "QUARANTINED" and result.observation.snapshot is None
-    assert len(result.observation.captures) == 3
+    assert len(result.observation.captures) == 4
 
 
 @pytest.mark.parametrize(
@@ -197,7 +248,7 @@ def test_conflicting_duplicate_fee_never_overwrites_original_source():
     fee(bridge, value=0.13)
     result = bridge.native_observation()
     assert result.status == "QUARANTINED"
-    assert result.observation.captures[-2].source == first
+    assert any(c.source == first for c in result.observation.captures)
 
 
 @pytest.mark.parametrize(
@@ -355,6 +406,153 @@ def test_unknown_commission_fields_are_not_silently_discarded():
     result = bridge.native_observation()
     assert result.status == "QUARANTINED"
     assert result.fee_for("fictional.fill.01") is None
+
+
+@pytest.mark.parametrize("query_id", [0, 41, 71])
+def test_query_owned_details_after_end_cannot_reopen_request(query_id):
+    bridge = make(policy=replace(POLICY, reqId=query_id))
+    send(bridge, "execDetailsEnd", query_id)
+    send(bridge, "execDetailsEnd", query_id)  # Idempotent marker, not a reopen.
+    fill(bridge, req_id=query_id)
+    fee(bridge)
+    result = bridge.native_observation()
+    assert result.status == "QUARANTINED"
+    assert "reducer:native_details_after_request_end" in result.observation.problems
+    assert result.fee_for("fictional.fill.01") is None
+
+
+def test_delayed_fees_and_async_notifications_after_query_end_remain_supported():
+    bridge = make(policy=replace(POLICY, reqId=71))
+    fill(bridge, req_id=71)
+    send(bridge, "execDetailsEnd", 71)
+    assert bridge.native_observation().status == "INCOMPLETE"
+    fill(bridge, execId="fictional.async.01", req_id=-1, cumQty=D(2))
+    fee(bridge, "fictional.async.01")
+    fee(bridge)
+    result = bridge.native_observation()
+    assert result.status == "CONSISTENT_UNVERIFIED"
+    assert result.observation.snapshot.execution_ends == (71,)
+    assert len(result.observation.snapshot.executions) == 2
+    send(bridge, "execDetailsEnd", 71)
+    assert bridge.native_observation().status == "CONSISTENT_UNVERIFIED"
+
+
+@pytest.mark.parametrize("request_id", [True, 1.0, "1", -1, 2])
+def test_end_marker_identity_and_type_are_exact_in_reducer(request_id):
+    policy = replace(POLICY, reqId=1)
+    events = (
+        o.Event(7, 1, o.ConnectAck()),
+        o.Event(7, 2, o.ManagedAccounts(IDENTITY.account)),
+        o.Event(7, 3, o.NativeExecutionEnd(request_id)),
+    )
+    with pytest.raises(o.ObservationError, match="native_request_binding"):
+        o.replay(policy, events, complete=False)
+
+
+def test_query_duplicates_after_end_reject_but_async_replays_deduplicate():
+    bridge = make()
+    fill(bridge, req_id=41)
+    send(bridge, "execDetailsEnd", 41)
+    fill(bridge, req_id=-1)
+    fee(bridge)
+    assert len(bridge.native_observation().observation.snapshot.executions) == 1
+    fill(bridge, req_id=41)
+    assert bridge.native_observation().status == "QUARANTINED"
+
+
+@pytest.mark.parametrize("kind", ["end", "details", "stale"])
+def test_cross_request_or_stale_generation_never_closes_or_reopens(kind):
+    bridge = make()
+    if kind == "end":
+        send(bridge, "execDetailsEnd", 42)
+    elif kind == "details":
+        fill(bridge, req_id=42)
+    else:
+        bridge._begin_packet(55)
+        bridge._native_classic_fields(55, (b"1", b"41"), 226)
+        bridge.receive(6, "execDetailsEnd", 41)
+        bridge._end_packet(validated=True)
+    assert bridge.native_observation().status == "QUARANTINED"
+
+
+@pytest.mark.parametrize(
+    "name,numeric",
+    [
+        ("execDetails", (0, 1, 2, 6, 18, 19, 20, 21, 22, 23, 24, 27, 29, 30)),
+        ("commissionAndFeesReport", (0, 2, 4, 5, 6)),
+        ("execDetailsEnd", (0, 1)),
+        ("orderStatus", (0, 2, 3, 4, 5, 6, 7, 8, 10)),
+    ],
+)
+def test_every_classic_numeric_requires_original_presence(name, numeric):
+    samples = {
+        "execDetails": (-1, contract(), execution()),
+        "commissionAndFeesReport": (
+            R(execId="fictional.fill.01", commissionAndFees=0.0, currency="USD"),
+        ),
+        "execDetailsEnd": (41,),
+        "orderStatus": (12, "Submitted", D(0), D(1), 0.0, 998877, 0, 0.0, 5, "", 0.0),
+    }
+    code = {
+        "execDetails": 11,
+        "commissionAndFeesReport": 59,
+        "execDetailsEnd": 55,
+        "orderStatus": 3,
+    }[name]
+    fields = raw_fields(name, samples[name])
+    validate_native_classic_fields(code, fields, 226)
+    for index in numeric:
+        changed = list(fields)
+        changed[index] = b""
+        with pytest.raises(o.ObservationError, match="native_classic_missing_field"):
+            validate_native_classic_fields(code, tuple(changed), 226)
+
+
+@pytest.mark.parametrize("value", [b" ", b"NaN", b"Infinity", b"0x0", b"1e-999", b"1e999"])
+def test_unsupported_raw_numeric_representation_is_not_zero(value):
+    fields = (b"1", b"fictional.fill.01", value, b"USD", b"0", b"0", b"0")
+    with pytest.raises(o.ObservationError, match="native_classic_representation"):
+        validate_native_classic_fields(59, fields, 226)
+
+
+def test_original_blank_and_defaulted_callback_both_survive_quarantine():
+    bridge = make()
+    fill(bridge)
+    raw = (b"1", b"fictional.fill.01", b"", b"USD", b"0", b"0", b"0")
+    bridge._begin_packet(59)
+    bridge._native_classic_fields(59, raw, 226)
+    assert "native_classic_missing_field" in bridge._failures  # Before callback conversion.
+    bridge.receive(
+        7,
+        "commissionAndFeesReport",
+        R(execId="fictional.fill.01", commissionAndFees=0.0, currency="USD"),
+    )
+    bridge._end_packet(validated=True)
+    result = bridge.native_observation()
+    assert result.status == "QUARANTINED"
+    captures = result.observation.captures
+    assert _decode(captures[-2].source)[0] == (226, raw)
+    assert _decode(captures[-1].source)[0][0].commissionAndFees == 0.0
+
+
+def test_callback_only_validation_cannot_replace_original_classic_fields():
+    bridge = make()
+    bridge._begin_packet(11)
+    bridge.receive(7, "execDetails", -1, contract(), execution())
+    bridge._end_packet(validated=True)
+    assert "native_classic_source_missing" in bridge.native_observation().observation.problems
+
+
+def test_explicit_zero_and_optional_strings_preserved_without_default_inference():
+    bridge = make(policy=replace(POLICY, native_orders=(replace(IDENTITY, orderId=0),)))
+    fill(bridge, orderId=0, orderRef="")
+    fee(bridge, value=0.0)
+    result = bridge.native_observation()
+    assert result.status == "CONSISTENT_UNVERIFIED"
+    assert result.fee_for("fictional.fill.01").commissionAndFees == 0.0
+    raw = next(c for c in result.observation.captures if c.name == "nativeClassicFields")
+    fields = _decode(raw.source)[0][1]
+    assert fields[1] == b"0" and fields[25] == b""
     bridge = make(limits=Limits(record_bytes=256, total_bytes=256))
     fill(bridge)
     assert bridge.native_observation().status == "QUARANTINED"

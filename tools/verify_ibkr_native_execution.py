@@ -15,6 +15,7 @@ from types import SimpleNamespace
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk-source", required=True, type=Path)
+    parser.add_argument("--reproduce-rejected", action="store_true")
     args = parser.parse_args()
 
     def deny(event, arguments):
@@ -82,6 +83,9 @@ def main() -> int:
             )
 
         class NativeSDK(unittest.TestCase):
+            def expected_remediation_status(self):
+                return "CONSISTENT_UNVERIFIED" if args.reproduce_rejected else "QUARANTINED"
+
             def make(self, native_policy=policy):
                 bridge = CallbackBridge(native_policy, client_id=5, clock=lambda: 100)
                 bridge._enable_bootstrap(sdk.wrapper, snapshot=True)
@@ -114,6 +118,7 @@ def main() -> int:
                     if code > 200:
                         decoder.processProtoBuf(bytes(body[4:]), code - 200)
                     else:
+                        o.require(bytes(body[4:]).endswith(b"\0"), "wire_field_termination")
                         fields = sdk.comm.read_fields(bytes(body[4:]))
                         handler = decoder.msgId2handleInfo[code]
                         if handler.wrapperMeth is not None:
@@ -176,6 +181,7 @@ def main() -> int:
             def test_classic_trailing_and_truncated_packets_quarantine(self):
                 for payload in (
                     self.classic() + b"unexpected\0",
+                    self.classic() + b"unterminated",
                     self.classic().rsplit(b"\0", 3)[0] + b"\0",
                 ):
                     with self.subTest(payload_length=len(payload)):
@@ -308,6 +314,162 @@ def main() -> int:
                 self.feed(system, 211, message)
                 self.feed(system, 259, fee_message())
                 self.assertEqual(system[0].native_observation().status, "CONSISTENT_UNVERIFIED")
+
+            def test_h1_empty_classic_commission_counterexample(self):
+                system = self.make()
+                self.feed(system, 11, self.classic())
+                payload = b"\0".join(
+                    (b"1", b"fictional.fill.01", b"", b"USD", b"0", b"0", b"0", b"")
+                )
+                self.feed(system, 59, payload)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, self.expected_remediation_status())
+                if args.reproduce_rejected:
+                    self.assertEqual(result.fee_for("fictional.fill.01").commissionAndFees, 0.0)
+
+            def test_h1_empty_classic_order_id_counterexample(self):
+                system = self.make(replace(policy, native_orders=(replace(identity, orderId=0),)))
+                parts = self.classic().split(b"\0")
+                parts[1] = b""
+                self.feed(system, 11, b"\0".join(parts))
+                self.feed(system, 259, fee_message())
+                self.assertEqual(
+                    system[0].native_observation().status, self.expected_remediation_status()
+                )
+
+            def test_m1_query_details_after_end_counterexample(self):
+                system = self.make(replace(policy, reqId=71))
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                message = execution_message()
+                message.reqId = 71
+                self.feed(system, 211, message)
+                self.feed(system, 259, fee_message())
+                self.assertEqual(
+                    system[0].native_observation().status, self.expected_remediation_status()
+                )
+
+            def test_h1_all_numeric_positions_require_presence_before_sdk_defaults(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression, not the rejected-candidate reproduction")
+                cases = (
+                    (11, self.classic(), (0, 1, 2, 6, 18, 19, 20, 21, 22, 23, 24, 27, 29, 30)),
+                    (59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\x000\0", (0, 2, 4, 5, 6)),
+                    (55, b"1\x0041\0", (0, 1)),
+                    (
+                        3,
+                        b"12\0Submitted\x000\x001\x000\x00998877\x000\x000\x005\0\x000\0",
+                        (0, 2, 3, 4, 5, 6, 7, 8, 10),
+                    ),
+                )
+                from alphaforge.ibkr.callback_bridge import _decode
+
+                for code, payload, numeric in cases:
+                    for index in numeric:
+                        with self.subTest(code=code, field=index):
+                            parts = payload.split(b"\0")
+                            parts[index] = b""
+                            original = b"\0".join(parts)
+                            system = self.make()
+                            try:
+                                self.feed(system, code, original)
+                            except ValueError:
+                                # Signature-dispatched End uses int('') and
+                                # rejects directly; utils.decode users default.
+                                self.assertEqual(code, 55)
+                            result = system[0].native_observation()
+                            self.assertEqual(result.status, "QUARANTINED")
+                            self.assertIn(
+                                "native_classic_missing_field", result.observation.problems
+                            )
+                            raw = next(
+                                c
+                                for c in result.observation.captures
+                                if c.name == "nativeClassicFields"
+                            )
+                            captured_fields = _decode(raw.source)[0][1]
+                            self.assertEqual(b"\0".join(captured_fields) + b"\0", original)
+
+            def test_h1_unsupported_or_removed_numeric_fields_and_callback_retention(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression")
+                from alphaforge.ibkr.callback_bridge import _decode
+
+                for amount in (b"", b"1e-999", b"1e999", b"NaN", b" "):
+                    with self.subTest(amount=amount):
+                        system = self.make()
+                        self.feed(system, 11, self.classic())
+                        payload = b"\0".join(
+                            (b"1", b"fictional.fill.01", amount, b"USD", b"0", b"0", b"0", b"")
+                        )
+                        try:
+                            self.feed(system, 59, payload)
+                        except ValueError:
+                            pass  # Original SDK can reject some representations itself.
+                        result = system[0].native_observation()
+                        self.assertEqual(result.status, "QUARANTINED")
+                        raw = [
+                            c
+                            for c in result.observation.captures
+                            if c.name == "nativeClassicFields"
+                        ][-1]
+                        self.assertEqual(_decode(raw.source)[0][1][2], amount)
+                        if amount in {b"", b"1e-999"}:
+                            callback = result.observation.captures[-1]
+                            self.assertEqual(callback.name, "commissionAndFeesReport")
+                            self.assertEqual(_decode(callback.source)[0][0].commissionAndFees, 0.0)
+                system = self.make()
+                with self.assertRaises((TypeError, o.ObservationError)):
+                    self.feed(system, 59, b"1\0fictional.fill.01\x000.12\0USD\x000\x000\0")
+                self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_m1_delayed_fees_and_asynchronous_details_after_end_are_valid(self):
+                system = self.make(replace(policy, reqId=71))
+                message = execution_message()
+                message.reqId = 71
+                self.feed(system, 211, message)
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                self.feed(system, 255, ExecutionDetailsEnd(reqId=71))
+                message.execution.execId = "fictional.async.01"
+                message.reqId = -1
+                self.feed(system, 211, message)
+                self.feed(system, 259, fee_message())
+                delayed = fee_message()
+                delayed.execId = "fictional.async.01"
+                self.feed(system, 259, delayed)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "CONSISTENT_UNVERIFIED")
+                self.assertEqual(len(result.observation.snapshot.executions), 2)
+                self.assertFalse(result.execution_authorized)
+
+            def test_m1_classic_end_and_cross_request_identity(self):
+                if args.reproduce_rejected:
+                    self.skipTest("new strict regression")
+                for req in (71, 72):
+                    with self.subTest(req=req):
+                        system = self.make(replace(policy, reqId=71))
+                        self.feed(system, 55, b"1\x0071\0")
+                        parts = self.classic().split(b"\0")
+                        parts[0] = str(req).encode()
+                        self.feed(system, 11, b"\0".join(parts))
+                        self.feed(system, 259, fee_message())
+                        self.assertEqual(system[0].native_observation().status, "QUARANTINED")
+
+            def test_h1_classic_and_protobuf_explicit_zero_agree(self):
+                bound = replace(identity, orderId=0)
+                system = self.make(replace(policy, native_orders=(bound,)))
+                parts = self.classic().split(b"\0")
+                parts[1] = b"0"
+                self.feed(system, 11, b"\0".join(parts))
+                self.feed(system, 59, b"1\0fictional.fill.01\x000\0USD\x000\x000\x000\0")
+                message = execution_message()
+                message.execution.orderId = 0
+                self.feed(system, 211, message)
+                zero = fee_message()
+                zero.commissionAndFees = 0.0
+                self.feed(system, 259, zero)
+                result = system[0].native_observation()
+                self.assertEqual(result.status, "CONSISTENT_UNVERIFIED")
+                self.assertEqual(len(result.observation.snapshot.commissions), 1)
 
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(NativeSDK)

@@ -365,7 +365,10 @@ def _native_fold(state: Snapshot, callback: object) -> Snapshot:
         )
         return state  # Identity corroboration only; no fill accounting.
     if type(callback) is NativeExecutionEnd:
-        require(callback.reqId == state.policy.reqId, "native_request_binding")
+        require(
+            type(callback.reqId) is int and callback.reqId == state.policy.reqId,
+            "native_request_binding",
+        )
         ends = tuple(dict.fromkeys((*state.execution_ends, callback.reqId)))
         return replace(state, execution_ends=ends)
     if type(callback) is NativeCommission:
@@ -386,6 +389,7 @@ def _native_fold(state: Snapshot, callback: object) -> Snapshot:
     _native_identity(c.identity)
     require(c.identity in state.policy.native_orders, "native_identity_binding")
     require(type(c.reqId) is int and c.reqId in {-1, state.policy.reqId}, "native_request_binding")
+    require(c.reqId not in state.execution_ends, "native_details_after_request_end")
     for value in (c.execId, c.time, c.exchange):
         text(value)
     text(c.orderRef, empty=True)

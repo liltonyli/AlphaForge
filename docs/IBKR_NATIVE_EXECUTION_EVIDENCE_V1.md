@@ -58,6 +58,57 @@ profile. Existing durable crash/idempotency regressions remain applicable.
 
 ## SDK 1052.1 compatibility and packet validation
 
+### H1/M1 targeted remediation (independent re-audit required)
+
+Rejected candidate: `d0a058847046668a2a92b84d8e5067ea62c88429`.
+Its independent Security Acceptance FAIL / PR DELIVERY NO-GO are acknowledged.
+Before changing production code, the revised official-SDK/FakeSocket verifier
+reproduced empty Classic commission -> observed 0.0, empty Classic orderId ->
+accepted pinned orderId=0, and End(71) -> Details(71) -> fee, all incorrectly
+CONSISTENT_UNVERIFIED. Rejected-behavior assertions passed (14 tests); the normal
+fail-closed assertions then failed on exactly those three counterexamples.
+`--reproduce-rejected` only selects test expectations and must be run with the
+rejected production sources; it does not load old code or bypass any runtime guard.
+
+H1: official SDK `utils.decode()` maps blank int/float to zero and blank bool to
+false when show_unset=false; blank Decimal becomes UNSET_DECIMAL. Signature End
+dispatch instead calls int('') and rejects. Callback-only checks cannot establish
+original presence. The reviewed quiet decoder now calls a native-only hook before
+SDK conversion. The hook captures the original field-byte tuple in bounded
+`nativeClassicFields` source records and validates presence/lexical bounds. SDK
+bytecode still parses unchanged tokens; no replacement values or general decoder
+are introduced. SDK callbacks (including defaulted values) are still retained if
+the decoder emits them, but a pre-conversion failure is permanently quarantined.
+
+This narrow Classic profile supports layouts at server versions 198..226 for
+execution, commission, End and status-identity packets. All numeric slots require
+explicit values, including version/header and unused numeric metadata. Missing
+numeric metadata/strike is unsupported rather than silently defaulted. Optional
+strings (STK expiry/right/multiplier, local/trading symbol, orderRef, economic
+rule/model/submitter or whyHeld as applicable) may be explicitly empty; they do
+not establish numeric zero or financial facts. Existing numeric bounds reject
+unsupported representations including underflow-to-zero. Explicit SDK UNSET_DOUBLE
+is retained only for unconsumed STK strike or fee PNL/yield metadata. Fee amount,
+IDs, quantities and prices cannot use it. Original fields are never normalized.
+Missing raw Classic evidence itself quarantines the packet; full consumption,
+tail/truncation and explicit packet-validation requirements remain in force.
+Raw records share existing capture bounds and do not become Reducer events.
+Default read-only wrappers do not install this native hook.
+
+M1: End IDs require exact int type and exact policy request identity. The existing
+Snapshot.execution_ends remains generation-bound and idempotent; it never reopens
+a request. Every query-owned Details after that request's End, including a replay,
+is rejected with native_details_after_request_end. Explicit reqId=-1 asynchronous
+notifications remain distinct and may arrive after End, including deduplicated
+replays of already observed executions. Delayed/orphan fees still associate by
+execId and cannot reopen queries. End is not a global callback barrier or proof
+of fee finality. Cross-request and stale-generation evidence still fail closed.
+
+The original H1 and M1 cases now quarantine. Explicit-zero Classic/Protobuf cases,
+asynchronous notifications and delayed fees continue to pass claim consistency.
+Actual verification and exact local remediation HEAD are recorded in PROGRESS.md
+and delivery. No PR delivery/security acceptance is self-approved.
+
 The opt-in bootstrap catalog adds executionDetailsProtoBuf (211),
 executionDetailsEndProtoBuf (255) and commissionAndFeesReportProtoBuf (259), paired
 with the Classic callbacks in the same packet. Every consumed identity, execution
