@@ -142,6 +142,75 @@ attempt. No cached approval, automatic renewal, rearming or autonomous resubmiss
 The SELL requires its own fresh approval. Human approval never overrides a failed
 financial, identity, risk, ownership, Kill Switch or recovery gate.
 
+## H1: TWS automatic resubmission is a separate execution gate
+
+The operator reports independent Astra High finding H1 HIGH on candidate
+`335b14f8df366a31a1d25882b36864a7f0181aef`. Application-level no-retry alone
+cannot constrain TWS or Broker behavior. The official
+[IBKR ApiSettingsConfig reference](https://www.interactivebrokers.com/docs/tws-api/protobuf/api-settings-config)
+defines `maintainAndResubmitOrdersOnReconnect=true` as submitting orders whose
+transmission was attempted during a network disconnection. This is TWS behavior,
+not a new application call or proof of a Broker duplicate. Disabling this setting
+is a necessary proposed control, not a Broker-level exactly-once guarantee; it
+does not cancel previously accepted Broker orders or prove that no pending order
+can execute. A local Kill Switch/approval expiry cannot retract a delivered order.
+
+Pinned SDK 1052.1 source inspection confirms:
+
+- `ApiSettingsConfig.maintainAndResubmitOrdersOnReconnect` is optional proto3 bool
+  field 31, under `ConfigResponse.api.settings` (`api` field 4, `settings` field 2).
+- An absent field reads false through the generated getter. Only explicit
+  presence and false can support the proposed disabled-state claim; absence is
+  UNKNOWN, never evidence of disabled resubmission.
+- `EClient.reqConfigProtoBuf` checks `MIN_SERVER_VER_CONFIG=219` and sends a
+  configuration request. This source capability does not establish actual TWS
+  compatibility or authorize calling it. The official
+  [IBKR Setting Management reference](https://www.interactivebrokers.com/docs/tws-api/doc/setting-management)
+  describes current-configuration requests and `configResponseProtoBuf` replies.
+
+Static inspection used the existing 235-file manifest and setup pins in
+[sdk_source.py](../src/alphaforge/ibkr/sdk_source.py), both matched locally. The
+manifest SHA256 is
+`247f7add3b71f03bdc740a5b301f16e0a0879f698185f657edabc595f5f88fee`;
+setup SHA256 is
+`ef55192032fa02225870cbc335cb91c10cf7ed037537d976a9a1164e69a267a4`.
+The generated descriptors were inspected without importing an SDK client or
+sending a request. These are software/schema facts, not current-session evidence.
+
+Before any future Paper execution admission, a separately reviewed and permitted
+evidence path must establish the setting as **explicitly present and false**.
+Its evidence must bind the exact TWS instance (process/start identity, build and
+endpoint), authenticated session/generation, fixed Paper account, clientId,
+negotiated server/SDK version, request/response correlation, configuration version
+or source content hash, original acquisition interval and UTC verification time.
+Freshness/expiry must be independently bounded and rechecked at admission and
+immediately before dispatch. A configuration response alone does not authenticate
+its TWS instance or account: that binding requires separate corroboration.
+An operator assertion, old screenshot or protobuf default is not a substitute
+for separately verifiable current-session configuration evidence.
+
+The [current handshake activation gate](IBKR_HANDSHAKE_ACTIVATION_GATE_V1.md)
+forbids `reqConfigProtoBuf`; the scoped read-only acquisition contract does not
+supply this configuration proof either. No permitted acquisition/authentication
+path for this property is established here. Actual verification is therefore
+**UNRESOLVED — EXECUTION NO-GO**, not assumed disabled. Any future read-only
+extension requires separate authorization and review. No configuration update,
+Read-Only change, TWS connection or Broker request is authorized by this ADR.
+
+Required testable outcomes for a future configuration gate:
+
+| Evidence / event | Required result |
+| --- | --- |
+| Setting missing, true/enabled, conflicting, stale, unverifiable, unsupported or mismatched to the exact instance/session/account | STOP, no execution admission; never infer false from absence or an unrelated session. |
+| Explicit present false, current and correctly bound | Necessary configuration prerequisite only; all financial, identity, approval, Risk and recovery gates still apply. |
+| TWS restart, reconnect (including TWS network reconnect) or relevant configuration change | Invalidate previous execution admission and approval binding; fence new sends, retain reservations, require fresh configuration/session evidence and supported reconciliation before fresh approval. No automatic re-admission. |
+| Approval expires after a possibly executable send, or Broker disposition is unknown | No second send. Retain the same durable intent/key and full outstanding principal, fees and exit reservations until independently reviewed recovery rules justify changes; reconcile Broker state before any new order. |
+
+Application no-retry, verified TWS disabled resubmission and Broker order-state
+reconciliation are distinct controls. None substitutes for the others, and local
+idempotency cannot establish remote behavior. All existing absolute STOP conditions
+remain effective even when the setting is verified false.
+
 ## Non-authoritative local commitment model
 
 Use the existing exact bounded Decimal/rounding conventions, not floats. Propose:
@@ -201,6 +270,9 @@ Every condition below is an **absolute STOP for execution under this proposal**:
   ownership, uncertain owner/epoch, copied/restored DB ambiguity or missing pins.
 - Unresolved financial evidence required by the selected profile; unknown
   applicable fee coverage; stale, expired, unsupported or conflicting evidence.
+- Missing, enabled, conflicting, stale or unverifiable
+  `maintainAndResubmitOrdersOnReconnect` evidence, or restart/reconnect/relevant
+  configuration change invalidating the previous admission, as specified in H1.
 - Order-state uncertainty, duplicate-send risk, partial sends, ambiguous Broker
   responses or uncertain durable approval/send state.
 - Missing/conflicting execution or commission evidence, unsupported corrections,
@@ -248,6 +320,74 @@ obligation, fence execution, and use separately authorized read-only reconciliat
 to establish actual disposition. Crash-window and lost-response acceptance must
 be independently designed and tested before any real execution path exists.
 
+## M1: closed boundary for the first offline implementation PR
+
+The operator reports independent Astra High finding M1 MEDIUM on the same
+candidate. The first proposed implementation PR is exactly:
+**Offline Supervised Exposure Policy & Approval Binding V1**. It is not yet
+authorized for implementation; design acceptance and explicit operator approval
+of that specific offline PR remain required.
+
+Permitted scope is limited to:
+
+- Pure deterministic evaluation of local `P + F + R_exit <= B` claims, with all
+  evaluation time, state and evidence supplied explicitly; no clock reads or I/O.
+- Versioned bounded policy/input records with closed types, lengths, collection
+  sizes, numeric/Decimal bounds, scope and freshness rules. Reuse existing
+  Decimal, Risk and contract types; do not create a second Risk engine.
+- Exact per-order approval-content binding over every field in the one-shot
+  approval proposal, including H1 configuration-evidence claims and their binding.
+  A digest verifies content equality, not human approval or authenticated origin.
+- Expiry rejection (including equality), mutation/mismatch rejection and reuse
+  rejection against explicitly supplied already-consumed intent/key/approval
+  state. This is a pure consistency check, not a durable approval consumer,
+  global reuse detector or persistent network-handoff authority.
+- Conservative UNKNOWN handling: required missing/unverified inputs cannot become
+  zero, disabled settings or affirmative admission. Preserve independently known
+  blockers; malformed or contradictory inputs reject rather than coerce.
+- Explicitly synthetic negative tests and non-authoritative result reports.
+  No executable permit, sealed send handle or authority-bearing approval token.
+
+Every result, including the best internally consistent result, must preserve
+`execution_authorized = false` and `funding_admitted = false`. No result may be
+consumed by a real execution path or converted into an existing permit, financial
+admission or READY authorization. Fixture evidence cannot authenticate an account,
+configuration setting, fee schedule, owner or human reviewer.
+
+Explicitly excluded: real Broker transport, SDK order sending, `placeOrder` /
+`cancelOrder`, configuration acquisition or updates, Live/Paper execution
+activation, persistent network-handoff authority, durable approval consumption,
+a new financial ledger or execution state machine, modifications to Contract A/B
+or `ibkr_paper_simulated_budget_v1`, and weakening of existing Fake-only, Risk,
+Kill Switch or idempotency boundaries. No new launcher, Broker integration,
+reservation release, actual booking or recovery implementation belongs in this PR.
+
+Offline acceptance requires all of the following:
+
+1. Review a closed file/API scope containing only the evaluator, bounded records,
+   content-binding assessment, synthetic tests and directly related documentation.
+   Existing execution entry points and authority consumers remain unchanged.
+2. Synthetic cases verify exact account/session/contract/side/quantity/price/DAY/RTH,
+   fees/budget/Risk, intent/key, owner/epoch, policy/evidence/configuration binding;
+   any mutation, version/type/size violation, expired or reused approval rejects.
+3. Synthetic boundary cases cover Decimal rounding, budget equality/excess,
+   unsupported amounts, partial/unresolved commitments, missing fees, stale or
+   conflicting evidence and H1 setting absent/true/unverifiable/wrong-session.
+   Restart/reconnect/configuration-change claims invalidate old bindings.
+4. Tests exercise the actual evaluator and meaningful negative cases, verify both
+   false authorization fields on every outcome and trap network/SDK/clock/I/O
+   seams. Repeated pure evaluation cannot mint authority or mutate consumed state.
+   Passing these tests proves only offline contract behavior.
+5. Required repository checks and independent code audit pass on the exact offline
+   commit; scope review confirms no Fake-only/security boundary was weakened.
+   Passing code audit does not accept D2/D4 or permit runtime activation.
+
+D2/D4 financial-evidence decisions, actual TWS configuration verification,
+applicable fees, account ownership and genuine execution/recovery remain separate
+future gates. The offline PR can model unsupported claims as UNKNOWN and test
+rejection without obtaining private/runtime evidence or pretending those gates
+are closed. It implements neither the full supervised round nor a trading permit.
+
 ## Review, implementation and execution gates
 
 All gates below remain outstanding for this proposal:
@@ -256,14 +396,17 @@ All gates below remain outstanding for this proposal:
    including each D1-D5 difference, obtainable selected-profile evidence, complete
    applicable order-fee coverage and explicit limitations. Operator-provided
    CONDITIONAL findings are not acceptance of this ADR.
-2. Explicit operator authorization for one specific **offline implementation PR**
-   after design acceptance, with bounded scope and any required phase approval.
-   This task provides no implementation or Phase 2 authorization.
+2. Explicit operator authorization for **Offline Supervised Exposure Policy &
+   Approval Binding V1**, strictly within M1's closed scope and acceptance criteria,
+   after design acceptance and any required phase approval. This task provides no
+   implementation or Phase 2 authorization. Persistent authority and real trading
+   integration require separate later decisions and authorization.
 3. Offline synthetic negative/crash testing and independent code audit: approval
    replay/expiry/mutation, risk/kill races, clone/owner conflicts, partial sends,
    lost acknowledgments, duplicate attempts, partial fills, fee orphans/corrections,
    budget breaches and broken recovery; no network call counts as a unit test.
-4. Verified current Paper session, account identity, permissions/configuration,
+4. Verified current Paper session, H1 current-instance disabled-resubmission
+   configuration evidence, account identity, permissions/configuration,
    contract/quote/session, ownership and selected-profile financial/fee evidence,
    acquired only under separate explicit read-only authorization. Required facts
    must be independently established; an attestation is not a default substitute.

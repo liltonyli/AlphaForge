@@ -1,5 +1,60 @@
 # Progress
 
+## Supervised Paper ADR H1/M1 targeted design remediation
+
+Base: `00af9783b3a6e38da37cff98b56cc38d964d1d25`.
+Rejected candidate and parent: `335b14f8df366a31a1d25882b36864a7f0181aef`.
+Branch: `docs/ibkr-supervised-paper-exposure-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-supervised-paper-exposure-v1`.
+Verified the exact clean candidate before edits; preserve it and audit history
+with a new local documentation commit, whose HEAD is provided in the handoff.
+No rebase, reset, push, PR or merge. The operator reports independent Astra High
+H1 HIGH and M1 MEDIUM findings; this records targeted remediation and developer
+verification, not independent re-audit acceptance or new approval.
+
+H1 before: application-level no-retry did not cover TWS automatic resubmission.
+After: [the proposed ADR](ADR_IBKR_SUPERVISED_PAPER_EXPOSURE_V1.md) specifies
+`maintainAndResubmitOrdersOnReconnect` semantics, a current-instance/session/
+account-bound explicit-present-false gate, original verification time and expiry,
+STOP for missing/enabled/conflicting/stale/unverifiable evidence, and invalidation
+on restart/reconnect/relevant configuration change. Disabling the setting does
+not cancel accepted orders or establish Broker exactly-once behavior. Expired
+approval never permits a second send; unknown order state requires reconciliation
+and outstanding principal/fees/exit reservations remain conservatively retained.
+
+Checked official IBKR ApiSettingsConfig and Setting Management references and
+statically inspected SDK 1052.1. The existing 235-file source manifest and setup
+hash pins matched. Generated descriptor inspection confirmed optional bool field
+31 under ConfigResponse.api.settings, with absent getter false distinct from
+explicit-present-false; reqConfigProtoBuf requires server >=219 in pinned source.
+No SDK client import, request, connection or configuration update occurred.
+Current permitted acquisition does not establish this property: real configuration
+verification remains unresolved and execution-blocking, never assumed disabled.
+
+M1 before: the first offline implementation PR had no closed acceptance boundary.
+After: exactly **Offline Supervised Exposure Policy & Approval Binding V1**,
+limited to pure deterministic local exposure evaluation, bounded versioned inputs,
+exact approval-content binding, supplied-state expiry/reuse rejection, conservative
+UNKNOWN, existing Decimal/Risk/types, synthetic negatives and non-authoritative
+reports. All results retain execution_authorized=false and funding_admitted=false;
+no executable permit or persistent handoff authority. Explicit exclusions cover
+transport/SDK sending/placeOrder/cancelOrder, execution activation, durable
+approval consumption, new ledger/state machine and weakening existing contracts
+or Fake-only/Risk/Kill Switch/idempotency. Added testable offline acceptance
+criteria; actual financial D2/D4 decisions, TWS configuration evidence, applicable
+fees, ownership and real recovery remain separate gates.
+
+Verification: reviewed the full two-file documentation diff and source citations;
+relative links, required H1/M1 clauses, Markdown/whitespace and git diff --check
+passed. Existing trust-boundary, D1-D5, exposure accounting, approval binding and
+original absolute STOP clauses were preserved; H1 adds another STOP condition.
+Funding Decision ADR, Contract A/B, source, tests, configuration and lockfile are
+unchanged. No implementation tests or Ruff rerun for Markdown-only remediation;
+static SDK/schema checks do not validate actual TWS behavior or configuration.
+No credentials, .env, private Broker evidence, account access or order execution.
+Ready for independent Astra High targeted H1/M1 re-audit only. Implementation,
+Paper Execution and Live Trading remain **NO-GO**.
+
 ## Proposed supervised IBKR Paper local exposure ADR
 
 Verified fetched `origin/main` and development Base:
