@@ -1,5 +1,82 @@
 # Progress
 
+## IBKR Paper Funding Evidence Decision Gate ADR (2026-11-13)
+
+Base: `df029263c249f0d26d4ee03ebbde929857581117`, verified against clean local
+`main` and local `origin/main`; remote freshness was not checked.
+Branch: `docs/ibkr-paper-funding-decision-gate`.
+Worktree: `/private/tmp/alphaforge-ibkr-funding-decision-gate`.
+Exact locally committed HEAD is supplied in the final delivery report rather
+than embedded in its own commit.
+
+Created [the decision-gate ADR](ADR_IBKR_PAPER_FUNDING_DECISION_GATE.md), recording
+the **Operator-transcribed prior audit verdicts**: Paper identity feasibility
+**CONDITIONAL**; liability completeness **NOT ESTABLISHED**; fee upper-bound
+feasibility **NO-GO**; Paper-only simulated funding contract
+**NOT DEFENSIBLE for positive execution admission**; Paper Execution **NO-GO**;
+Live Trading **NO-GO**.
+Separated official-source findings, existing implementation facts, reported audit
+conclusions and unresolved assumptions. Documented statement/publication cutoffs,
+unpublished liabilities/external orders, cash/buying-power/borrowing semantics,
+Fixed/Tiered applicability and all-fill fee bounds, corrections/partial fills,
+and current identity/permission authentication limits.
+
+The full latest independent decision report was not supplied or found in tracked
+documentation; the operator confirms that the final report was in a separate
+Astra High Codex Thread, without a verified report file path or GitHub link.
+The ADR labels the verdicts as operator-transcribed and does not claim to have
+independently read or verified that report. Verification of original wording,
+reviewed revision, evidence and approval scope, and any conclusion requiring
+those missing details, is **INDETERMINATE**. The earlier Astra High financial
+audit original is **not independently recoverable**.
+Report provenance remains an external documentation-review follow-up; no new
+independent acceptance is claimed. Public official pages were checked only to
+support references, without repeating feasibility research or accessing an account.
+
+Contract A/B and the current IBKR offline admission contract are unchanged. No
+positive funding permit or authorization flag changes. The possible future
+Paper-only bounded-risk architecture is an unapproved alternative requiring a
+separate proposal, explicit approval and independent review. Unknown identity,
+incomplete liabilities, unbounded applicable fees, unresolved external orders,
+stale evidence, uncertain ownership or incomplete recovery cannot authorize
+execution. Phase 1 scope and separate research/development budgets are unchanged;
+zero spending remains authorized.
+
+The operator's product scope correction supersedes the continuous-automation
+wording recorded in documentation commit
+`b798f05afd42869aac6e540493bedbc448bda3a4`. The single-user, single-Mac,
+restricted-strategy IBKR Paper product now has this roadmap:
+
+- V1.0: Strategy signal → Risk assessment → Prepared order → Explicit per-order
+  operator approval → IBKR Paper execution → Fills/fees →
+  Persistence/reconciliation/recovery.
+- Optional Future Enhancement — version TBD: Bounded, pre-authorized automated
+  Paper execution is only an upgrade possibility, requiring separate design and
+  safety acceptance, including risk limits, authorization expiry,
+  Kill Switch, idempotency and anomaly shutdown.
+- Live Trading: Separately gated and **NO-GO**.
+
+The operator clarified after local commit
+`0a1db3a33e294c55af61514ed2d34767680921ef` that automated trading is not committed
+for any specific release; its version, schedule and scope remain undecided.
+V1.0 must not depend on developing unattended trading capabilities.
+
+V1.0 excludes unattended order scheduling, long-lived automatic execution permits,
+automatic rearming and autonomous order resubmission. Per-order approval cannot
+replace missing financial evidence or promote `CONSISTENT_UNVERIFIED` into
+execution permission. Paper account identity, funding evidence, Kill Switch,
+durable idempotency, uncertain-response isolation and recovery remain required.
+No implementation, standing authorization or trading approval is granted.
+
+Documentation verification: reviewed the full two-file diff and contract/source
+references; `git diff --check` passed. A local documentation check verified
+relative file links, required verdict/STOP text, balanced code fences, whitespace
+and the exact two-file scope. Source/tests/configuration/lockfile are unchanged;
+unit tests and Ruff were not rerun for this Markdown-only change. No installation,
+Broker interaction, credential/private-evidence access, push, PR or merge was
+performed. Ready for documentation review with the report provenance gap stated;
+Paper Execution and Live Trading remain **NO-GO**.
+
 ## Native persistence F2/F3 targeted remediation (2026-11-13)
 
 Original Base: `8ab6f60577ebaf41048c218fea7432c5385781fe`.
