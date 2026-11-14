@@ -1,5 +1,124 @@
 # Progress
 
+## Supervised Paper ADR H1/M1 targeted design remediation
+
+Base: `00af9783b3a6e38da37cff98b56cc38d964d1d25`.
+Rejected candidate and parent: `335b14f8df366a31a1d25882b36864a7f0181aef`.
+Branch: `docs/ibkr-supervised-paper-exposure-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-supervised-paper-exposure-v1`.
+Verified the exact clean candidate before edits; preserve it and audit history
+with a new local documentation commit, whose HEAD is provided in the handoff.
+No rebase, reset, push, PR or merge. The operator reports independent Astra High
+H1 HIGH and M1 MEDIUM findings; this records targeted remediation and developer
+verification, not independent re-audit acceptance or new approval.
+
+H1 before: application-level no-retry did not cover TWS automatic resubmission.
+After: [the proposed ADR](ADR_IBKR_SUPERVISED_PAPER_EXPOSURE_V1.md) specifies
+`maintainAndResubmitOrdersOnReconnect` semantics, a current-instance/session/
+account-bound explicit-present-false gate, original verification time and expiry,
+STOP for missing/enabled/conflicting/stale/unverifiable evidence, and invalidation
+on restart/reconnect/relevant configuration change. Disabling the setting does
+not cancel accepted orders or establish Broker exactly-once behavior. Expired
+approval never permits a second send; unknown order state requires reconciliation
+and outstanding principal/fees/exit reservations remain conservatively retained.
+
+Checked official IBKR ApiSettingsConfig and Setting Management references and
+statically inspected SDK 1052.1. The existing 235-file source manifest and setup
+hash pins matched. Generated descriptor inspection confirmed optional bool field
+31 under ConfigResponse.api.settings, with absent getter false distinct from
+explicit-present-false; reqConfigProtoBuf requires server >=219 in pinned source.
+No SDK client import, request, connection or configuration update occurred.
+Current permitted acquisition does not establish this property: real configuration
+verification remains unresolved and execution-blocking, never assumed disabled.
+
+M1 before: the first offline implementation PR had no closed acceptance boundary.
+After: exactly **Offline Supervised Exposure Policy & Approval Binding V1**,
+limited to pure deterministic local exposure evaluation, bounded versioned inputs,
+exact approval-content binding, supplied-state expiry/reuse rejection, conservative
+UNKNOWN, existing Decimal/Risk/types, synthetic negatives and non-authoritative
+reports. All results retain execution_authorized=false and funding_admitted=false;
+no executable permit or persistent handoff authority. Explicit exclusions cover
+transport/SDK sending/placeOrder/cancelOrder, execution activation, durable
+approval consumption, new ledger/state machine and weakening existing contracts
+or Fake-only/Risk/Kill Switch/idempotency. Added testable offline acceptance
+criteria; actual financial D2/D4 decisions, TWS configuration evidence, applicable
+fees, ownership and real recovery remain separate gates.
+
+Verification: reviewed the full two-file documentation diff and source citations;
+relative links, required H1/M1 clauses, Markdown/whitespace and git diff --check
+passed. Existing trust-boundary, D1-D5, exposure accounting, approval binding and
+original absolute STOP clauses were preserved; H1 adds another STOP condition.
+Funding Decision ADR, Contract A/B, source, tests, configuration and lockfile are
+unchanged. No implementation tests or Ruff rerun for Markdown-only remediation;
+static SDK/schema checks do not validate actual TWS behavior or configuration.
+No credentials, .env, private Broker evidence, account access or order execution.
+Ready for independent Astra High targeted H1/M1 re-audit only. Implementation,
+Paper Execution and Live Trading remain **NO-GO**.
+
+## Proposed supervised IBKR Paper local exposure ADR
+
+Verified fetched `origin/main` and development Base:
+`00af9783b3a6e38da37cff98b56cc38d964d1d25` (merged Funding Decision PR #56).
+Branch: `docs/ibkr-supervised-paper-exposure-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-supervised-paper-exposure-v1`.
+Exact local commit HEAD is provided in the final handoff, avoiding a
+self-referential hash in this record. Main, existing worktrees and stashes were
+not modified; no push, PR creation or merge was performed.
+
+Created [the proposed exposure ADR](ADR_IBKR_SUPERVISED_PAPER_EXPOSURE_V1.md),
+status **PROPOSED — NOT ACCEPTED — EXECUTION NO-GO**, semantics
+`ibkr_supervised_paper_exposure_v1`. The operator reports prior Astra High design
+feasibility CONDITIONAL and possible defensibility of a supervised local-order
+commitment model; account-wide loss, complete liabilities and final fees cannot
+currently be bounded. These are operator-provided review findings. The original
+design report was not independently recovered or verified; original-report
+wording, revision and approval scope remain INDETERMINATE. No report path or new
+independent acceptance is claimed.
+
+The proposed envelope is one operator/Mac/fixed Paper account/process/canonical
+SQLite database and one supervised round: at most one one-share BUY, followed
+by at most one separately approved one-share SELL with resolved BUY evidence and
+supported ownership. Verified initial clean holdings/orders, native contracts,
+Limit/DAY/RTH, existing Risk limits, Kill Switch and durable idempotency remain
+required. No leverage, shorting, bracket/OCA, modifications, autonomous retries,
+resubmission or unattended execution. Automated trading remains an optional
+future enhancement with version, schedule and scope undecided; V1.0 has no
+unattended-capability dependency.
+
+The candidate `P + F + R_exit <= B` constrains local simulated commitments only;
+USD 2,000 or lower is indicative, not available cash or spending authorization.
+Documented one-shot approval bindings and proposed 30-second expiry, principal
+and unresolved fee retention, no sale-proceeds replenishment, partial-fill/fee/
+correction/restart STOP behavior and non-atomic SQLite/network send windows.
+Existing native persistence is not a reservation owner, financial ledger or real
+execution recovery implementation; reuse requires separately approved integration.
+
+The Funding Decision ADR is unchanged. D1-D5 explicitly identify proposed changes
+in bound meaning, treatment of background account-wide unknowns, nonzero local
+reservations/round, fee-reserve meaning and operational exclusivity assumptions.
+None is accepted: existing liability/fee STOP conditions and Contract A/B/IBKR
+simulated-budget semantics remain in force. Unknown applicable fee coverage or
+required financial evidence, identity/permissions, external orders, ownership,
+uncertain sends, duplicate risk, missing/conflicting executions/commissions,
+unsupported corrections, recovery gaps, Kill Switch or expired/reused approval
+remain absolute STOP conditions. No unknown becomes zero and no approval or
+consistency report becomes execution authority.
+
+Documentation validation: reviewed the full two-file diff, confirmed relative
+links and required envelope/approval/STOP/gate sections, checked Markdown fences
+and whitespace, and ran `git diff --check`. Verified exact Base, clean starting
+worktree, preserved Funding Decision ADR and no source/test/configuration/lockfile
+changes. No tests or Ruff rerun for this Markdown-only proposal; no claim of
+runtime compatibility or trading safety validation. No Broker connection, account
+access, credentials, .env or private evidence access occurred. Research and
+development budgets remain separate; zero spending is authorized.
+
+Ready for independent Astra High design review only. Design acceptance, a
+specific offline implementation authorization, negative testing/code audit,
+separately authorized session evidence, per-order execution consent and
+end-to-end supervised accounting/recovery acceptance remain outstanding.
+Implementation, Paper Execution and Live Trading remain **NO-GO**.
+
 ## IBKR Paper Funding Evidence Decision Gate ADR (2026-11-13)
 
 Base: `df029263c249f0d26d4ee03ebbde929857581117`, verified against clean local
