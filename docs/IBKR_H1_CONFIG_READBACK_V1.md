@@ -153,6 +153,75 @@ report is a historical attempt summary, not reusable current-session evidence;
 restart, reconnect or relevant configuration change invalidates its scope.
 No real change detector, current-session identity or Broker authentication exists.
 
+## H1-RB-01 targeted evidence-loss remediation
+
+The operator supplied an independent MEDIUM finding against rejected commit
+`b63957ca863f01c2cdad672ecbaeec8b3ec16e55`. The developer reproduced both cases
+before changing production code; that commit remains the remediation parent.
+This is not a new independent acceptance or a redesign of acquisition authority.
+
+| Fictional counterexample | Original retained evidence | Rejected result | Remediated result |
+| --- | --- | --- | --- |
+| A: original fixture with only `max_events=6` | Six captures: connectAck, two nextValidId callbacks, two managedAccounts callbacks and ConfigResponse; no close capture. Bridge: `event_bound_evidence_loss`. | OBSERVED, acquisition_complete=true, native_close_seen=true, problems=[]; same success persisted in result.json. | INCOMPLETE, acquisition_complete=false, native_close_seen=false; original Bridge code persists in diagnostics. |
+| B: `Limits(record_bytes=256, total_bytes=400)` | First six sources occupy exactly 400 bytes (28+80+42+104+48+98). Close capture has source_bytes=0 and `source_bound_or_unsupported_evidence_loss`. | Same incorrect success, including persisted result.json. | INCOMPLETE, acquisition_complete=false, native_close_seen=false; original Bridge code persists in diagnostics. |
+
+Initial pre-fix reproduction preserved the harness's one-second timeout for B;
+a separate isolated recheck loaded the exact rejected Git object and used the
+literal Limits default ten-second timeout. Both reproduced the identical error.
+The final B regression uses the literal Limits constructor above. No event/byte
+default was increased. Both repaired cases still show transport_closed=true,
+reader_stopped=true and lease_released=true: physical cleanup does not repair
+missing evidence. Their standalone configuration validation remains
+CONSISTENT_UNVERIFIED, but cannot override the failed acquisition.
+
+`_check_bridge` now latches Bridge/capture diagnostics into terminal adapter
+faults during ingress, inspection, polling and final publication. Only the
+expected incomplete financial projection is exempted: missing_next_valid_id and
+inflight bootstrap pairing are provisional before handshake completion, and
+unsupported_callback is expected for retained ConfigResponse outside the
+financial reducer. After bootstrap the entire retained capture sequence must
+match the frozen handshake prefix, captured configuration records and verified
+native close. Unexpected, dropped, changed or invalid captures cannot hide behind
+those financial-only diagnostics. An unavailable Bridge observation also denies.
+A restored capture or repeated poll cannot clear a latched failure.
+
+`native_close_seen` is set only after a newly appended, intact capture matches
+callback identity, generation, sequence, local close context and an empty native
+callback envelope, with no packet/message ownership ambiguity. Function invocation
+alone is insufficient. A missing/corrupted/unverifiable retained close clears the
+proof and denies acquisition. Physical descriptor/reader closure remains an
+independent fact; existing lease/retained-run fencing is unchanged when either
+physical fence is uncertain. There is no synthetic close callback or retry.
+
+Private raw evidence now includes the original `bridge_problems`. Its `cleanup`
+field is explicitly a PRE_PUBLICATION_CANDIDATE snapshot, not a persistence
+acknowledgement. The existing PrivateEvidence store still owns exclusive files,
+permissions and fsync; readback adds bounded byte-exact reopening checks of
+raw.json and result.json through the owned directory fd. The runner polls again
+after raw persistence and checks report equality after result persistence, so an
+earlier immutable success candidate cannot conceal a later evidence failure.
+Only then does it return the public result. In-memory adapter assessment alone
+is not a file-publication acknowledgement.
+
+A write/readback/final-state failure latches config_evidence_persistence_failed
+and raises without returning success. If result.json was partially or fully
+written without a successful acknowledgement, it is moved, preserving its bytes,
+to private `result.unacknowledged.json` and the directory is fsynced. That file is
+forensic evidence, **never an accepted final result**, even if parseable or showing
+an earlier success candidate. No evidence is overwritten and no automatic
+publication retry occurs. If quarantine itself cannot be confirmed, the fixed
+config_result_quarantine_failed diagnostic requires separate recovery; neither
+filenames nor JSON alone prove an acknowledged attempt after filesystem failure.
+There is still no atomic Broker/file transaction or accepted real recovery path.
+
+Regression coverage includes both persisted counterexamples, capture failure
+before/during close, missing close, corrupt/unavailable retained evidence,
+physical closure after loss, repeated polling, successful capture followed by
+write/acknowledgement failure, corrupted persisted bytes, evidence loss during
+publication, result reopening and normal-capacity success. All five admission
+and authentication flags remain false in every assessment and result. Current
+verification and pending independent targeted re-audit are recorded in PROGRESS.
+
 ## Verification and future prerequisites
 
 The focused tool is [verify_ibkr_config_readback.py](../tools/verify_ibkr_config_readback.py).

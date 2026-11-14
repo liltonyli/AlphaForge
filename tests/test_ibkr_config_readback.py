@@ -779,3 +779,255 @@ def test_wrong_generation_close_callback_cannot_complete(harness):
     report = until(r)
     assert not report.acquisition_complete
     assert not report.native_close_seen
+
+
+@pytest.fixture
+def persisted_run(harness, tmp_path, monkeypatch):
+    """New fictional attempts only; reopen files after the runner closes its store."""
+    original_adapter = a.PaperConfigReadbackAdapter
+    adapters = []
+    counter = [0]
+
+    class RecordingAdapter(original_adapter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            adapters.append(self)
+
+    monkeypatch.setattr(a, "PaperConfigReadbackAdapter", RecordingAdapter)
+
+    def run(*, config=None, write_hook=None):
+        config = harness.cfg if config is None else config
+        counter[0] += 1
+        root = tmp_path / f"evidence-{counter[0]}"
+        root.mkdir(mode=0o700)
+        attempt = f"{counter[0]:032x}"
+        evidence = PrivateEvidence(root, attempt)
+        unused = harness.make(start=False)
+        unused.lease.close()
+        write = evidence.write
+
+        def hooked(name, value):
+            if write_hook is not None:
+                return write_hook(name, value, write, adapters[-1], root / attempt)
+            return write(name, value)
+
+        evidence.write = hooked
+
+        class Terminal:
+            def read(self, prompt, *, secret, deadline_ns):
+                return (
+                    config.account
+                    if secret
+                    else prompt.split("Type exactly:\n", 1)[1].split("\n", 1)[0]
+                )
+
+        public = error = None
+        try:
+            public = a.run_config_readback_offline(
+                config,
+                preflight(config),
+                harness.sdk,
+                Terminal(),
+                evidence,
+                attempt,
+                evidence_directory=root / attempt,
+                binding=binding(config, "placeholder"),
+                tws_instance="fictional-instance",
+                server_version=226,
+                request_id=41,
+                configuration_version="v1",
+                approval_id="d" * 32,
+                socket_factory=lambda: unused.peer,
+            )
+        except Exception as exc:
+            error = exc
+        finally:
+            evidence.close()
+        return SimpleNamespace(
+            public=public,
+            error=error,
+            adapter=adapters[-1],
+            directory=root / attempt,
+            peer=unused.peer,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize("case", ["event", "bytes"])
+def test_rb01_original_counterexamples_persist_fail_closed(harness, persisted_run, case):
+    config = (
+        replace(harness.cfg, max_events=6)
+        if case == "event"
+        else replace(
+            harness.cfg,
+            limits=Limits(record_bytes=256, total_bytes=400),
+        )
+    )
+    code = (
+        "event_bound_evidence_loss"
+        if case == "event"
+        else "source_bound_or_unsupported_evidence_loss"
+    )
+    r = persisted_run(config=config)
+    assert r.error is None
+    raw = json.loads((r.directory / "raw.json").read_text())
+    final = json.loads((r.directory / "result.json").read_text())
+    assert code in r.adapter._collector._bridge.observation().problems
+    assert code in raw["bridge_problems"]
+    assert code in raw["cleanup"]["problems"]
+    assert final == json.loads(json.dumps(r.public))
+    assert final["status"] == "INCOMPLETE" and not final["acquisition_complete"]
+    assert final["native_close_seen"] is False
+    assert final["transport_closed"] and final["lease_released"] and final["reader_stopped"]
+    assert raw["cleanup"]["acquisition_complete"] is False
+    assert all(final[name] is False for name in a._FLAGS)
+    assert [code for code, _ in r.peer.frames] == ["hello", 271, 308]
+    for _ in range(3):
+        report = r.adapter.poll()
+        isolated(report)
+        assert code in report.problems
+        assert report.status == "INCOMPLETE" and not report.acquisition_complete
+    approval = r.adapter._approval
+    with pytest.raises(ObservationError, match="reused"):
+        approval._claim(
+            config,
+            r.adapter.generation,
+            r.adapter._clock(),
+            purpose=a.PURPOSE,
+            purpose_scope_sha256=approval._purpose_scope_sha256,
+        )
+
+
+@pytest.mark.parametrize("when", ["before_close", "during_close", "missing_close"])
+def test_rb01_capture_failure_cannot_be_repaired_by_physical_close(harness, when):
+    r = harness.make()
+    bridge = r.adapter._collector._bridge
+    receive = bridge.receive
+
+    def fail(generation, name, *args, **kwargs):
+        target = a.ce.CALLBACK if when == "before_close" else "connectionClosed"
+        if name == target:
+            raise RuntimeError("Fictional Bridge capture failure")
+        return receive(generation, name, *args, **kwargs)
+
+    if when == "missing_close":
+        r.adapter._wrapper.connectionClosed = lambda: None
+    else:
+        bridge.receive = fail
+    report = until(r)
+    assert report.status == "INCOMPLETE" and not report.acquisition_complete
+    assert report.transport_closed and report.lease_released and report.reader_stopped
+    # A failure while a packet is inflight also makes native-close provenance uncertain.
+    assert report.native_close_seen is False
+    assert [code for code, _ in r.peer.frames].count(308) == 1
+    assert (
+        "config_callback_rejected" in report.problems or "native_close_missing" in report.problems
+    )
+
+
+def test_rb01_lost_or_corrupt_retained_close_stays_terminal(harness):
+    r = harness.make()
+    assert until(r).acquisition_complete
+    bridge = r.adapter._collector._bridge
+    retained = bridge._captures[-1]
+    assert retained.name == "connectionClosed"
+    bridge._captures[-1] = replace(
+        retained, source=b"", problem="source_bound_or_unsupported_evidence_loss"
+    )
+    report = r.adapter.poll()
+    assert not report.acquisition_complete and not report.native_close_seen
+    assert "source_bound_or_unsupported_evidence_loss" in report.problems
+    bridge._captures[-1] = retained  # Restoring a capture cannot erase the terminal failure.
+    for _ in range(3):
+        assert r.adapter.poll().status == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "name,after_write", [("raw.json", False), ("result.json", False), ("result.json", True)]
+)
+def test_rb01_persistence_failure_has_no_acknowledged_success(persisted_run, name, after_write):
+    def fail(filename, value, write, adapter, directory):
+        if filename == name:
+            assert adapter._native_close_seen and adapter._port.closed
+            if after_write:
+                write(filename, value)
+            raise OSError("Fictional persistence acknowledgement failure")
+        return write(filename, value)
+
+    r = persisted_run(write_hook=fail)
+    assert isinstance(r.error, OSError) and r.public is None
+    assert not (r.directory / "result.json").exists()
+    assert (r.directory / "result.unacknowledged.json").exists() is after_write
+    for _ in range(3):
+        report = r.adapter.poll()
+        isolated(report)
+        assert not report.acquisition_complete
+        assert "config_evidence_persistence_failed" in report.problems
+    assert r.adapter._port.closed and r.adapter._lease._fd is None
+
+
+@pytest.mark.parametrize("name", ["raw.json", "result.json"])
+def test_rb01_corrupt_persisted_bytes_reject_and_quarantine(persisted_run, name):
+    def corrupt(filename, value, write, adapter, directory):
+        write(filename, value)
+        if filename == name:
+            (directory / filename).write_bytes(b"{}\n")
+
+    r = persisted_run(write_hook=corrupt)
+    assert isinstance(r.error, ObservationError) and r.public is None
+    assert not (r.directory / "result.json").exists()
+    assert not r.adapter.poll().acquisition_complete
+    assert "config_evidence_persistence_failed" in r.adapter.poll().problems
+
+
+@pytest.mark.parametrize("stage", ["raw.json", "result.json"])
+def test_rb01_loss_during_result_publication_cannot_leave_success(persisted_run, stage):
+    def lose(filename, value, write, adapter, directory):
+        write(filename, value)
+        if filename == stage:
+            adapter._collector._bridge._failures.add("event_bound_evidence_loss")
+
+    r = persisted_run(write_hook=lose)
+    if stage == "raw.json":
+        assert r.error is None
+        final = json.loads((r.directory / "result.json").read_bytes())
+        assert not final["acquisition_complete"] and final["status"] == "INCOMPLETE"
+        assert "event_bound_evidence_loss" in final["problems"]
+        assert final == json.loads(json.dumps(r.public))
+    else:
+        assert isinstance(r.error, ObservationError) and r.public is None
+        assert not (r.directory / "result.json").exists()
+        assert (r.directory / "result.unacknowledged.json").exists()
+    assert "event_bound_evidence_loss" in r.adapter.poll().problems
+    assert not r.adapter.poll().acquisition_complete
+
+
+def test_rb01_normal_capacity_reopened_result_consistent(persisted_run):
+    r = persisted_run()
+    assert r.error is None
+    final = json.loads((r.directory / "result.json").read_bytes())
+    raw = json.loads((r.directory / "raw.json").read_bytes())
+    assert final == json.loads(json.dumps(r.public))
+    assert final == json.loads(json.dumps(r.adapter.poll().public()))
+    assert final["status"] == "OBSERVED" and final["acquisition_complete"]
+    assert raw["bridge_problems"] == ["unsupported_callback", "reducer:incomplete_stream"]
+    close = [c for c in raw["callbacks"] if c["name"] == "connectionClosed"]
+    assert len(close) == 1 and close[0]["problem"] is None and close[0]["source"]
+    assert final["native_close_seen"] and final["transport_closed"] and final["lease_released"]
+    assert all(final[name] is False for name in a._FLAGS)
+
+
+def test_rb01_unverifiable_bridge_observation_never_keeps_close_proof(harness):
+    r = harness.make()
+    assert until(r).acquisition_complete
+
+    def unavailable():
+        raise RuntimeError("Fictional observation failure")
+
+    r.adapter._collector._bridge.observation = unavailable
+    for _ in range(3):
+        report = r.adapter.poll()
+        assert not report.acquisition_complete and not report.native_close_seen
+        assert "config_bridge_observation_failed" in report.problems
+        isolated(report)

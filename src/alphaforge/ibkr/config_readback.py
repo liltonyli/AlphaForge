@@ -9,6 +9,7 @@ import hashlib
 import inspect
 import json
 import os
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -20,6 +21,7 @@ from alphaforge.ibkr import config_evidence as ce
 from alphaforge.ibkr import execution_evidence as e
 from alphaforge.ibkr.activation_gate import _RETAINED, _account_match, _raw
 from alphaforge.ibkr.activation_io import OperatorTerminal, PrivateEvidence
+from alphaforge.ibkr.callback_bridge import Capture, Observation, _arguments
 from alphaforge.ibkr.collector import CollectorConfig, CollectorReport, PaperReadOnlyCollector
 from alphaforge.ibkr.handshake import _APPROVAL_SEAL, OperatorPreflight, _HandshakeApproval
 from alphaforge.ibkr.observations import ObservationError, require
@@ -333,6 +335,8 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
         self._records: list[ce.ConfigurationRecord] = []
         self._validation: ce.ConfigurationReport | None = None
         self._bootstrap: CollectorReport | None = None
+        self._bootstrap_captures: tuple[Capture, ...] = ()
+        self._native_close_capture: Capture | None = None
         super().__init__(config, sdk=sdk, clock=clock)
 
     def _make_collector(
@@ -404,7 +408,62 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
             deadline_ns=self._scope_content.expires_ns,
         )
 
+    def _check_bridge(self) -> Observation | None:
+        """Latch evidence loss independently of physical closure and Collector phase.
+
+        Only incomplete financial projection is expected after config ingress;
+        every other Bridge diagnostic remains a terminal acquisition fault.
+        """
+        try:
+            raw = self._collector._bridge.observation()
+            expected = {"reducer:incomplete_stream"}
+            if self._bootstrap is None:
+                expected.add("missing_next_valid_id")
+                if self._collector._bridge._active_packet is not None:
+                    expected.add("bootstrap_pair_pending")
+            else:
+                # ConfigResponse deliberately has no financial reducer projection.
+                if self._records:
+                    expected.add("unsupported_callback")
+                retained = self._bootstrap_captures + tuple(r.capture for r in self._records)
+                if self._native_close_capture is not None:
+                    retained += (self._native_close_capture,)
+                if raw.captures != retained:
+                    self._faults.add("config_bridge_capture_mismatch")
+            self._faults.update(p for p in raw.problems if p not in expected)
+            self._faults.update(c.problem for c in raw.captures if c.problem is not None)
+            if self._native_close_seen and (
+                self._native_close_capture is None or self._native_close_capture not in raw.captures
+            ):
+                self._native_close_seen = False
+                self._faults.add("config_native_close_evidence_missing")
+            return raw
+        except Exception:
+            self._native_close_seen = False
+            self._faults.add("config_bridge_observation_failed")
+            return None
+
+    @staticmethod
+    def _retained_callback(
+        before: Observation, after: Observation, generation: int, name: str
+    ) -> Capture:
+        require(
+            len(after.captures) == len(before.captures) + 1
+            and after.captures[:-1] == before.captures,
+            "config_callback_capture_missing",
+        )
+        capture = after.captures[-1]
+        require(
+            capture.generation == generation
+            and capture.name == name
+            and capture.sequence == len(after.captures)
+            and capture.problem is None,
+            "config_callback_capture_invalid",
+        )
+        return capture
+
     def _inspect(self) -> CollectorReport:
+        self._check_bridge()
         if self._bootstrap is None:
             return super()._inspect()
         # Collector has completed its unchanged handshake-only routing. Config
@@ -425,10 +484,13 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
     def receive(self, generation: int, name: str, *args: object, **kwargs: object) -> None:
         try:
             with self._lock:
-                if self._bootstrap is None:
+                if self._bootstrap is None and not (name == "connectionClosed" and self._closing):
                     return super().receive(generation, name, *args, **kwargs)
                 bridge = self._collector._bridge
+                before = bridge.observation()
                 bridge.receive(generation, name, *args, **kwargs)  # Preserve even rejected ingress.
+                after = bridge.observation()
+                capture = self._retained_callback(before, after, generation, name)
                 if (
                     name == "connectionClosed"
                     and self._closing
@@ -437,6 +499,13 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                     and self._port.native_close_expected
                     and self._packet_inflight is None
                 ):
+                    require(
+                        capture.packet_id is None
+                        and capture.message_id is None
+                        and _arguments(capture.source) == ((), {}),
+                        "config_native_close_capture_invalid",
+                    )
+                    self._native_close_capture = capture
                     self._native_close_seen = True
                     return
                 packet = self._packet_inflight
@@ -455,13 +524,13 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 require(len(self._records) < 2, "config_response_bound")
                 mid, payload = self._port._message(packet)
                 require(mid == ce.MESSAGE_ID, "config_response_message")
-                self._records.append(
-                    ce.ConfigurationRecord(bridge.observation().captures[-1], payload)
-                )
+                self._records.append(ce.ConfigurationRecord(capture, payload))
 
         except BaseException:
             self._faults.add("config_callback_rejected")
             raise
+        finally:
+            self._check_bridge()
 
     def _decode_packet(self, packet: Packet) -> None:
         mid, _ = self._port._message(packet)
@@ -554,6 +623,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 if self._bootstrap is None and self._inspect().stage == "handshake_ready":
                     require(_account_match(self) == "MATCH", "config_account_pin")
                     self._bootstrap = self._last_report
+                    self._bootstrap_captures = self._collector._bridge.observation().captures
                     self._request_sent = True  # Failed write is not permission to retry.
                     self._call(
                         "reqConfigProtoBuf", (_request(self._sdk, self._scope_content.request_id),)
@@ -571,6 +641,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
 
     def poll(self) -> ReadbackReport:
         with self._lock:
+            self._check_bridge()
             port = self._port
             if port is not None:
                 self._faults.update(port.problems)
@@ -611,7 +682,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 "OBSERVED"
                 if complete
                 else "INCOMPLETE"
-                if self._finished
+                if self._finished or self._faults
                 else "PENDING"
                 if self._approval is not None
                 else "DISABLED",
@@ -629,6 +700,49 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 stopped,
                 self._native_close_seen,
             )
+
+
+def _write_verified(evidence: PrivateEvidence, name: str, value: dict) -> None:
+    """Read back this attempt's owned file; an unverified write is no success."""
+    evidence.write(name, value)
+    expected = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=evidence._fd)
+    try:
+        info = os.fstat(fd)
+        require(
+            stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and info.st_size == len(expected),
+            "config_persisted_evidence_invalid",
+        )
+        data = bytearray()
+        while len(data) < len(expected):
+            chunk = os.read(fd, min(65536, len(expected) - len(data)))
+            require(bool(chunk), "config_persisted_evidence_truncated")
+            data.extend(chunk)
+        require(data == expected, "config_persisted_evidence_mismatch")
+    finally:
+        os.close(fd)
+
+
+def _quarantine_result(evidence: PrivateEvidence) -> None:
+    """Preserve a failed publication forensics file; never leave it as result.json."""
+    try:
+        os.stat("result.json", dir_fd=evidence._fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    target = "result.unacknowledged.json"
+    # The directory is exclusive to this attempt; do not replace prior evidence.
+    try:
+        os.stat(target, dir_fd=evidence._fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise ObservationError("config_result_quarantine_exists")
+    os.rename("result.json", target, src_dir_fd=evidence._fd, dst_dir_fd=evidence._fd)
+    os.fsync(evidence._fd)
 
 
 def run_config_readback_offline(
@@ -759,20 +873,39 @@ def run_config_readback_offline(
                 adapter._faults.add("config_cleanup_unproven")
         if adapter._port is None or adapter._port.closed:
             lease.close()
-        report = adapter.poll()
-        evidence.write(
-            "raw.json",
-            _raw(adapter)
-            | {
-                "scope_sha256": scope.digest(),
-                "dispatches": [asdict(d) for d in adapter._dispatches],
-                "lease_epoch": lease.epoch,
-                "cleanup": report.public(),
-            },
-        )
-        result = report.public() | {"lease_released": lease._fd is None}
-        evidence.write("result.json", result)
-        return result
+        try:
+            raw_bridge = adapter._check_bridge()
+            report = adapter.poll()
+            _write_verified(
+                evidence,
+                "raw.json",
+                _raw(adapter)
+                | {
+                    "scope_sha256": scope.digest(),
+                    "dispatches": [asdict(d) for d in adapter._dispatches],
+                    "lease_epoch": lease.epoch,
+                    "cleanup": report.public(),
+                    "publication": "PRE_PUBLICATION_CANDIDATE",
+                    "bridge_problems": raw_bridge.problems
+                    if raw_bridge is not None
+                    else ("config_bridge_observation_failed",),
+                },
+            )
+            # A write hook/fault must not publish the earlier immutable candidate.
+            result = adapter.poll().public() | {"lease_released": lease._fd is None}
+            _write_verified(evidence, "result.json", result)
+            require(
+                result == adapter.poll().public() | {"lease_released": lease._fd is None},
+                "config_result_changed_during_persistence",
+            )
+            return result
+        except BaseException:
+            adapter._faults.add("config_evidence_persistence_failed")
+            try:
+                _quarantine_result(evidence)
+            except Exception:
+                adapter._faults.add("config_result_quarantine_failed")
+            raise  # No public success or acknowledged result after persistence failure.
     finally:
         if adapter._port is None or adapter._port.closed:
             lease.close()
