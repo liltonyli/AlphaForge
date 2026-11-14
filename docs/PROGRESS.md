@@ -42,14 +42,25 @@ stale evidence, uncertain ownership or incomplete recovery cannot authorize
 execution. Phase 1 scope and separate research/development budgets are unchanged;
 zero spending remains authorized.
 
-Operator clarification recorded after local documentation commit
-`d33202a5e6d36ab24a5a57bd27a1224bd1e9e1fe`: the final product goal is single-user,
-single-Mac, IBKR Paper-only continuous automated trading with restricted
-strategies, advance risk-limit approval, a bounded authorization term, Kill Switch,
-idempotency and anomaly shutdown. A future separately reviewed operating envelope
-may allow automated orders without per-order manual approval; every order must
-still satisfy runtime gates. This goal grants no current standing authorization
-and does not change existing per-attempt requirements, contracts or flags.
+The operator's product scope correction supersedes the continuous-automation
+wording recorded in documentation commit
+`b798f05afd42869aac6e540493bedbc448bda3a4`. The single-user, single-Mac,
+restricted-strategy IBKR Paper product now has these milestones:
+
+- V1.0: Strategy signal → Risk assessment → Prepared order → Explicit per-order
+  operator approval → IBKR Paper execution → Fills/fees →
+  Persistence/reconciliation/recovery.
+- V1.1: Bounded, pre-authorized automated Paper execution, requiring separate
+  design and safety acceptance, including risk limits, authorization expiry,
+  Kill Switch, idempotency and anomaly shutdown.
+- Live Trading: Separately gated and **NO-GO**.
+
+V1.0 excludes unattended order scheduling, long-lived automatic execution permits,
+automatic rearming and autonomous order resubmission. Per-order approval cannot
+replace missing financial evidence or promote `CONSISTENT_UNVERIFIED` into
+execution permission. Paper account identity, funding evidence, Kill Switch,
+durable idempotency, uncertain-response isolation and recovery remain required.
+No implementation, standing authorization or trading approval is granted.
 
 Documentation verification: reviewed the full two-file diff and contract/source
 references; `git diff --check` passed. A local documentation check verified

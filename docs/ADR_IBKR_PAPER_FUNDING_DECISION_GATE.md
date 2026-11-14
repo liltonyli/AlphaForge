@@ -174,13 +174,36 @@ cannot silently weaken, reinterpret or bypass A, B or the current IBKR contract.
 Any different evidence standard must be named, justified and reviewed explicitly;
 accepting an assumption must never be presented as proving exhaustive liabilities.
 
-The operator-defined final product goal is continuous automated trading for a
-single user on a single Mac, using IBKR Paper only and a restricted strategy set.
-The future design is intended to operate under advance operator approval of risk
-limits and a bounded authorization term, rather than requiring manual approval
-for every order. It must include a Kill Switch, idempotency and automatic shutdown
-on anomalies. This product goal is not current trading authorization and changes
-no existing per-attempt consent or admission requirement.
+## Product scope: V1.0 and V1.1
+
+The operator's revised scope supersedes the earlier continuous-automation goal
+for V1.0. AlphaForge remains single-user, single-Mac, IBKR Paper-only, with a
+restricted strategy set. The milestones are:
+
+- **V1.0:** Strategy signal → Risk assessment → Prepared order → Explicit
+  per-order operator approval → IBKR Paper execution → Fills/fees →
+  Persistence/reconciliation/recovery.
+- **V1.1:** Bounded, pre-authorized automated Paper execution, subject to separate
+  design and safety acceptance. Advance risk limits, authorization expiry,
+  Kill Switch, idempotency and anomaly shutdown require explicit review.
+- **Live Trading:** Separately gated and **NO-GO**; neither milestone grants
+  Live authority.
+
+V1.0 requires explicit human approval for each prepared order. Unattended order
+scheduling, long-lived automatic execution permits, automatic rearming and
+autonomous order resubmission are outside V1.0 scope and must not be implemented
+as part of it. Unknown responses must be isolated and reconciled, without
+assuming approval authorizes another submission.
+
+Per-order approval is necessary but not sufficient: it does not substitute for
+missing financial evidence or convert `CONSISTENT_UNVERIFIED` into execution
+permission. Paper account identity, funding evidence, Kill Switch, durable
+idempotency, uncertain-response isolation, persistence, reconciliation and
+recovery remain required. All existing STOP conditions and contracts remain in
+force. This scope clarification authorizes no implementation or trading;
+Paper Execution and Live Trading remain **NO-GO**.
+
+## Requirements for a future bounded-risk proposal
 
 Before consideration, that proposal must define:
 
@@ -207,13 +230,14 @@ Before consideration, that proposal must define:
    handling of unknown responses, stale evidence, corrections, conflicting
    ownership and incomplete recovery. Preserve reservations during uncertainty;
    no automatic retry or Live fallback may infer permission.
-8. Separate advance operator consent and execution authorization, scoped to the
-   account, restricted strategies, allowed intents, risk caps, authorization term
-   and revocation conditions. A future independently reviewed design may authorize
-   automated orders within that approved envelope without per-order manual consent;
-   each order must still pass all runtime gates. Expiry, revocation or any envelope
-   violation must stop execution. Design approval, a financial assessment or
-   consent to read data is not execution authorization.
+8. Separate operator consent and execution authorization. V1.0 must bind explicit
+   per-order human approval to the exact prepared order, account, intent, caps and
+   session, with current evidence and authorization checks at execution. Only a
+   separately designed and safety-accepted V1.1 may use bounded pre-authorization
+   scoped to restricted strategies, allowed intents, risk caps, expiry and
+   revocation. Every automated order would still require runtime gates; expiry,
+   revocation or an envelope violation must stop execution. Design approval,
+   a financial assessment or consent to read data is not execution authorization.
 9. Evidence required before any real Paper order: recovered decision-report
    traceability; independent acceptance of the exact proposed contract and
    implementation; authenticated current Paper identity/permissions; current
@@ -221,15 +245,16 @@ Before consideration, that proposal must define:
    quotations/session/restrictions and reservation state; completed reconciliation
    and restart recovery; actual runtime compatibility evidence acquired under
    separate authorization; negative/crash/unknown-response verification; and
-   separate explicit operator consent and execution authorization under the
-   independently approved operating envelope. Existing per-attempt requirements
-   remain in force until separately reviewed and explicitly approved changes;
-   this ADR does not replace them with standing authorization.
+   explicit per-order operator approval plus separate execution authorization for
+   V1.0. Any V1.1 pre-authorization requires separate design and safety acceptance;
+   this ADR does not replace current per-attempt requirements with standing
+   authorization.
 
 Whether to commission such a proposal, which assumptions could be acceptable,
 what maximum exposure and authorization term to allow, and how to obtain missing
-authoritative sources and real recovery evidence remain unresolved decisions. No implementation
-work or real order is authorized to answer them by this documentation task.
+authoritative sources and real recovery evidence remain unresolved decisions.
+No implementation work or real order is authorized to answer them by this
+documentation task.
 
 ## Mandatory STOP conditions
 
