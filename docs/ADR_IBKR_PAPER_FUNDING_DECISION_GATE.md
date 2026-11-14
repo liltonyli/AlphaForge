@@ -18,16 +18,20 @@ to any actual account state. Four evidence classes remain separate:
 | --- | --- |
 | Source-backed findings | Official IBKR references [S1-S6] describe reporting, account tags, orders, executions and pricing. General documentation does not authenticate this account or certify current completeness. |
 | Existing implementation facts | Repository contracts and code at Base [R1-R5] provide offline claim consistency and evidence retention, without positive identity, funding or execution admission. |
-| Independent audit conclusions, operator-reported | The six verdicts below are supplied in [D1]. The full latest decision report was not supplied or located in tracked repository documentation; its exact artifact, author, date, reviewed revision and underlying evidence cannot be independently verified here. |
+| Operator-transcribed prior audit verdicts | The six verdicts below are supplied in [D1]. The full latest decision report was not supplied or located in tracked repository documentation; its exact artifact, author, date, reviewed revision and underlying evidence cannot be independently verified here. |
 | Unresolved assumptions | Actual Paper identity/permissions, exhaustive liabilities, fee applicability/bounds, external activity and real recovery remain unproved. Neither source labels nor consistent arithmetic close these gaps. |
 
-[D1] is the latest decision-report reference available to this documentation task:
-the operator's **“AlphaForge — IBKR Paper Funding Decision Gate ADR”** brief,
-received 2026-11-13, reporting the completed **IBKR Paper Funding Evidence
-Decision Gate**. This is an attributed report summary, not a recovered original
-report or a repository artifact. No report URL, file path, hash or reviewer
-identity is invented. Attaching the full latest report remains a traceability
-follow-up for documentation review, not a reason to relax a gate.
+[D1] is the operator's transcription of the final report from a separate
+**Astra High Codex Thread**, supplied in the 2026-11-13 task brief and follow-up.
+The operator confirms that no complete report file path or GitHub link is
+currently verified. The verdicts are **Operator-transcribed prior audit verdicts**;
+this task has not independently read or verified the original Astra High report.
+No original report URL, file path, hash or reviewer identity is invented.
+Independent verification of its exact wording, reviewed revision, evidence and
+approval scope is **INDETERMINATE** because the original report is unavailable.
+Any conclusion requiring those missing details is likewise INDETERMINATE;
+operator transcription alone cannot establish them. Recovering report provenance
+remains a documentation-review follow-up, not a reason to relax a gate.
 
 The earlier **Astra High financial audit** original report is **not independently
 recoverable** from the material available to this task. Its location, exact
@@ -35,17 +39,18 @@ wording, reviewed revision and approval scope are not established. Historical
 repository mentions of independent audits do not recover that report or establish
 acceptance of this ADR, the IBKR admission contract or a future trading design.
 
-## Reported decision-gate verdicts
+## Operator-transcribed prior audit verdicts
 
-These are independent conclusions as reported in [D1], not new findings produced
-by this documentation change:
+The following preserves the operator's transcription [D1]. These are prior audit
+verdicts as reported by the operator, not independently verified conclusions of
+this documentation task:
 
 | Question | Reported verdict |
 | --- | --- |
 | Paper identity feasibility | **CONDITIONAL** |
 | Liability completeness | **NOT ESTABLISHED** |
 | Fee upper-bound feasibility | **NO-GO** |
-| Current positive simulated funding admission | **NOT DEFENSIBLE** |
+| Paper-only simulated funding contract | **NOT DEFENSIBLE for positive execution admission** |
 | Paper Execution | **NO-GO** |
 | Live Trading | **NO-GO** |
 
@@ -169,6 +174,14 @@ cannot silently weaken, reinterpret or bypass A, B or the current IBKR contract.
 Any different evidence standard must be named, justified and reviewed explicitly;
 accepting an assumption must never be presented as proving exhaustive liabilities.
 
+The operator-defined final product goal is continuous automated trading for a
+single user on a single Mac, using IBKR Paper only and a restricted strategy set.
+The future design is intended to operate under advance operator approval of risk
+limits and a bounded authorization term, rather than requiring manual approval
+for every order. It must include a Kill Switch, idempotency and automatic shutdown
+on anomalies. This product goal is not current trading authorization and changes
+no existing per-attempt consent or admission requirement.
+
 Before consideration, that proposal must define:
 
 1. An evidence/assumption register separating proven Paper-only facts from
@@ -178,9 +191,9 @@ Before consideration, that proposal must define:
 2. Strict numerical maximum simulated exposure, including aggregate outstanding
    and uncertain commitments, full fees, per-order/account limits and time
    horizon. No numeric limit is selected or approved by this ADR.
-3. Exactly one operator, one authenticated Paper account and one execution
-   process, with reviewed ownership/pin lifecycle and detection/response for
-   other clients, manual orders, clones, restarts and ownership uncertainty.
+3. Exactly one operator on one Mac, one authenticated Paper account and one
+   execution process, with reviewed ownership/pin lifecycle and detection/response
+   for other clients, manual orders, clones, restarts and ownership uncertainty.
 4. Conservative unresolved-order reservations covering full possible execution
    and fee obligations until independently reconciled. Partial fills, timeouts,
    unknown send responses and cancel requests do not free capacity by themselves.
@@ -194,9 +207,13 @@ Before consideration, that proposal must define:
    handling of unknown responses, stale evidence, corrections, conflicting
    ownership and incomplete recovery. Preserve reservations during uncertainty;
    no automatic retry or Live fallback may infer permission.
-8. Separate operator consent and execution authorization, scoped to the exact
-   account, intent, caps and session. Design approval, a financial assessment or
-   consent to read data is not consent to send an order.
+8. Separate advance operator consent and execution authorization, scoped to the
+   account, restricted strategies, allowed intents, risk caps, authorization term
+   and revocation conditions. A future independently reviewed design may authorize
+   automated orders within that approved envelope without per-order manual consent;
+   each order must still pass all runtime gates. Expiry, revocation or any envelope
+   violation must stop execution. Design approval, a financial assessment or
+   consent to read data is not execution authorization.
 9. Evidence required before any real Paper order: recovered decision-report
    traceability; independent acceptance of the exact proposed contract and
    implementation; authenticated current Paper identity/permissions; current
@@ -204,11 +221,14 @@ Before consideration, that proposal must define:
    quotations/session/restrictions and reservation state; completed reconciliation
    and restart recovery; actual runtime compatibility evidence acquired under
    separate authorization; negative/crash/unknown-response verification; and
-   explicit order-specific operator consent plus execution authorization.
+   separate explicit operator consent and execution authorization under the
+   independently approved operating envelope. Existing per-attempt requirements
+   remain in force until separately reviewed and explicitly approved changes;
+   this ADR does not replace them with standing authorization.
 
 Whether to commission such a proposal, which assumptions could be acceptable,
-what maximum exposure to allow, and how to obtain the missing authoritative
-sources and real recovery evidence remain unresolved decisions. No implementation
+what maximum exposure and authorization term to allow, and how to obtain missing
+authoritative sources and real recovery evidence remain unresolved decisions. No implementation
 work or real order is authorized to answer them by this documentation task.
 
 ## Mandatory STOP conditions
@@ -249,7 +269,8 @@ fee rate or statement publication deadline is asserted here.
 - R4: [IBKR native persistence and recovery](IBKR_NATIVE_PERSISTENCE_RECOVERY_V1.md).
 - R5: [IBKR handshake activation gate](IBKR_HANDSHAKE_ACTIVATION_GATE_V1.md).
 - R6: [Existing isolated Paper execution budget ADR](ADR_PAPER_EXECUTION_BUDGET_V1.md).
-- D1: Operator-provided latest decision-gate summary, identified in the attribution
-  section above; full original report unavailable. Earlier Astra High financial
+- D1: **Operator-transcribed prior audit verdicts** from the separate Astra High
+  Codex Thread, identified above; full original report unavailable and original
+  report-dependent verification **INDETERMINATE**. Earlier Astra High financial
   audit original: **not independently recoverable**. Neither is assigned an
   invented repository location.

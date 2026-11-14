@@ -10,10 +10,11 @@ Exact locally committed HEAD is supplied in the final delivery report rather
 than embedded in its own commit.
 
 Created [the decision-gate ADR](ADR_IBKR_PAPER_FUNDING_DECISION_GATE.md), recording
-the operator-reported independent verdicts: Paper identity feasibility
+the **Operator-transcribed prior audit verdicts**: Paper identity feasibility
 **CONDITIONAL**; liability completeness **NOT ESTABLISHED**; fee upper-bound
-feasibility **NO-GO**; current positive simulated funding admission
-**NOT DEFENSIBLE**; Paper Execution **NO-GO**; Live Trading **NO-GO**.
+feasibility **NO-GO**; Paper-only simulated funding contract
+**NOT DEFENSIBLE for positive execution admission**; Paper Execution **NO-GO**;
+Live Trading **NO-GO**.
 Separated official-source findings, existing implementation facts, reported audit
 conclusions and unresolved assumptions. Documented statement/publication cutoffs,
 unpublished liabilities/external orders, cash/buying-power/borrowing semantics,
@@ -21,9 +22,13 @@ Fixed/Tiered applicability and all-fill fee bounds, corrections/partial fills,
 and current identity/permission authentication limits.
 
 The full latest independent decision report was not supplied or found in tracked
-documentation; the ADR attributes its verdicts to the operator's task brief
-rather than inventing an artifact path or claiming independent recovery. The
-earlier Astra High financial audit original is **not independently recoverable**.
+documentation; the operator confirms that the final report was in a separate
+Astra High Codex Thread, without a verified report file path or GitHub link.
+The ADR labels the verdicts as operator-transcribed and does not claim to have
+independently read or verified that report. Verification of original wording,
+reviewed revision, evidence and approval scope, and any conclusion requiring
+those missing details, is **INDETERMINATE**. The earlier Astra High financial
+audit original is **not independently recoverable**.
 Report provenance remains an external documentation-review follow-up; no new
 independent acceptance is claimed. Public official pages were checked only to
 support references, without repeating feasibility research or accessing an account.
@@ -36,6 +41,15 @@ incomplete liabilities, unbounded applicable fees, unresolved external orders,
 stale evidence, uncertain ownership or incomplete recovery cannot authorize
 execution. Phase 1 scope and separate research/development budgets are unchanged;
 zero spending remains authorized.
+
+Operator clarification recorded after local documentation commit
+`d33202a5e6d36ab24a5a57bd27a1224bd1e9e1fe`: the final product goal is single-user,
+single-Mac, IBKR Paper-only continuous automated trading with restricted
+strategies, advance risk-limit approval, a bounded authorization term, Kill Switch,
+idempotency and anomaly shutdown. A future separately reviewed operating envelope
+may allow automated orders without per-order manual approval; every order must
+still satisfy runtime gates. This goal grants no current standing authorization
+and does not change existing per-attempt requirements, contracts or flags.
 
 Documentation verification: reviewed the full two-file diff and contract/source
 references; `git diff --check` passed. A local documentation check verified
