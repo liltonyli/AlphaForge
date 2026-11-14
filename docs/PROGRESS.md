@@ -1,5 +1,296 @@
 # Progress
 
+## Native persistence F2/F3 targeted remediation (2026-11-13)
+
+Original Base: `8ab6f60577ebaf41048c218fea7432c5385781fe`.
+Rejected parent: `3a8223eb167ddc7399981686740d070abb5f117a`, preserved in history
+on the same `feature/ibkr-native-evidence-persistence-v1` branch and designated
+worktree. Verified exact clean HEAD before production edits. Main remains at Base;
+no fetch, rebase, reset or unrelated branch/worktree/stash changes. The operator
+reports independent F1 acceptance and new F2/F3 MEDIUM findings; this entry records
+developer verification, not new independent acceptance. Exact new HEAD is reported
+after the local commit.
+
+Before changing repository production or test files, independently reproduced all
+three findings on the rejected HEAD using a temporary script, pinned SDK 1052.1,
+fictional FakeSocket ingress, isolated Python and macOS OS deny-all-network.
+Retained only the three newly created fictional journals under
+`/private/tmp/alphaforge-f23-synthetic-o0gddrgz`; no historical Broker evidence was
+accessed. Repeated the current verifier against a temporary export of the exact
+rejected tracked source; F2 also reproduced in a Protobuf/Classic paired callback.
+
+| Independent counterexample | Rejected append/reopen | Remediated append/reopen | Old journal reopen |
+| --- | --- | --- | --- |
+| Duplicate conflicting acctNumber members | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+| Encoded bool not-a-bool | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+| Raw filled=2147483647 with ordinary Decimal substitute | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED unchanged |
+
+F2: added a complete bounded validation pass inside the existing source decoder,
+before dictionary/namespace reconstruction. Tagged member pairs stay lists until
+all names are checked unique, including equal duplicates and unprojected SDK
+members. Enforces exact tags/arity, Boolean/None spelling, numeric/hex
+representations, 256-bit ints, 262144 source bytes, 4096 nodes, depth 10, 512
+members/items and bounded names. Bare JSON objects/numbers/constants cannot
+trigger dictionary overwrite or scalar coercion. All callback and raw envelopes
+must be the encoder's tuple(args tuple, kwargs dict), before argument binding or
+empty-kwargs checks. Invalid data uses fixed source_encoding_invalid diagnostics
+(and existing fixed Classic source diagnostics), retaining the original bytes.
+Decimal E/e spelling is allowed for both legitimate encoder capitals contexts;
+all other numeric representation/precision checks remain exact, with no source
+rewrite. No new generic codec/serialization framework is introduced.
+
+Adjacent cases tested: duplicate equal/contradictory members, duplicate dictionary
+keys, Unicode-escaped duplicate names, ignored metadata, JSON Boolean-to-int
+coercion, leading-zero/whitespace numeric spellings, extra scalar/enum/protobuf
+payloads, None defaults, permissive fromhex spellings, wrong callback envelopes,
+unknown tags, malformed JSON and all structural bounds. A constructor spy proves
+the complete source validates before any namespace construction. Unit fixtures
+model old lossy materialization while keeping real StateStore hashes/checkpoints;
+new recovery rejects those old consistent checkpoints without rewriting them.
+
+F3: inspected exact official utils.decode and const.UNSET_DECIMAL semantics.
+All four native Classic Decimal slots (3: filled/remaining; 11: shares/cumQty)
+recognize only the four exact SDK sentinel tokens and compare against the actual
+Decimal(2**127 - 1) value/type/representation. Ordinary Decimal substitutes and
+integer substitutes cannot match. Nonempty legitimate unset tokens are retained
+as unknown; empty fields still fail H1 before default conversion. Valid explicit
+zero/exponents remain distinct. Unset execution quantities still quarantine under
+the unchanged Reducer; orderStatus remains identity-only and never fill accounting.
+No unset value becomes zero, a booked quantity or permission.
+
+The existing journal _apply already replays source for append and reopen, so its
+implementation/SQLite schema remain unchanged. A recomputed source hash or old
+consistent checkpoint cannot bypass either new check. Newly appended invalid
+evidence reopens quarantined with exact captures; old inconsistent checkpoints
+reject with fixed StorageError and unchanged database bytes. There is no repair,
+normalization, replacement, source omission, reservation release or resend.
+
+Actual final verification, existing locked Python 3.12.16 environment, no installs:
+
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr_bootstrap.py
+  tests/test_ibkr_native_persistence.py tests/test_ibkr_native_execution.py
+  tests/test_ibkr_callback_bridge.py`: **370 passed**, 1 dependency warning, 2.58s.
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr*.py
+  tests/test_durable_execution.py tests/test_fake_execution.py
+  tests/test_pinned_execution.py`: **1430 passed**, 3 dependency warnings, 11.94s.
+- Full suite required by shared source-decoder/bootstrap changes:
+  `PYTHONPATH=src python -m pytest -q`: **5940 passed**, 2527 existing dependency
+  deprecation warnings, 182.90s; no failures or skips.
+- Official pinned 1052.1 SDK/protobuf 7.36.2, isolated `python -I`, FakeSocket and
+  Python audit denial, under `/usr/bin/sandbox-exec -p
+  '(version 1) (allow default) (deny network*)'`: Native **28**, Bridge **5**,
+  Runtime **7**, Bootstrap **20**, Scoped **19**, prior remediation **8**,
+  Wire **30**, Handshake-only **21**, Activation Gate **13**: **151 passed**.
+  Includes all original F1 eight cases, full Classic correspondence, valid
+  Protobuf pairs, all four Decimal slots/four sentinel tokens, ordinary Decimal,
+  integer substitutes, missing/explicit-zero cases, duplicate events, missing/
+  delayed commissions, corrections, duplicate End and execution isolation.
+- SDK verifier arguments: `--sdk-source <official-pythonclient>`; Handshake uses
+  `verify_ibkr_wire.py --handshake-only`. `--f23-only --reproduce-f23` runs against
+  rejected source; `--f23-only --f23-synthetic-journals <known-fictional-directory>`
+  checks the three old journals reject unchanged. Test flags grant no capability.
+- `ruff check .`, `ruff format --check .` (235 files) and diff checks: PASS.
+  Existing transaction-boundary crash, journal/checkpoint tampering, recovery,
+  reservation retention and Fake-only isolation tests all pass.
+
+Only the Bridge source decoder/envelope checks, bootstrap sentinel comparison,
+unit tests, SDK verifier and documentation changed. F1 correspondence guards are
+preserved; raw/callback comparison logic only gains strict argument decoding and
+correct SDK Decimal semantics. Risk/Kill Switch, Contract A/B, idempotency,
+execution core, Reducer, SQLite/codec, native persistence, read-only acquisition
+and outbound Broker permissions are unchanged.
+
+No real TWS connection, Broker request/order, actual credentials/.env or historical
+private Broker evidence access occurred. No push/PR/merge; all earlier rejected
+commits, stashes and unrelated worktrees are preserved. Remaining limits are
+unchanged: locally coherent evidence is not authenticated Broker/Paper identity,
+complete finances/history, final fees or recovery/execution permission. All results
+retain execution_authorized=false and recovery fences. Ready for independent
+Astra High targeted re-audit only; no PR delivery self-approval. Paper Execution
+and Live Trading remain **NO-GO**.
+
+## Native persistence F1 targeted correspondence remediation (2026-11-13)
+
+Base remains `8ab6f60577ebaf41048c218fea7432c5385781fe`; rejected parent
+`beecbc2bc0968666c2770f48856a0ae48aed655d` is preserved in history. Verified the
+clean designated branch/worktree before edits. Main/origin-main remain at Base;
+no fetch/push or unrelated worktree/stash changes were required. The operator
+reports independent F1 MEDIUM rejection; this entry records developer remediation,
+not independent acceptance. Exact new local HEAD is supplied after committing.
+
+Before production edits, extended only the official SDK verifier and reproduced
+all eight cases on rejected production code, including durable append and reopen.
+All returned CONSISTENT_UNVERIFIED; the new quarantine expectations failed in
+exactly eight subcases. Preserved eight freshly created **fictional** journals at
+`/private/tmp/alphaforge-f1-synthetic-mgqrzbjl`; no historical Broker evidence was
+opened. Also repeated rejected behavior using a temporary export of exact rejected
+tracked source under OS deny-all-network, without checking out/resetting any branch.
+
+| Retained raw contradiction | Rejected append/reopen | Remediated append/reopen | Old journal reopen |
+| --- | --- | --- | --- |
+| orderId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| conId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| account | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| permId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| clientId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| execId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| commission amount | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+| execDetailsEnd reqId | CONSISTENT_UNVERIFIED | QUARANTINED | REJECTED |
+
+Inspected pinned SDK 1052.1 decoder processes for Classic 3/11/59, signature
+dispatch for 55, utils.decode and Contract/Execution/Commission constructors.
+Added a closed four-shape correspondence validator in bootstrap.py, reusing the
+unchanged H1 presence/layout checks. It checks every wire position, callback
+name/parameter type/value, float bits, Decimal representation and SDK constructor
+members (including metadata unused by the Reducer). It emits no objects/events or
+financial decisions and inserts no defaults. Official SDK decoding remains the
+acquisition parser and the independent oracle for these correspondence rules;
+recovery does not construct another decoder or import the SDK.
+
+Native Bridge observations now require exactly one raw capture immediately
+followed by one matching callback per Classic packet, with matching packet/message
+IDs/generation and valid sequence/time order. Contradictory or missing/extra source
+forms produce fixed native_classic_correspondence diagnostics and retain all bytes.
+Non-native/read-only observations and Protobuf pairing remain unchanged.
+
+NativeEvidenceJournal._apply already calls replay_native_captures for both append
+and reopening, so no persistence/storage implementation change is needed. The
+new Bridge check runs on both paths independently of the supplied cached snapshot,
+source hash or stored checkpoint. Fresh contradictory records durably quarantine
+and reopen quarantined. Old contradictory consistent checkpoints fail comparison
+against the newly validated replay and are rejected with fixed StorageError;
+the eight old fictional database hashes were unchanged. No migration, repair,
+checkpoint replacement, normalization or source omission occurs. Unit fixtures
+also reproduce the old acceptance with only the new check disabled, then prove
+that restoring the check rejects the old matching journal/checkpoint.
+
+Actual final verification, existing Python 3.12.16 locked environment, no installs:
+
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr_native_execution.py
+  tests/test_ibkr_native_persistence.py`: **158 passed**, 1 dependency warning,
+  2.19s (79 native + 79 persistence). Includes 25 new F1 cases; interrupted
+  commits/replay, duplicate identity, journal/checkpoint tampering and reservation
+  retention regressions also pass.
+- `PYTHONPATH=src python -m pytest -q tests/test_ibkr*.py
+  tests/test_durable_execution.py tests/test_fake_execution.py
+  tests/test_pinned_execution.py`: **1337 passed**, 3 dependency warnings, 10.05s.
+- Full suite justified by shared native Bridge/bootstrap validation changes:
+  `PYTHONPATH=src python -m pytest -q`: **5847 passed**, 2527 existing dependency
+  deprecation warnings, 180.59s; no failures or skips.
+- Official pinned SDK 1052.1/protobuf 7.36.2 under macOS Seatbelt
+  `/usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)'`, isolated
+  `python -I` and socket audit denial: Native **26**, Callback Bridge **5**,
+  Runtime **7**, Bootstrap **20**, Scoped **19**, prior remediation **8**,
+  Wire **30**, Handshake-only **21**, Activation Gate **13**: **149 passed**.
+  Native tests check all **52** Classic raw positions and every retained callback
+  member type. For modified legal tokens, the actual SDK decodes corresponding
+  callback values that pass the validator; changing raw alone quarantines.
+  Protobuf missing/extra/reordered pair replay, H1 explicit-zero/missing numeric
+  fields, M1 end lifecycle, delayed fees and correction quarantine pass.
+- Each verifier uses `--sdk-source <official-pythonclient>`; Handshake uses
+  `verify_ibkr_wire.py --handshake-only`. F1 reproduction selects `--f1-only
+  --reproduce-f1` against rejected source; remediated legacy checks select
+  `--f1-only --f1-synthetic-journals <known-fictional-directory>` and passed all
+  eight rejects without rewriting. Reproduction flags change test assertions only.
+- `ruff check .`, `ruff format --check .` (235 files), and diff checks: PASS.
+
+Only bootstrap/Bridge, native unit fixtures/tests, official SDK verifier and
+documentation changed. Native persistence implementation, SQL/codec, Reducer,
+Risk/Kill Switch, Contract A/B, idempotency, Fake-only DurableExecutionCore,
+read-only Runtime/Wire and all outbound permissions are unchanged. No real TWS,
+Broker request/order, credential/.env or historical private evidence access;
+no rebase/reset/push/PR/merge. All prior commits, branches, stashes and worktrees
+are retained.
+
+Remaining limitations: coherent forged raw/callback pairs are not authenticated;
+Paper identity, financial/history completeness, real reservation ownership,
+fee finality and execution recovery remain unverified. Classic support remains
+the pinned four shapes at server versions 198..226; incomplete callback objects
+are rejected rather than completed with defaults. All reports retain
+execution_authorized=false and recovery fences. Ready for independent Astra High
+targeted re-audit only; no PR delivery or security self-approval. Paper Execution
+and Live Trading remain **NO-GO**.
+
+## Offline IBKR native evidence persistence and recovery V1 (2026-11-13)
+
+Verified fetched `origin/main` and clean local main at exact Base
+`8ab6f60577ebaf41048c218fea7432c5385781fe`. PR #54 is merged at that SHA;
+post-merge CI [43434492925](https://github.com/liltonyli/AlphaForge/actions/runs/43434492925)
+completed SUCCESS, including Tests and Ruff and Frontend verification. No code
+changed before this gate passed. Created independent branch/worktree
+`feature/ibkr-native-evidence-persistence-v1` /
+`/private/tmp/alphaforge-ibkr-native-persistence-v1` from this Base. Exact local
+HEAD is reported after committing; no independent review of this candidate is
+claimed. Existing stashes, worktrees and all prior branches/history are preserved.
+
+Inspected storage/replay mechanisms before production changes. The implementation
+uses an isolated evidence-only profile of unchanged StateStore schema v2, codec,
+hash chain, transaction/checkpoint validation and exclusive file lease. No SQLite
+migration or execution profile is introduced. DurableExecutionCore stays Fake-only
+and rejects this profile. Existing PreparedOrder/idempotency key, Reservation,
+Transmission, native Binding/Provenance and order identity contracts are reused.
+The unchanged OrderRecord reservation projection checks supplied minimum claims;
+the SQL orders table stays empty. This is neither a new ledger nor a reservation
+owner, and never books fills or releases funds/shares/fees.
+
+Added versioned, bounded native capture receipts with immutable one-intent and
+account/client/session/owner/lease/database/policy registration, original source
+bytes and packet/timestamp ordering, source hashes and monotonic quarantine.
+The Bridge has an additive offline import helper; it reuses the existing native
+projection, raw Classic presence checks, Protobuf/Classic pairing and Reducer.
+Default Callback Bridge, read-only acquisition, H1/M1 behavior, financial contracts,
+Risk, Kill Switch, SQLite core and idempotency implementations are unchanged.
+Exact duplicate receipts are no-ops; duplicate callbacks fold semantically while
+captures remain retained. Conflicts, corrections, stale/mismatched evidence and
+rewritten prefixes fail closed. Missing fees stay unknown, delayed fees can be
+associated, and fee finality/history coverage remain unverified.
+
+Opening replays committed sources and compares the checkpoint. Real subprocess
+exit tests before/during/after a SQLite commit demonstrate old-or-committed state;
+interrupted replay does not append application records. SQLite can retain a
+non-hot rollback sidecar until its next write; no sidecar is manually removed.
+Reservations/transmission are immutable supplied claims, retained on every restart
+and partial/unknown outcome. All reports explicitly retain execution_authorized=false,
+execution_fenced=true and recovery_required=true; no resend/rearm/permit API exists.
+Private directories/files require 0700/0600 outside Git and a stable local lease;
+public reporting omits source bodies, identities, paths and amounts.
+
+Actual verification using the existing Python 3.12.16 environment matching the
+committed uv.lock (no install or dependency changes), with PYTHONPATH=src:
+
+- `python -m pytest -q tests/test_ibkr_native_persistence.py
+  tests/test_ibkr_native_execution.py`: **133 passed**, 1 dependency warning,
+  2.11s (54 new persistence cases plus 79 native regressions).
+- `python -m pytest -q tests/test_ibkr*.py tests/test_durable_execution.py
+  tests/test_fake_execution.py tests/test_pinned_execution.py`: **1312 passed**,
+  3 dependency warnings, 11.15s.
+- Full suite, justified by adding a shared Bridge replay entry:
+  `python -m pytest -q`: **5822 passed**, 2527 dependency deprecation warnings,
+  180.91s. No failures or skips.
+- Official SDK 1052.1/protobuf 7.36.2, pinned 235-file source, isolated `python -I`,
+  fictional FakeSocket packets and socket audit denial: Native **23**, Callback
+  Bridge **5**, Runtime **7**, Bootstrap **20**, Scoped **19**, prior remediation
+  **8**, Wire **30**, Handshake-only **21**, Activation Gate **13**: **146 passed**.
+  Each verifier uses `--sdk-source <official-pythonclient>`; Handshake is invoked
+  through `tools/verify_ibkr_wire.py --handshake-only` (its helper is not a CLI).
+  Native verification includes Classic/Protobuf persistence/restart, duplicate
+  folding, delayed fees and required replay capability. H1/M1 regressions pass.
+- `ruff check .` and `ruff format --check .`: PASS (235 Python files).
+
+Limitations: local source labels/hash chains are not authenticated Broker evidence;
+UTC clocks, history coverage, Paper identity, financial completeness, ownership
+of real reservations and final fees remain unverified. No cross-file/account-wide
+idempotency, hostile-filesystem/clone protection, fill booking, reconciliation
+completion or execution recovery authorization is supplied. Invalid/uncommitted
+input cannot be claimed as durably accepted. Further financial/execution integration
+requires separate design review and authorization. Details and API boundary are in
+`IBKR_NATIVE_PERSISTENCE_RECOVERY_V1.md`.
+
+Ready for independent Astra High audit of this offline evidence milestone only.
+No real TWS connection, Broker request, order, credentials/.env or historical private
+Broker evidence access occurred. No main modification, push, PR or merge. Paper
+Execution and Live Trading remain **NO-GO**.
+
 ## Native execution M1 final single-End correction (2026-11-13)
 
 Original Base: `460f2086f03363be91969ccc4c4ab2dcd1d1f7d7`.

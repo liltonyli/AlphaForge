@@ -129,6 +129,17 @@ NATIVE = {
 }
 ALL_PAIRS = PAIRS | NATIVE
 
+# Pinned 1052.1 utils.decode(Decimal): exact lexical tokens map to const.UNSET_DECIMAL.
+# The same-looking ordinary values/spellings are not interchangeable with it.
+_CLASSIC_DECIMAL_SLOTS = {3: {2, 3}, 11: {18, 23}}
+_CLASSIC_UNSET_DECIMAL = {
+    b"2147483647",
+    b"9223372036854775807",
+    b"1.7976931348623157E308",
+    b"-9223372036854775808",
+}
+_SDK_UNSET_DECIMAL = Decimal(2**127 - 1)
+
 
 def validate_native_classic_fields(
     message_id: int, fields: tuple[bytes, ...], version: int
@@ -183,6 +194,11 @@ def validate_native_classic_fields(
         sentinel_metadata = (message_id == 11 and index == 6) or (
             message_id == 59 and index in {4, 5}
         )
+        if (
+            index in _CLASSIC_DECIMAL_SLOTS.get(message_id, ())
+            and fields[index] in _CLASSIC_UNSET_DECIMAL
+        ):
+            continue  # Retain the SDK sentinel as unknown, never a financial quantity.
         if sentinel_metadata and fields[index] in {
             b"1.7976931348623157E308",
             b"1.7976931348623157e+308",
@@ -196,6 +212,190 @@ def validate_native_classic_fields(
         require(fields[index] in {b"0", b"1"}, "native_classic_representation")
     if message_id in {55, 59}:
         require(fields[0] == b"1", "native_classic_layout_unsupported")
+
+
+def validate_native_classic_callback(
+    message_id: int, tokens: tuple[bytes, ...], version: int, name: str, callback: dict
+) -> None:
+    """Compare four pinned 1052.1 Classic shapes, never produce financial events.
+
+    The SDK remains the decoder. These closed field correspondences are checked
+    against its actual decoder in the offline verifier. Compare its native types,
+    float bits, Decimal representation and full object fields, including fields
+    unused by the Reducer. No missing member/default is inserted into evidence.
+    """
+    validate_native_classic_fields(message_id, tokens, version)
+    expected_name = {
+        3: "orderStatus",
+        11: "execDetails",
+        55: "execDetailsEnd",
+        59: "commissionAndFeesReport",
+    }[message_id]
+    require(name == expected_name and type(callback) is dict, "native_classic_correspondence")
+    # Wire positions follow processOrderStatusMsg/processExecutionDataMsg/
+    # processCommissionAndFeesReportMsg and execDetailsEnd signature dispatch.
+    if message_id == 11:
+        paths = (
+            "reqId",
+            "execution.orderId",
+            "contract.conId",
+            "contract.symbol",
+            "contract.secType",
+            "contract.lastTradeDateOrContractMonth",
+            "contract.strike",
+            "contract.right",
+            "contract.multiplier",
+            "contract.exchange",
+            "contract.currency",
+            "contract.localSymbol",
+            "contract.tradingClass",
+            "execution.execId",
+            "execution.time",
+            "execution.acctNumber",
+            "execution.exchange",
+            "execution.side",
+            "execution.shares",
+            "execution.price",
+            "execution.permId",
+            "execution.clientId",
+            "execution.liquidation",
+            "execution.cumQty",
+            "execution.avgPrice",
+            "execution.orderRef",
+            "execution.evRule",
+            "execution.evMultiplier",
+            "execution.modelCode",
+            "execution.lastLiquidity",
+            "execution.pendingPriceRevision",
+            "execution.submitter",
+        )
+        integers, decimals, floats, booleans = (
+            {0, 1, 2, 20, 21, 22, 29},
+            {18, 23},
+            {6, 19, 24, 27},
+            {30},
+        )
+        offset = 0
+    elif message_id == 3:
+        paths = (
+            "orderId",
+            "status",
+            "filled",
+            "remaining",
+            "avgFillPrice",
+            "permId",
+            "parentId",
+            "lastFillPrice",
+            "clientId",
+            "whyHeld",
+            "mktCapPrice",
+        )
+        integers, decimals, floats, booleans = {0, 5, 6, 8}, {2, 3}, {4, 7, 10}, set()
+        offset = 0
+    elif message_id == 59:
+        paths = tuple(
+            "commissionAndFeesReport." + field
+            for field in (
+                "execId",
+                "commissionAndFees",
+                "currency",
+                "realizedPNL",
+                "yield_",
+                "yieldRedemptionDate",
+            )
+        )
+        integers, decimals, floats, booleans = {5}, set(), {1, 3, 4}, set()
+        offset = 1  # Version is constrained by the original presence validator.
+    else:
+        paths, integers, decimals, floats, booleans, offset = (
+            ("reqId",),
+            {0},
+            set(),
+            set(),
+            set(),
+            1,
+        )
+
+    def same(actual: object, expected: object) -> bool:
+        if type(actual) is not type(expected):
+            return False
+        if type(expected) is float:
+            return actual.hex() == expected.hex()
+        if type(expected) is Decimal:
+            return actual.as_tuple() == expected.as_tuple()
+        return actual == expected
+
+    members: dict[str, set[str]] = {}
+    roots = set()
+    for index, path in enumerate(paths):
+        parts = path.split(".")
+        roots.add(parts[0])
+        actual = callback[parts[0]]
+        if len(parts) == 2:
+            members.setdefault(parts[0], set()).add(parts[1])
+            actual = vars(actual)[parts[1]]
+        raw = tokens[index + offset]
+        # Presence/lexical bounds were checked before these comparisons. This
+        # mirrors SDK utils.decode conversions only for these supported fields;
+        # its missing/UNSET representations are never silently substituted.
+        if index in integers:
+            expected = int(raw)
+        elif index in decimals:
+            expected = (
+                _SDK_UNSET_DECIMAL
+                if raw in _CLASSIC_UNSET_DECIMAL
+                else Decimal(raw.decode("ascii"))
+            )
+        elif index in floats:
+            expected = float(raw)
+        elif index in booleans:
+            expected = raw == b"1"
+        else:
+            expected = raw.decode("utf-8", errors="backslashreplace")
+        require(same(actual, expected), "native_classic_correspondence")
+    require(set(callback) == roots, "native_classic_correspondence")
+    if message_id == 11:
+        # Constructor-only fields in this pinned Classic layout. They must be
+        # explicitly retained, unchanged, not inferred for an absent member.
+        defaults = {
+            "lastTradeDate": "",
+            "primaryExchange": "",
+            "includeExpired": False,
+            "secIdType": "",
+            "secId": "",
+            "description": "",
+            "issuerId": "",
+            "comboLegsDescrip": "",
+            "comboLegs": [],
+            "deltaNeutralContract": None,
+        }
+        contract = vars(callback["contract"])
+        require(
+            set(contract) == members["contract"] | defaults.keys(), "native_classic_correspondence"
+        )
+        for key, expected in defaults.items():
+            require(same(contract[key], expected), "native_classic_correspondence")
+        execution = vars(callback["execution"])
+        require(
+            set(execution) == members["execution"] | {"optExerciseOrLapseType"},
+            "native_classic_correspondence",
+        )
+        option = vars(execution["optExerciseOrLapseType"])
+        require(
+            set(option) == {"type_name", "name", "value"}
+            and same(option["type_name"], "ibapi.execution.OptionExerciseType")
+            and same(option["name"], "NoneItem")
+            and type(option["value"]) is tuple
+            and len(option["value"]) == 2
+            and same(option["value"][0], -1)
+            and same(option["value"][1], "None"),
+            "native_classic_correspondence",
+        )
+    elif message_id == 59:
+        require(
+            set(vars(callback["commissionAndFeesReport"])) == members["commissionAndFeesReport"],
+            "native_classic_correspondence",
+        )
 
 
 @dataclass(frozen=True, slots=True)

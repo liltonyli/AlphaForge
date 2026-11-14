@@ -82,10 +82,20 @@ def contract(**changes):
         currency="USD",
         exchange="SMART",
         lastTradeDateOrContractMonth="",
+        lastTradeDate="",
         right="",
         strike=0.0,
         multiplier="",
-        comboLegs=None,
+        primaryExchange="",
+        localSymbol="SPY",
+        tradingClass="SPY",
+        includeExpired=False,
+        secIdType="",
+        secId="",
+        description="",
+        issuerId="",
+        comboLegsDescrip="",
+        comboLegs=[],
         deltaNeutralContract=None,
     )
     values.update(changes)
@@ -108,8 +118,8 @@ def raw_fields(name, args):
             c.multiplier,
             c.exchange,
             c.currency,
-            "SPY",
-            "SPY",
+            c.localSymbol,
+            c.tradingClass,
             x.execId,
             x.time,
             x.acctNumber,
@@ -162,7 +172,14 @@ def fee(bridge, exec_id="fictional.fill.01", value=0.12, currency="USD"):
     send(
         bridge,
         "commissionAndFeesReport",
-        R(execId=exec_id, commissionAndFees=value, currency=currency),
+        R(
+            execId=exec_id,
+            commissionAndFees=value,
+            currency=currency,
+            realizedPNL=0.0,
+            yield_=0.0,
+            yieldRedemptionDate=0,
+        ),
     )
 
 
