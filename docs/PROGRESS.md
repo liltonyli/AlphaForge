@@ -45,15 +45,21 @@ zero spending remains authorized.
 The operator's product scope correction supersedes the continuous-automation
 wording recorded in documentation commit
 `b798f05afd42869aac6e540493bedbc448bda3a4`. The single-user, single-Mac,
-restricted-strategy IBKR Paper product now has these milestones:
+restricted-strategy IBKR Paper product now has this roadmap:
 
 - V1.0: Strategy signal → Risk assessment → Prepared order → Explicit per-order
   operator approval → IBKR Paper execution → Fills/fees →
   Persistence/reconciliation/recovery.
-- V1.1: Bounded, pre-authorized automated Paper execution, requiring separate
-  design and safety acceptance, including risk limits, authorization expiry,
+- Optional Future Enhancement — version TBD: Bounded, pre-authorized automated
+  Paper execution is only an upgrade possibility, requiring separate design and
+  safety acceptance, including risk limits, authorization expiry,
   Kill Switch, idempotency and anomaly shutdown.
 - Live Trading: Separately gated and **NO-GO**.
+
+The operator clarified after local commit
+`0a1db3a33e294c55af61514ed2d34767680921ef` that automated trading is not committed
+for any specific release; its version, schedule and scope remain undecided.
+V1.0 must not depend on developing unattended trading capabilities.
 
 V1.0 excludes unattended order scheduling, long-lived automatic execution permits,
 automatic rearming and autonomous order resubmission. Per-order approval cannot

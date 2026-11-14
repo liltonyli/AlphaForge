@@ -174,20 +174,25 @@ cannot silently weaken, reinterpret or bypass A, B or the current IBKR contract.
 Any different evidence standard must be named, justified and reviewed explicitly;
 accepting an assumption must never be presented as proving exhaustive liabilities.
 
-## Product scope: V1.0 and V1.1
+## Product scope: V1.0 and optional future enhancement
 
 The operator's revised scope supersedes the earlier continuous-automation goal
 for V1.0. AlphaForge remains single-user, single-Mac, IBKR Paper-only, with a
-restricted strategy set. The milestones are:
+restricted strategy set. The roadmap is:
 
 - **V1.0:** Strategy signal → Risk assessment → Prepared order → Explicit
   per-order operator approval → IBKR Paper execution → Fills/fees →
   Persistence/reconciliation/recovery.
-- **V1.1:** Bounded, pre-authorized automated Paper execution, subject to separate
+- **Optional Future Enhancement — version TBD:** Bounded, pre-authorized
+  automated Paper execution is only an upgrade possibility, subject to separate
   design and safety acceptance. Advance risk limits, authorization expiry,
   Kill Switch, idempotency and anomaly shutdown require explicit review.
-- **Live Trading:** Separately gated and **NO-GO**; neither milestone grants
+- **Live Trading:** Separately gated and **NO-GO**; this roadmap grants no
   Live authority.
+
+There is no commitment to deliver automated trading in any specific release.
+Its version, schedule and scope remain undecided. V1.0 must not depend on
+developing unattended trading capabilities.
 
 V1.0 requires explicit human approval for each prepared order. Unattended order
 scheduling, long-lived automatic execution permits, automatic rearming and
@@ -233,8 +238,9 @@ Before consideration, that proposal must define:
 8. Separate operator consent and execution authorization. V1.0 must bind explicit
    per-order human approval to the exact prepared order, account, intent, caps and
    session, with current evidence and authorization checks at execution. Only a
-   separately designed and safety-accepted V1.1 may use bounded pre-authorization
-   scoped to restricted strategies, allowed intents, risk caps, expiry and
+   separately designed and safety-accepted optional future enhancement may use
+   bounded pre-authorization scoped to restricted strategies, allowed intents,
+   risk caps, expiry and
    revocation. Every automated order would still require runtime gates; expiry,
    revocation or an envelope violation must stop execution. Design approval,
    a financial assessment or consent to read data is not execution authorization.
@@ -246,9 +252,9 @@ Before consideration, that proposal must define:
    and restart recovery; actual runtime compatibility evidence acquired under
    separate authorization; negative/crash/unknown-response verification; and
    explicit per-order operator approval plus separate execution authorization for
-   V1.0. Any V1.1 pre-authorization requires separate design and safety acceptance;
-   this ADR does not replace current per-attempt requirements with standing
-   authorization.
+   V1.0. Any optional future pre-authorization requires separate design and safety
+   acceptance; this ADR does not replace current per-attempt requirements with
+   standing authorization.
 
 Whether to commission such a proposal, which assumptions could be acceptable,
 what maximum exposure and authorization term to allow, and how to obtain missing
