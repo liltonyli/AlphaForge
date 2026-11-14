@@ -324,9 +324,16 @@ be independently designed and tested before any real execution path exists.
 
 The operator reports independent Astra High finding M1 MEDIUM on the same
 candidate. The first proposed implementation PR is exactly:
-**Offline Supervised Exposure Policy & Approval Binding V1**. It is not yet
-authorized for implementation; design acceptance and explicit operator approval
-of that specific offline PR remain required.
+**Offline Supervised Exposure Policy & Approval Binding V1**. The operator reports
+**M1 offline implementation design acceptance: GO** from the latest Astra High
+entry-gate review and explicitly authorizes local offline M1 coding, synthetic
+tests and local commits in the task based on
+`45eb6de45b6a4ef7aab38e44f15d9d12c25d0ac6`. This is attributed entry-gate evidence,
+not independent recovery of that review's original report. Overall Paper financial
+trust-model acceptance remains **PROPOSED / NOT ACCEPTED**; D2/D4 remain unresolved.
+Runtime implementation, executable permits, persistent handoff and Paper orders
+are **NOT AUTHORIZED**. This narrow authorization does not accept a different
+financial profile or relax the Funding Decision ADR or Contract A/B.
 
 Permitted scope is limited to:
 
@@ -390,7 +397,9 @@ are closed. It implements neither the full supervised round nor a trading permit
 
 ## Review, implementation and execution gates
 
-All gates below remain outstanding for this proposal:
+The overall financial/runtime/release gates below remain outstanding. M1 offline
+design acceptance and this task's local coding authorization are scoped as above;
+they do not imply acceptance of the overall trust model or executable integration:
 
 1. Independent **Astra High acceptance** of this proposed trust-model change,
    including each D1-D5 difference, obtainable selected-profile evidence, complete
@@ -398,9 +407,10 @@ All gates below remain outstanding for this proposal:
    CONDITIONAL findings are not acceptance of this ADR.
 2. Explicit operator authorization for **Offline Supervised Exposure Policy &
    Approval Binding V1**, strictly within M1's closed scope and acceptance criteria,
-   after design acceptance and any required phase approval. This task provides no
-   implementation or Phase 2 authorization. Persistent authority and real trading
-   integration require separate later decisions and authorization.
+   after M1 offline design acceptance and any required phase approval. Local
+   offline M1 coding is authorized for the task identified above; push, PR delivery,
+   Phase 2, persistent authority and real trading integration are not authorized
+   by that grant and require separate later decisions and authorization.
 3. Offline synthetic negative/crash testing and independent code audit: approval
    replay/expiry/mutation, risk/kill races, clone/owner conflicts, partial sends,
    lost acknowledgments, duplicate attempts, partial fills, fee orphans/corrections,
@@ -427,5 +437,7 @@ cannot justify the narrower profile, retain the existing NO-GO rather than
 implement a workaround.
 
 Ready only for independent Astra High **design review**, with the open questions
-above explicit. No acceptance, implementation readiness or runtime verification
-is claimed. Paper Execution and Live Trading remain **NO-GO**.
+above explicit. M1 offline entry-gate GO does not establish overall financial
+acceptance, runtime implementation readiness or runtime verification. The local
+M1 implementation requires independent code audit. Paper Execution and Live
+Trading remain **NO-GO**.
