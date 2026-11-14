@@ -4,8 +4,10 @@
 
 - Proposed semantics: `ibkr_supervised_paper_exposure_v1`.
 - Base: `00af9783b3a6e38da37cff98b56cc38d964d1d25`.
-- Scope: Phase 1 local documentation only; no policy acceptance, implementation,
-  connection, account access, funding permit or order authorization.
+- Original scope: Phase 1 local documentation only. The subsequent, separately
+  authorized M1 offline implementation scope is defined below; it grants no
+  financial-policy acceptance, runtime implementation, connection, account access,
+  funding permit or order authorization.
 - This is a new proposed trust model, not an amendment to the
   [Funding Decision ADR](ADR_IBKR_PAPER_FUNDING_DECISION_GATE.md).
 
@@ -344,7 +346,10 @@ Permitted scope is limited to:
   Decimal, Risk and contract types; do not create a second Risk engine.
 - Exact per-order approval-content binding over every field in the one-shot
   approval proposal, including H1 configuration-evidence claims and their binding.
-  A digest verifies content equality, not human approval or authenticated origin.
+  Canonical approval-content format v2 binds the approval schema/ID, original
+  evaluation time, approved_at and expires_at together with the context/policy;
+  content_sha256 itself is excluded. A digest verifies content equality, not
+  human approval or authenticated origin.
 - Expiry rejection (including equality), mutation/mismatch rejection and reuse
   rejection against explicitly supplied already-consumed intent/key/approval
   state. This is a pure consistency check, not a durable approval consumer,

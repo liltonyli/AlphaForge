@@ -6,7 +6,7 @@ import socket
 import sqlite3
 import time
 from dataclasses import fields, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal as D
 from decimal import Inexact, localcontext
 from pathlib import Path
@@ -29,10 +29,14 @@ def seal(c):
     c.approval = a.ApprovalClaim(
         1,
         "synthetic-approval",
-        a.approval_content_sha256(c.context, c.policy),
+        "0" * 64,
         NOW,
         NOW,
         NOW + timedelta(seconds=10),
+    )
+    c.approval = replace(
+        c.approval,
+        content_sha256=a.approval_content_sha256(c.context, c.policy, c.approval),
     )
     return c
 
@@ -143,7 +147,7 @@ def sell(c):
         "prior-buy-approval",
         c.context.round.buy_intent_id,
         "prior-buy-key",
-        a.approval_content_sha256(c.context, c.policy),
+        a.approval_content_sha256(c.context, c.policy, c.approval),
     )
     c.history = replace(c.history, used=(used_buy,))
     candidate = c.context.candidate
@@ -836,3 +840,114 @@ def test_preopen_quote_is_not_a_regular_session_quote(case):
     nested(case, "quotation", event_at=NOW - timedelta(seconds=2))
     seal(case)
     assert assess(case).outcome is O.BLOCKED
+
+
+def test_original_expiry_extension_counterexample_stays_blocked():
+    c = case.__wrapped__()
+    original_digest = c.approval.content_sha256
+    now = NOW + timedelta(seconds=11)
+    original = assess(c, now)
+    assert original.outcome is O.BLOCKED
+    c.approval = replace(c.approval, expires_at=NOW + timedelta(seconds=19))
+    assert c.approval.content_sha256 == original_digest
+    extended = assess(c, now)
+    assert extended.outcome is O.BLOCKED
+    assert any(
+        f.subject == "approval" and f.code.value == "binding_mismatch" for f in extended.findings
+    )
+    isolated(original)
+    isolated(extended)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("approval_id", "replacement-approval"),
+        ("approved_at", NOW + timedelta(seconds=1)),
+        ("expires_at", NOW + timedelta(seconds=19)),
+        ("evaluated_at", NOW - timedelta(seconds=1)),
+    ],
+)
+def test_approval_identity_and_all_timestamps_change_canonical_content(case, field, value):
+    original = case.approval
+    mutated = replace(original, **{field: value})
+    digest = a.approval_content_sha256(case.context, case.policy, mutated)
+    assert digest != original.content_sha256
+    case.approval = mutated
+    report = assess(case, NOW + timedelta(seconds=2))
+    assert report.outcome in (O.BLOCKED, O.INVALID)
+    isolated(report)
+
+
+def test_digest_field_is_excluded_and_canonical_encoding_is_deterministic(case):
+    original = case.approval
+    placeholder = replace(original, content_sha256="f" * 64)
+    assert (
+        a.approval_content_sha256(case.context, case.policy, placeholder) == original.content_sha256
+    )
+    assert a.approval_content_sha256(case.context, case.policy, original) == original.content_sha256
+
+
+def test_old_context_only_digest_does_not_satisfy_new_binding(case):
+    from alphaforge.paper.reconciliation import _hash
+
+    case.approval = replace(
+        case.approval, content_sha256=_hash((a.SEMANTICS, case.context, case.policy))
+    )
+    assert assess(case).outcome is O.BLOCKED
+
+
+def test_newly_recomputed_digest_remains_only_an_unverified_claim(case):
+    case.approval = replace(
+        case.approval, approval_id="new-claim", expires_at=NOW + timedelta(seconds=19)
+    )
+    case.approval = replace(
+        case.approval,
+        content_sha256=a.approval_content_sha256(case.context, case.policy, case.approval),
+    )
+    report = assess(case, NOW + timedelta(seconds=11))
+    assert report.outcome is O.CONSISTENT_UNVERIFIED
+    isolated(report)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("approved_at", NOW - timedelta(seconds=1)),
+        ("approved_at", NOW + timedelta(seconds=10)),
+        ("expires_at", NOW),
+        ("expires_at", NOW - timedelta(seconds=1)),
+        ("evaluated_at", NOW + timedelta(seconds=1)),
+    ],
+)
+def test_invalid_approval_time_ordering_rejects_even_with_recomputed_digest(case, field, value):
+    case.approval = replace(case.approval, **{field: value})
+    case.approval = replace(
+        case.approval,
+        content_sha256=a.approval_content_sha256(case.context, case.policy, case.approval),
+    )
+    assert assess(case).outcome is O.INVALID
+
+
+@pytest.mark.parametrize("field", ["evaluated_at", "approved_at", "expires_at"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        NOW.replace(tzinfo=None),
+        NOW.astimezone(timezone(timedelta(hours=1))),
+        "unsupported-time",
+        True,
+    ],
+)
+def test_unsupported_approval_timestamp_types_reject(case, field, value):
+    case.approval = replace(case.approval, **{field: value})
+    assert assess(case).outcome is O.INVALID
+    with pytest.raises(ValueError):
+        a.approval_content_sha256(case.context, case.policy, case.approval)
+
+
+def test_unsupported_approval_schema_version_rejects(case):
+    case.approval = replace(case.approval, schema_version=2)
+    assert assess(case).outcome is O.INVALID
+    with pytest.raises(ValueError):
+        a.approval_content_sha256(case.context, case.policy, case.approval)

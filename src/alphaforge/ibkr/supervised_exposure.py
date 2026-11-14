@@ -23,6 +23,7 @@ from alphaforge.paper.risk import check_projection
 
 SEMANTICS = "ibkr_supervised_paper_exposure_v1"
 EVIDENCE_VERSION = "ibkr-supervised-exposure-claims-v1"
+APPROVAL_CONTENT_VERSION = 2
 CENT = Decimal("0.01")
 ZERO = Decimal("0")
 
@@ -278,11 +279,41 @@ def _digest(value: str) -> None:
     check(len(value) == 64 and all(c in "0123456789abcdef" for c in value))
 
 
-def approval_content_sha256(context: ExposureContext, policy: ExposurePolicy) -> str:
-    """Exact bounded content equality only, not human consent or authority."""
+def approval_content_sha256(
+    context: ExposureContext, policy: ExposurePolicy, approval: ApprovalClaim
+) -> str:
+    """Bind complete content/identity/timing, never human consent or authority.
+
+    A supplied claim may use a well-formed placeholder digest while calculating
+    this value. The digest field itself is excluded to avoid circular hashing.
+    No approval claim is issued or consumed by this pure content function.
+    """
     _shape(context, ExposureContext)
     _shape(policy, ExposurePolicy)
-    return _hash((SEMANTICS, context, policy))
+    _shape(approval, ApprovalClaim)
+    _digest(approval.content_sha256)
+    check(
+        all(
+            value.utcoffset() == timedelta(0)
+            for value in (approval.evaluated_at, approval.approved_at, approval.expires_at)
+        )
+    )
+    return _hash(
+        (
+            "ibkr-supervised-paper-approval-content",
+            APPROVAL_CONTENT_VERSION,
+            SEMANTICS,
+            context,
+            policy,
+            (
+                approval.schema_version,
+                approval.approval_id,
+                approval.evaluated_at,
+                approval.approved_at,
+                approval.expires_at,
+            ),
+        )
+    )
 
 
 def _ceil(value: Decimal) -> Decimal:
@@ -534,12 +565,12 @@ def evaluate_supervised_exposure(
                         < _ceil(prior.observed) + _ceil(prior.unresolved)
                     ):
                         add("history", O.BLOCKED, C.EXPOSURE)
-        digest = approval_content_sha256(context, policy)
         if approval is None:
             add("approval", O.INDETERMINATE, C.MISSING)
         else:
             _shape(approval, ApprovalClaim)
             _digest(approval.content_sha256)
+            digest = approval_content_sha256(context, policy, approval)
             check(context.prepared_at == approval.evaluated_at)
             check(approval.evaluated_at <= approval.approved_at < approval.expires_at)
             check(approval.approved_at <= evaluated_at)

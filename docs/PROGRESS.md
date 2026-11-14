@@ -1,5 +1,78 @@
 # Progress
 
+## M1-SEC-01 approval expiry binding targeted remediation
+
+Base: `45eb6de45b6a4ef7aab38e44f15d9d12c25d0ac6`.
+Rejected candidate and parent: `e1314c0a4edf473d79173ca64507a65e2234d0a0`.
+Branch: `feature/ibkr-supervised-exposure-policy-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-supervised-exposure-policy-v1`.
+Verified exact clean rejected HEAD before production edits. A new local commit
+preserves that candidate and audit history; final HEAD is supplied in the handoff.
+The operator reports independent MEDIUM finding M1-SEC-01 and a LOW scope-wording
+inconsistency. This entry records remediation/developer verification, not targeted
+re-audit acceptance. No rebase, reset, push, PR creation or merge.
+
+Before changing production code, reproduced the exact counterexample using the
+existing fictional pytest fixture through runpy, explicit NOW and no Broker I/O:
+
+| Same synthetic claim evaluated at NOW + 11 seconds | Rejected candidate | Remediated |
+| --- | --- | --- |
+| Original approval expires at NOW + 10 seconds | BLOCKED | BLOCKED |
+| Modify only expires_at to NOW + 19 seconds, retain original digest | CONSISTENT_UNVERIFIED | BLOCKED (approval binding_mismatch) |
+
+All three funding/execution/trading authorization flags remained false even in
+the rejected consistency result; this does not diminish the content-binding flaw.
+
+`approval_content_sha256(context, policy, approval)` now uses canonical approval
+content format v2 with a distinct domain/version. It binds the complete existing
+context/policy plus ApprovalClaim schema_version, approval_id, original
+evaluated_at, approved_at and expires_at. The content_sha256 field itself is
+excluded, preventing circular hashing; a well-formed placeholder is allowed for
+pure digest calculation, never as an approval issuer. Existing graph/type/size
+checks and canonical encoding remain in use. Approval timestamps must be aware
+UTC; added offset tests exposed shared timestamp normalization, so this check is
+local to the new binding entry point, without changing shared validation.
+
+The evaluator recomputes that complete binding only when an approval is supplied;
+missing approval remains INDETERMINATE. All time-order/lifetime/currentness,
+expiry equality, supplied consumed-state and context mutation checks remain in
+force. Old context-only digests reject. A newly computed digest can support only
+CONSISTENT_UNVERIFIED supplied claims; it proves neither genuine human approval
+nor currentness/authenticity and grants no execution authority.
+
+Corrected the ADR's LOW wording issue: its original documentation-only scope is
+historical, distinct from the subsequently authorized offline M1 implementation.
+Overall financial trust-model status remains PROPOSED / NOT ACCEPTED. D2/D4 and
+real identity/configuration/fees/ownership/recovery gates remain unresolved.
+Updated the canonical-binding paragraph only; no funding contract was relaxed.
+
+Actual final verification, existing Python 3.12.16 environment, committed uv.lock,
+`uv run --offline --locked --no-sync`, `PYTHONPATH=src`, no installation:
+
+- Focused `pytest -q tests/test_ibkr_supervised_exposure.py`: **200 passed**,
+  1 dependency deprecation warning, 1.04s. Includes original counterexample,
+  each approval identity/time mutation, legacy digest rejection, deterministic
+  non-circular hashing, malformed/non-UTC times, unsupported version and invalid
+  ordering, plus all previous arithmetic/H1/Risk/reuse/isolation cases.
+- Same affected regression command documented in the original M1 milestone:
+  **2714 passed**, 60 dependency deprecation warnings, 44.25s (includes focused).
+- `ruff check .`: passed; `ruff format --check .`: 239 files already formatted;
+  `git diff --check`: passed. Relative links and exact four-file scope checked.
+- Compared evaluator bodies against the rejected parent: unchanged except moving
+  the digest calculation into the supplied-approval branch and passing ApprovalClaim.
+  Records, exposure arithmetic, H1, Risk integration, existing expiry/reuse rules
+  and result isolation remain unchanged. No shared code changed; unrelated full
+  suite and SDK/runtime verification were not rerun.
+
+Every result retains funding_admitted=false, execution_authorized=false and
+trading_authorized=false. No real approval issuer, durable consumer, permit,
+transport or handoff. Contract A/B, existing funding evaluator, Risk, Kill Switch,
+idempotency and Fake-only protections are unchanged. Coherently forged or rolled
+back caller claims/time remain outside this pure consistency check's guarantees.
+No TWS connection, Broker request, account access, credentials/.env/private evidence
+or order. Ready for independent Astra High M1-SEC-01 targeted re-audit only;
+Paper Execution and Live Trading remain **NO-GO**.
+
 ## M1 offline supervised exposure policy and approval binding V1
 
 Base: `45eb6de45b6a4ef7aab38e44f15d9d12c25d0ac6`, verified against clean local
