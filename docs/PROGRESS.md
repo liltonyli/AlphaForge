@@ -1,5 +1,91 @@
 # Progress
 
+## H1 single-use configuration readback V1 — offline only
+
+Base: `a86f58d694420374b030024dc1946ba0a22c9711`, verified against clean main and
+freshly fetched origin/main before development. Branch:
+`feature/ibkr-h1-config-readback-once-v1`. Worktree:
+`/private/tmp/alphaforge-ibkr-h1-config-readback-once-v1`.
+Exact local committed HEAD is supplied in the handoff. Main, other worktrees,
+stashes and prior audited history are preserved. Local commit only; no push,
+PR, merge, TWS connection, Broker request, settings change or order.
+
+Added [the single-use readback contract](IBKR_H1_CONFIG_READBACK_V1.md),
+[config_readback.py](../src/alphaforge/ibkr/config_readback.py), focused fictional
+tests and an opt-in pinned SDK verifier. Inspected and reused Activation Gate/IO,
+Handshake receipt, exclusive lease, Scoped Acquisition conventions, Collector,
+Runtime, Wire/FramedConnection, Callback Bridge, SDK staging and PR #59's
+unchanged config_evidence verifier. No second transport, SDK decoder, collector,
+financial ledger or permission framework was introduced.
+
+The distinct `config_readback_once` purpose requires a controlled test factory
+at construction and socket creation. Production activation remains disabled;
+there is no real configuration launcher. Its subclass-only SDK profile permits
+one startApi and one exact reqConfigProtoBuf, plus physical close. The shared
+SDK profile seam leaves existing Handshake/Snapshot/default request dictionaries
+and launchers unchanged. Actual pinned SDK 1052.1 verification confirms
+OUT.REQ_CONFIG=108 / wire 308, IN.CONFIG_RESPONSE=110 / wire 310, optional reqId
+encoding and server support 219–226. One exact expected negotiated version is
+approved; mismatch rejects before config dispatch. No Classic fallback, write,
+account/order/market query, automatic retry or reconnect is permitted.
+
+Versioned bounded scope binds attempt/approval identity, endpoint/account/client,
+owner/lease, TWS instance/build, session/generation/configuration version, SDK
+pins, reqId/full request-byte hash, expiry and private evidence directory.
+Durable intent/approval precede fake socket creation. Existing receipt consumption
+is one-shot even on rejected/malformed scope. Full acquisition/review budget is
+<=10s, connect <=2s; expiry equality and UTC/monotonic divergence reject. Existing
+private exclusive files retain raw original callback/payload provenance and
+cleanup state. Failed physical close or unresolved reader retains lease and the
+shared retained-run fence. No atomic file/network transaction is claimed.
+
+Explicit present false may yield a complete CONSISTENT_UNVERIFIED synthetic
+observation; true is a complete negative observation with BLOCKED validation.
+Missing Boolean presence remains UNKNOWN. Wrong/duplicate reqId, unsolicited,
+partial, duplicate/conflicting, malformed, tampered or unknown-field responses,
+stale scope, wrong owner/generation/lease and uncertain shutdown fail closed.
+The Collector's financial snapshot semantics remain unchanged: configuration
+capture uses its existing Bridge after the handshake prefix, without financial
+projection. Every output retains funding_admitted=false, execution_authorized=false,
+trading_authorized=false, authenticated=false and h1_admitted=false. No M1 permit
+or authentic human/Broker approval proof is produced.
+
+Actual verification in the locked Python 3.12.16 / protobuf 7.36.2 environment:
+
+- Final opt-in SDK/FakeSocket readback suite: **86 passed** (1.90s), including
+  exact 308/310 native bytes, optional presence, supported/unsupported versions,
+  bad/duplicate responses, original-source tampering, cross-purpose approval,
+  scope/time/reuse mutations, partial writes, no response, clock/generation/lease
+  changes, failed closure, unresolved worker, durable-write denial and no authority.
+- Existing pinned SDK regressions: Wire **30 passed**; Handshake via Wire's
+  `--handshake-only` entry **21 passed**; Scoped Acquisition **19 passed**;
+  memory Runtime **7 passed**; PR #59 config evidence **73 passed**.
+- Full regression after the shared boundary changes: **6162 passed, 132 SDK skips,
+  2528 warnings**, 171.87s. SDK skips are not PASS; actual SDK checks ran separately.
+  The final five malformed-scope/current-generation-close regression cases and
+  their local safeguards were then verified by the 86-case SDK run and affected
+  boundary suite: **224 passed, 137 SDK skips, 2 warnings**, 2.60s. No unrelated
+  full-suite repeat was needed for those local changes.
+- All test runs above used macOS `sandbox-exec` denying network and private
+  credential roots; the focused verifier also denied Python socket audit events.
+  A fictional denied file canary tested OS file denial without reading credentials.
+- Ruff check and format check passed (247 files); documentation links, request
+  descriptor pin and diff whitespace checks passed. Only source, tests, verifier
+  and the two documents are included; SDK copies, synthetic evidence, profiles,
+  canary, caches and credentials remain outside the Git diff.
+
+Offline implementation and developer verification are complete; independent
+Astra High code/security audit is **pending**, with no audit acceptance claimed.
+Real acquisition requires separate design/audit/operator authorization and current
+Paper/TWS identity, owner/lease, SDK/configuration, timing/provenance and recovery
+proof. Actual H1 has not been observed; current Paper identity is not independently
+established. Financial trust remains PROPOSED / NOT ACCEPTED; D2/D4, liability/fee
+completeness, external orders, ownership and real recovery remain unresolved.
+Contract A/B, IBKR funding admission, M1 exposure, Risk, Kill Switch, idempotency
+and Fake-only execution protections are unchanged. V1.0 remains explicit per-order
+human approval; automation is only an optional future enhancement, version and
+timeline TBD. **Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Offline H1 TWS configuration evidence compatibility V1
 
 Base: `5446ac81c22674da02d63de13f475c5208b1c5e0`, verified against clean main and

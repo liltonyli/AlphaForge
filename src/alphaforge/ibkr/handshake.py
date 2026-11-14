@@ -81,7 +81,8 @@ class _HandshakeApproval:
         issued_ns: int,
         expires_ns: int,
         lease_epoch: str | None = None,
-        purpose: Literal["handshake_only", "snapshot"] = "handshake_only",
+        purpose: Literal["handshake_only", "snapshot", "config_readback_once"] = "handshake_only",
+        purpose_scope_sha256: str | None = None,
     ) -> None:
         require(seal is _APPROVAL_SEAL, "handshake_approval_required")
         require(operator_approved is True, "explicit_operator_approval_required")
@@ -90,7 +91,8 @@ class _HandshakeApproval:
         preflight._validate(config, datetime.now(UTC))
         require(type(activation) is _Activation, "handshake_activation_required")
         require(
-            purpose in {"handshake_only", "snapshot"} and activation._purpose == purpose,
+            purpose in {"handshake_only", "snapshot", "config_readback_once"}
+            and activation._purpose == purpose,
             "approval_purpose_mismatch",
         )
         require(
@@ -99,6 +101,17 @@ class _HandshakeApproval:
             and 0 <= issued_ns < expires_ns <= issued_ns + 10_000_000_000,
             "handshake_approval_deadline",
         )
+        if purpose == "config_readback_once":
+            require(
+                type(purpose_scope_sha256) is str
+                and len(purpose_scope_sha256) == 64
+                and all(c in "0123456789abcdef" for c in purpose_scope_sha256)
+                and type(lease_epoch) is str,
+                "config_approval_scope_required",
+            )
+        else:
+            require(purpose_scope_sha256 is None, "approval_purpose_scope")
+        self._purpose_scope_sha256 = purpose_scope_sha256
         self._scope, self._generation = _scope(config), generation
         self._preflight, self._activation = preflight, activation
         self._issued, self._expires = issued_ns, expires_ns
@@ -108,7 +121,13 @@ class _HandshakeApproval:
         self._lock = RLock()
 
     def _claim(
-        self, config: CollectorConfig, generation: int, now: int, *, purpose: str = "handshake_only"
+        self,
+        config: CollectorConfig,
+        generation: int,
+        now: int,
+        *,
+        purpose: str = "handshake_only",
+        purpose_scope_sha256: str | None = None,
     ) -> None:
         with self._lock:
             require(not self._used, "handshake_approval_reused")
@@ -120,6 +139,7 @@ class _HandshakeApproval:
                 "handshake_approval_owner",
             )
             require(self._purpose == purpose, "approval_purpose_mismatch")
+            require(self._purpose_scope_sha256 == purpose_scope_sha256, "approval_purpose_scope")
             require(
                 type(now) is int and self._issued <= now < self._expires,
                 "handshake_approval_expired_or_clock",

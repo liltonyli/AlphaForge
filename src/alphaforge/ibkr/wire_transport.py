@@ -42,12 +42,13 @@ class _Activation:
         operator_evidence_sha256: str | None,
         *,
         test_factory: Callable | None,
-        purpose: Literal["snapshot", "handshake_only"] = "snapshot",
+        purpose: Literal["snapshot", "handshake_only", "config_readback_once"] = "snapshot",
         generation: int | None = None,
     ) -> None:
         require(seal is _SEAL, "wire_activation_required")
         require(
-            type(purpose) is str and purpose in {"snapshot", "handshake_only"},
+            type(purpose) is str
+            and purpose in {"snapshot", "handshake_only", "config_readback_once"},
             "wire_activation_purpose",
         )
         require(
@@ -55,6 +56,8 @@ class _Activation:
             or (type(generation) is int and generation > 0),
             "wire_activation_generation",
         )
+        if purpose == "config_readback_once":
+            require(callable(test_factory), "config_real_activation_disabled")
         if test_factory is None:
             require(
                 type(operator_evidence_sha256) is str
@@ -92,6 +95,8 @@ class _Activation:
             require(self._claimed, "wire_activation_not_claimed")
             require(not self._opened, "wire_activation_socket_reuse")
             self._opened = True  # Failure never grants a second connection attempt.
+        if self._purpose == "config_readback_once":
+            require(callable(self._factory), "config_real_activation_disabled")
         if self._factory is not None:
             result = self._factory()
             require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
@@ -105,7 +110,7 @@ def _controlled_activation(
     config: CollectorConfig,
     socket_factory: Callable,
     *,
-    purpose: Literal["snapshot", "handshake_only"] = "snapshot",
+    purpose: Literal["snapshot", "handshake_only", "config_readback_once"] = "snapshot",
     generation: int | None = None,
 ) -> _Activation:
     return _Activation(
