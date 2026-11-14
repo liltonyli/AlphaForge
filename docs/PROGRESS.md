@@ -1,5 +1,101 @@
 # Progress
 
+## Offline H1 TWS configuration evidence compatibility V1
+
+Base: `5446ac81c22674da02d63de13f475c5208b1c5e0`, verified against clean main and
+freshly fetched origin/main before development. Branch:
+`feature/ibkr-h1-config-evidence-offline-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-h1-config-evidence-offline-v1`.
+Exact local committed HEAD is supplied in the handoff. Main, existing worktrees,
+stashes and audited history are preserved; no push, PR creation or merge.
+
+Before coding inspected Scoped Acquisition/remediation, Wire/SDK boundaries,
+Callback Bridge/source grammar, bootstrap schema checks, pinned SDK 1052.1,
+Supervised ADR H1 and M1 ConfigurationClaim. ConfigResponse is a Protobuf-only
+callback, with no Classic pair. The existing Bridge can retain its bytes but
+marks the observation unsupported/INCOMPLETE; this milestone leaves that behavior
+and every production outbound allowlist unchanged.
+
+Added [config_evidence.py](../src/alphaforge/ibkr/config_evidence.py) and
+[the compatibility contract](IBKR_H1_CONFIG_EVIDENCE_OFFLINE_V1.md).
+`configuration_schema` resolves the actual generated EWrapper annotation and
+checks exact three-file descriptor fingerprints, SDK 1052.1 and schema version 1.
+`configuration_source_sha256` binds original payload/capture content and metadata.
+`assess_configuration_evidence` reuses M1 ConfigurationClaim, IBKR Binding/
+Provenance, Bridge Capture/ProtobufEvidence/source decoder, graph validation and
+canonical hashing, without a second SDK decoder, collector, reducer or transport.
+
+The required path is ConfigResponse.api.settings.
+maintainAndResubmitOrdersOnReconnect: explicit reqId/api/settings/field31 presence
+and a Boolean are required. Absent getter false is never accepted as disabled.
+False may be CONSISTENT_UNVERIFIED; true BLOCKS; missing is INDETERMINATE; wrong
+session/generation/request, stale/revoked/restarted/reconnected/changed claims,
+unsupported SDK/server and duplicate/contradictory responses deny. Supported
+claimed server range is 219..226. Source payload must match both frozen callback
+bytes and deterministic known-field reserialization, rejecting duplicate scalar
+encodings, unknown fields and noncanonical forms without implementing a Protobuf
+parser. Exact canonical-form requirements may reject real TWS output; no actual
+runtime compatibility is claimed.
+
+All output reports permanently retain funding_admitted=false,
+execution_authorized=false, trading_authorized=false, authenticated=false and
+h1_admitted=false. Boolean conversion rejects and public JSON is redacted.
+The report cannot directly substitute for an M1 ConfigurationClaim or a permit.
+Only synthetic provenance can reach local consistency; Broker source labels,
+request-ID equality and matching hashes do not authenticate current TWS, Paper
+account, operator or physical acquisition. Coherent fabricated source/metadata and
+omitted external activity remain outside this validator's guarantees.
+
+Actual final verification, existing Python 3.12.16/protobuf 7.36.2 environment,
+unchanged committed uv.lock, no installation:
+
+- Opt-in [pinned SDK verifier](../tools/verify_ibkr_config_evidence.py):
+  **73 passed**, 0.14s. Existing sdk_source.stage_sdk checked all 235 official
+  source hashes, setup pin, runtime versions and staged imports. Tests used the
+  actual official decoder, generated optional fields, unchanged Bridge wrapper,
+  existing FakeSocket, official SDK framing reader and existing Wire message
+  extractor. EClient/real Wire were never constructed; FakeSocket received no
+  outbound bytes or connection attempt. OS deny-all-network plus Python socket
+  audit denial were active. No source or setting was modified in TWS/SDK.
+- Focused ordinary pytest: **20 passed, 53 skipped**, 1 dependency deprecation
+  warning, 0.58s. These skips are explicitly opt-in SDK preconditions; all 53
+  native cases actually ran in the 73-test SDK command above, not inferred PASS.
+- Affected regressions: **2637 passed, 53 skipped**, 60 dependency deprecation
+  warnings, 45.68s. Command: `pytest -q tests/test_ibkr*.py tests/test_financial*.py
+  tests/test_paper_spending_cap.py tests/test_fake_execution.py
+  tests/test_durable_execution.py tests/test_owner_session.py
+  tests/test_owner_session_safety.py tests/test_reconciliation.py
+  tests/test_readiness.py`, using `PYTHONPATH=src`, existing project environment
+  and `uv run --offline --locked --no-sync`. The same 53 native opt-in cases were
+  covered separately under the verified SDK.
+- Negative cases cover explicit true/absent fields, Boolean/DTO corruption,
+  optional presence, malformed/noncanonical payloads, schema fingerprint/type,
+  source bounds/hash mismatch, versions, request/session/owner/generation binding,
+  lifecycle invalidation, stale/revoked/future evidence and duplicate responses.
+  Network, clock, I/O and actual SDK request/write/order/send methods are trapped
+  during pure evaluation; result-to-permit/M1 conversion is rejected.
+- `ruff check .`: passed; `ruff format --check .`: 243 files already formatted;
+  `git diff --check`, relative links and exact five-file scope passed. No shared
+  code changed; unrelated full suites and earlier real-runtime verifiers were
+  not rerun. There is no claim of independent Astra acceptance.
+
+The prior funding/execution evaluators, M1, Scoped Acquisition, Wire, Bridge,
+SDK boundaries, Risk, Kill Switch, idempotency, Contract A/B and launchers remain
+unchanged. reqConfigProtoBuf is not added to any outbound allowlist;
+updateConfigProtoBuf/configuration writes and Read-Only changes remain forbidden.
+No Broker connection, query, order, account/private evidence, credentials or .env
+access. No new execution authority or financial readiness flag exists.
+
+Current-session H1 remains unresolved. A future separately authorized read-only
+TWS query (GET-only intent, not HTTP) requires independent code/acquisition audit,
+current Paper/account/TWS/configuration/ownership authentication, one bounded
+correlated request, preserved original physical bytes and timing, duplicate/error
+handling, currentness/revocation and disconnect/fencing. It must preserve Read-Only
+and no-write/no-order constraints and cannot infer funding from a disabled setting.
+D2/D4, fees, liabilities, external orders and real recovery remain unresolved.
+Ready for independent Astra High offline compatibility audit only.
+Paper Execution and Live Trading remain **NO-GO**.
+
 ## M1-SEC-01 approval expiry binding targeted remediation
 
 Base: `45eb6de45b6a4ef7aab38e44f15d9d12c25d0ac6`.
