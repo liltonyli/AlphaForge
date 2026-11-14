@@ -1,5 +1,51 @@
 # Progress
 
+## IBKR Paper Funding Evidence Decision Gate ADR (2026-11-13)
+
+Base: `df029263c249f0d26d4ee03ebbde929857581117`, verified against clean local
+`main` and local `origin/main`; remote freshness was not checked.
+Branch: `docs/ibkr-paper-funding-decision-gate`.
+Worktree: `/private/tmp/alphaforge-ibkr-funding-decision-gate`.
+Exact locally committed HEAD is supplied in the final delivery report rather
+than embedded in its own commit.
+
+Created [the decision-gate ADR](ADR_IBKR_PAPER_FUNDING_DECISION_GATE.md), recording
+the operator-reported independent verdicts: Paper identity feasibility
+**CONDITIONAL**; liability completeness **NOT ESTABLISHED**; fee upper-bound
+feasibility **NO-GO**; current positive simulated funding admission
+**NOT DEFENSIBLE**; Paper Execution **NO-GO**; Live Trading **NO-GO**.
+Separated official-source findings, existing implementation facts, reported audit
+conclusions and unresolved assumptions. Documented statement/publication cutoffs,
+unpublished liabilities/external orders, cash/buying-power/borrowing semantics,
+Fixed/Tiered applicability and all-fill fee bounds, corrections/partial fills,
+and current identity/permission authentication limits.
+
+The full latest independent decision report was not supplied or found in tracked
+documentation; the ADR attributes its verdicts to the operator's task brief
+rather than inventing an artifact path or claiming independent recovery. The
+earlier Astra High financial audit original is **not independently recoverable**.
+Report provenance remains an external documentation-review follow-up; no new
+independent acceptance is claimed. Public official pages were checked only to
+support references, without repeating feasibility research or accessing an account.
+
+Contract A/B and the current IBKR offline admission contract are unchanged. No
+positive funding permit or authorization flag changes. The possible future
+Paper-only bounded-risk architecture is an unapproved alternative requiring a
+separate proposal, explicit approval and independent review. Unknown identity,
+incomplete liabilities, unbounded applicable fees, unresolved external orders,
+stale evidence, uncertain ownership or incomplete recovery cannot authorize
+execution. Phase 1 scope and separate research/development budgets are unchanged;
+zero spending remains authorized.
+
+Documentation verification: reviewed the full two-file diff and contract/source
+references; `git diff --check` passed. A local documentation check verified
+relative file links, required verdict/STOP text, balanced code fences, whitespace
+and the exact two-file scope. Source/tests/configuration/lockfile are unchanged;
+unit tests and Ruff were not rerun for this Markdown-only change. No installation,
+Broker interaction, credential/private-evidence access, push, PR or merge was
+performed. Ready for documentation review with the report provenance gap stated;
+Paper Execution and Live Trading remain **NO-GO**.
+
 ## Native persistence F2/F3 targeted remediation (2026-11-13)
 
 Original Base: `8ab6f60577ebaf41048c218fea7432c5385781fe`.
