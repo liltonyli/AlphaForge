@@ -324,6 +324,23 @@ Intent and approval use the same private fsynced files and exact readback checks
 The final socket guard rechecks the installed issuer, unchanged root/history,
 retained exact intent/approval bytes, immutable scope, claimed receipt, lease and
 expiry **after** bounded OS probes and immediately before socket construction.
+H1-RG-01 remediation makes this the full existing `_ConfigBoundary._check_binding`
+check, reached through the exact bound `_RealBoundary`. Fresh samples must satisfy
+`issued_at <= now_utc < expires_at` and the consumed receipt's strict monotonic
+interval. UTC/monotonic elapsed disagreement must be <=250 ms; that tolerance
+does not extend either expiry or permit UTC before issuance. Current receipt,
+boundary, scope and lease identities must match, with no latched boundary failure.
+The same real-activation guard runs immediately before `socket.connect` and each
+`socket.send`, including API hello, bootstrap, config and short-write continuation.
+Legacy Handshake/Snapshot/controlled profiles retain their existing guards and
+permissions; the shared transport's additional activation hook grants no authority.
+Authorization failure latches the handoff and records fixed diagnostic codes;
+restored clocks cannot rearm it. Physical cleanup still runs without authorization.
+These are local checkpoints, not cross-system atomic authorization: a clock or
+external state can change after the last sample or during a blocking syscall.
+Previously sent bytes cannot be recalled. A failure between short writes stops
+the next send and retains incomplete-write evidence; it does not prove that the
+Broker received no prefix. No continuous future-clock protection is claimed.
 No acquired response, port number or DU prefix independently authenticates Paper.
 
 The policy pins one canonical private evidence root. Only the current exclusive

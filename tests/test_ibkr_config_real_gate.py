@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from test_ibkr_config_readback import isolated
 
+from alphaforge.ibkr import config_readback as readback
 from alphaforge.ibkr import config_readback_gate as g
 from alphaforge.ibkr import runtime_lease
 from alphaforge.ibkr.activation_gate import _RETAINED
@@ -941,3 +943,208 @@ def test_replaced_intent_fifo_is_rejected_without_blocking_socket(real_run):
     r = real_run.run(write_hook=fifo)
     assert r.error is None and not r.public["acquisition_complete"]
     assert not real_run.construction
+
+
+@pytest.fixture
+def dual_clock(real_run, monkeypatch):
+    """Deterministic samples; mutate only after the real initial checks succeed."""
+    clock = SimpleNamespace(after_probe=None, probes=0)
+
+    def start(adapter, approval, scope, lease):
+        clock.utc, clock.ns = scope.issued_at, scope.issued_ns
+        clock.adapter, clock.scope, clock.lease = adapter, scope, lease
+        replacement = SimpleNamespace(now=lambda tz: clock.utc)
+        for module in (g, readback, sys.modules[__name__]):
+            monkeypatch.setattr(module, "datetime", replacement)
+        monkeypatch.setattr(g, "monotonic_ns", lambda: clock.ns)
+        adapter._clock = lambda: clock.ns
+        return approval, scope
+
+    def move(utc_us, monotonic_ns=0):
+        clock.utc = clock.scope.issued_at + timedelta(microseconds=utc_us)
+        clock.ns = clock.scope.issued_ns + monotonic_ns
+
+    original = g._RealActivation.verify_local
+
+    def after_probe(activation):
+        original(activation)
+        clock.probes += 1
+        if clock.probes == 1 and clock.after_probe:
+            clock.after_probe(activation)
+
+    clock.move = move
+    real_run.state.start_hook = start
+    monkeypatch.setattr(g._RealActivation, "verify_local", after_probe)
+    return clock
+
+
+@pytest.mark.parametrize(
+    "utc_us,monotonic_ns,problem",
+    [
+        pytest.param(10_000_000, 0, "config_utc_expired_or_clock", id="utc-expiry-equality"),
+        pytest.param(11_000_000, 0, "config_utc_expired_or_clock", id="utc-past-expiry"),
+        pytest.param(-300_000, 0, "config_utc_expired_or_clock", id="utc-backwards"),
+        pytest.param(250_001, 0, "config_clock_divergence", id="elapsed-divergence"),
+        pytest.param(-1, 0, "config_utc_expired_or_clock", id="issuance-no-tolerance"),
+        pytest.param(
+            10_000_000, 9_750_000_000, "config_utc_expired_or_clock", id="expiry-no-tolerance"
+        ),
+        pytest.param(
+            9_750_000, 10_000_000_000, "handshake_approval_expired_or_clock", id="monotonic-expiry"
+        ),
+        pytest.param(1_000_000, 1_250_001_000, "config_clock_divergence", id="monotonic-ahead"),
+    ],
+)
+def test_h1_rg01_final_guard_rejects_fresh_invalid_clocks(
+    real_run, dual_clock, utc_us, monotonic_ns, problem
+):
+    dual_clock.after_probe = lambda activation: dual_clock.move(utc_us, monotonic_ns)
+
+    def recovered(adapter):
+        assert adapter._activation._failed
+        dual_clock.move(0)
+        with pytest.raises(ObservationError, match="authorization_terminal"):
+            adapter._activation.check_authorization()
+        with pytest.raises(ObservationError, match="socket_reuse"):
+            adapter._activation.open_socket()
+
+    real_run.state.after_start = recovered
+    r = real_run.run()
+    assert dual_clock.probes >= 1  # Cleanup may independently re-observe the local process.
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+    assert r.peer.endpoint is None and not r.peer.frames and not r.peer.received
+    assert r.adapter.test_receipt._used
+    with pytest.raises(ObservationError, match="reused"):
+        r.adapter.test_receipt._claim(
+            r.adapter._config,
+            r.adapter.generation,
+            dual_clock.ns,
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=r.adapter.test_scope.digest(),
+        )
+    for public in (r.public, json.loads((r.directory / "result.json").read_bytes())):
+        assert problem in public["problems"]
+        assert "real_config_authorization_rejected" in public["problems"]
+        assert all(public[name] is False for name in _FLAGS)
+        assert public["transport_closed"] and public["lease_released"]
+
+
+@pytest.mark.parametrize("monotonic_ns", [750_000_000, 1_000_000_000, 1_250_000_000])
+def test_h1_rg01_valid_and_exact_dual_clock_tolerance(real_run, dual_clock, monotonic_ns):
+    dual_clock.after_probe = lambda activation: dual_clock.move(1_000_000, monotonic_ns)
+    r = real_run.run()
+    assert r.error is None and r.public["acquisition_complete"]
+    assert r.construction_count == 1
+    assert [code for code, _ in r.peer.frames] == ["hello", 271, 308]
+    assert r.adapter.test_receipt._used and not r.adapter._activation._failed
+    assert all(r.public[name] is False for name in _FLAGS)
+
+
+@pytest.mark.parametrize("change", ["generation", "lease", "unused", "identity", "terminal"])
+def test_h1_rg01_post_probe_binding_or_terminal_failure(real_run, dual_clock, change):
+    def invalidate(activation):
+        if change == "generation":
+            activation._generation += 1
+        elif change == "lease":
+            activation._approval._expected_epoch = "fictional-stale-epoch"
+        elif change == "unused":
+            activation._approval._used = False
+        elif change == "identity":
+            from copy import copy
+
+            activation._boundary.approval = copy(activation._approval)
+        else:
+            activation._boundary.fail("fictional_terminal_failure")
+
+    dual_clock.after_probe = invalidate
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+    assert r.peer.endpoint is None and not r.peer.frames and not r.peer.received
+    assert "real_config_authorization_rejected" in r.public["problems"]
+    assert r.adapter._activation._failed
+
+
+@pytest.mark.parametrize("boundary", ["connect", "hello", "bootstrap", "config", "partial_config"])
+def test_h1_rg01_late_clock_change_stops_next_network_action(
+    real_run, dual_clock, monkeypatch, request, boundary
+):
+    fake = request.getfixturevalue("readback_fake_socket")
+    original_timeout, original_send, original_connect = fake.settimeout, fake.send, fake.connect
+    calls = {"connect": 0, "send": 0}
+    stopped_at = {}
+
+    def connect(peer, endpoint):
+        calls["connect"] += 1
+        return original_connect(peer, endpoint)
+
+    def send(peer, data):
+        calls["send"] += 1
+        return original_send(peer, data)
+
+    def settimeout(peer, timeout):
+        original_timeout(peer, timeout)
+        records = dual_clock.adapter._port.trace.records
+        writing = records and records[-1].direction == "write_begin"
+        hit = (
+            (boundary == "connect" and peer.endpoint is None)
+            or (boundary == "hello" and writing and records[-1].operation == "api_hello")
+            or (boundary == "bootstrap" and writing and records[-1].operation == "startApi")
+            or (boundary == "config" and writing and records[-1].operation == "reqConfigProtoBuf")
+            or (boundary == "partial_config" and len(peer.frames) == 2 and peer.received)
+        )
+        if hit and not stopped_at:
+            stopped_at.update(calls)
+            dual_clock.move(10_000_000)
+
+    monkeypatch.setattr(fake, "connect", connect)
+    monkeypatch.setattr(fake, "send", send)
+    monkeypatch.setattr(fake, "settimeout", settimeout)
+    r = real_run.run()
+    assert stopped_at and calls == stopped_at
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.construction_count == 1  # Constructed while the approval was valid.
+    assert r.adapter.test_receipt._used
+    assert "config_utc_expired_or_clock" in r.public["problems"]
+    assert (
+        "config_utc_expired_or_clock"
+        in json.loads((r.directory / "result.json").read_bytes())["problems"]
+    )
+    expected = {
+        "connect": [],
+        "hello": [],
+        "bootstrap": ["hello"],
+        "config": ["hello", 271],
+        "partial_config": ["hello", 271],
+    }
+    assert [code for code, _ in r.peer.frames] == expected[boundary]
+    assert len(r.peer.received) == (7 if boundary == "partial_config" else 0)
+    assert r.public["transport_closed"] and r.public["lease_released"]
+    assert all(r.public[name] is False for name in _FLAGS)
+
+
+def test_h1_rg01_failed_clock_and_uncertain_cleanup_retains_fence(real_run, dual_clock):
+    calls = []
+
+    def invalidate(activation):
+        lease = dual_clock.lease
+        dual_clock.adapter.test_original_release = lease.close
+
+        def uncertain():
+            calls.append("release")
+            raise OSError("Fictional uncertain lease release")
+
+        lease.close = uncertain
+        dual_clock.move(10_000_000)
+
+    dual_clock.after_probe = invalidate
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction and not r.peer.frames
+    assert r.public["transport_closed"] and not r.public["lease_released"]
+    assert calls == ["release"]
+    assert r.adapter in _RETAINED and dual_clock.lease._fd is not None
+    assert r.adapter.test_receipt._used
+    assert "config_utc_expired_or_clock" in r.public["problems"]
+    assert "real_config_cleanup_unproven" in r.public["problems"]

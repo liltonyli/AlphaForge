@@ -1,5 +1,163 @@
 # Progress
 
+## H1-RG-01 targeted remediation — pre-fix reproduction (2026-11-14)
+
+Verified clean worktree `/private/tmp/alphaforge-ibkr-h1-config-real-gate-v1`,
+branch `feature/ibkr-h1-config-real-gate-v1`, exact rejected HEAD
+`6cd8d1c82d2cbf02ec76a8fa3cce48cced17d8fa`, and ancestry from base
+`79e59dd1829e8fc4752aca71f6b56f539e63218e`. No production code was changed
+before reproduction. The rejected commit and earlier audit history are retained.
+
+Using the existing `real_run` fixture, pinned SDK 1052.1 and FakeSocket, an
+initially valid ten-second approval was consumed normally. Immediately after
+the final OS observation returned, UTC was changed with monotonic time fixed.
+All four pre-fix zero-construction assertions failed: UTC at expiry, UTC one
+second past expiry, UTC 300 ms before issuance, and UTC elapsed time 250.001 ms
+ahead of monotonic time each produced **1 construction, 1 connect, 1 API hello,
+0 config requests**. The receipt stayed consumed; later dispatch rejection
+produced INCOMPLETE diagnostic results. This confirms rejection occurred too late.
+
+Execution used isolated Python 3.12.16/protobuf 7.36.2, macOS Seatbelt network and
+credential-read denial, and Python socket audit denial. All identities, OS
+observations and evidence were fictional. The initial nested sandbox invocation
+could not apply Seatbelt; the successful run used the authorized outer execution
+path with Seatbelt still enforced. An initial pytest collection error was fixed
+by explicitly limiting its root/config scope. Neither is counted as test success.
+Temporary reproducer and logs are outside Git in `/private/tmp/alphaforge-h1-rg01`.
+
+This is local remediation authorization only. No issuer activation, actual
+Broker/configuration access, independent audit acceptance or Phase 2 approval
+is inferred. Paper Execution: NO-GO. Live Trading: NO-GO.
+
+### Completed local correction and verification (2026-11-14)
+
+The real activation now binds the exact `_RealBoundary`, checks its terminal
+state and receipt/scope/lease identities, and reuses the existing complete
+`_check_binding()` at the end of `check_authorization()`. Thus the post-probe
+socket guard samples both clocks afresh, checking strict UTC and monotonic
+expiry (equality rejects), the existing <=250 ms elapsed-time consistency rule,
+consumed approval, purpose, account/config/session/generation and owner/lease
+scope. The tolerance never extends expiry. No new clock policy or second
+authorization implementation was introduced. Failure latches `_failed` and
+persists a fixed authorization rejection plus the specific safe clock code.
+Restoring time cannot clear a failure or permit receipt/socket reuse.
+
+Inspection and additional pre-fix FakeSocket reproduction also demonstrated
+late connect, API hello, bootstrap, configuration and partial-write windows.
+The existing transport now calls the activation guard immediately before
+`socket.connect` and each `socket.send`, after timeout/evidence preparation.
+The base activation hook adds no permissions and preserves legacy behavior;
+only the distinct real config activation supplies the full extra validation.
+The correction does not introduce a second transport or alter native whitelists.
+
+Same original counterexamples before/after correction (monotonic held fixed):
+
+| UTC change after final OS probes | Before: construct / connect / hello / config | After: construct / connect / hello / config |
+| --- | --- | --- |
+| Exactly ten-second expiry | 1 / 1 / 1 / 0 | 0 / 0 / 0 / 0 |
+| One second beyond expiry | 1 / 1 / 1 / 0 | 0 / 0 / 0 / 0 |
+| 300 ms before issuance | 1 / 1 / 1 / 0 | 0 / 0 / 0 / 0 |
+| Elapsed disagreement +250.001 ms | 1 / 1 / 1 / 0 | 0 / 0 / 0 / 0 |
+
+The unchanged external reproducer passed all **9** assertions after correction
+(four original cases plus five late windows). Before correction the five late
+cases emitted respectively: hello; hello; hello+271; hello+271+308; hello+271+308.
+After correction they emitted respectively: no frames/no connect; no frames;
+hello only; hello+271 only; hello+271 plus a seven-byte incomplete config prefix.
+For those late injections socket construction occurred while authorization was
+still valid; no further connect/send occurred after rejection. No claim of
+zero previously authorized bytes is made. The original four final-guard failures
+construct no socket at all. Consumed receipts remain consumed and results remain
+INCOMPLETE with diagnostic evidence. No retry/rearming occurs.
+
+Added **22** deterministic `test_h1_rg01_*` cases to the existing `real_run`
+fixture suite: the four original counterexamples, issuance/expiry without skew
+grace, monotonic expiry equality, negative divergence, valid/exact +/-250 ms,
+post-probe generation/lease/consumed-state/receipt-identity/terminal failures,
+all five late boundaries, and uncertain lease cleanup after failed time checking.
+Tests assert no outbound calls after invalidation, persisted clock diagnostics,
+no authority, unreusable approvals/socket attempts, and conservative retained
+fences when cleanup cannot be proven. Existing one-shot 308/310, H1-RB-01,
+real/test isolation, default issuer, persistence and cleanup tests are retained.
+
+Actual verification, all synthetic tests under the same Seatbelt network and
+credential-read denial with fictional data (SDK verifiers also deny Python
+socket audit events):
+
+| Check | Actual result |
+| --- | --- |
+| Original and late external counterexamples | 9 passed, 0 skipped |
+| `verify_ibkr_config_real_gate.py` | 117 passed, 0 skipped (95 prior + 22 new) |
+| `verify_ibkr_config_readback.py` | 101 passed, 0 skipped |
+| `verify_ibkr_wire.py` | 30 passed |
+| `verify_ibkr_wire.py --handshake-only` | 21 passed |
+| `verify_ibkr_scoped.py` | 19 passed |
+| `verify_ibkr_activation_gate.py` | 13 passed |
+| `verify_ibkr_config_evidence.py` | 73 passed, 0 skipped |
+| Direct affected pytest selection below | 311 passed, 53 explicit SDK skips, 2 warnings |
+| `uv run --offline --locked --no-sync ruff check .` | Passed |
+| `uv run --offline --locked --no-sync ruff format --check .` | Passed, 251 files |
+| `git diff --check` | Passed |
+
+The direct selection was `tests/test_ibkr_{wire,io_ordering,handshake,activation_gate,
+scoped_activation,runtime_lease,scoped_acquisition,bootstrap,runtime,config_evidence}.py`
+(shell brace expansion). SDK skips are not PASS; the opt-in config-evidence
+verifier exercised those fixtures. The two warnings were existing NumPy timedelta
+deprecation and the synthetic lease test's fork-from-threaded-process warning.
+No unrelated 6,188-test full-suite rerun was performed.
+
+SDK commands used the common prefix:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-real-gate-offline.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  ALPHAFORGE_DENIED_CANARY=/private/tmp/alphaforge-readback-denied-canary \
+  /Users/tonyli/Desktop/AlphaForge/AlphaForge/.venv/bin/python -I \
+  tools/verify_ibkr_config_real_gate.py \
+  --sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+```
+
+Substitute each listed verifier, retaining `--handshake-only` for Handshake.
+The direct pytest run used `uv run --offline --locked --no-sync pytest -q` under
+the same OS profile with `PYTHONPATH=src`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`,
+`UV_PROJECT_ENVIRONMENT=/Users/tonyli/Desktop/AlphaForge/AlphaForge/.venv` and
+`UV_CACHE_DIR=/private/tmp/alphaforge-h1-rg01/uv-cache`. Existing environment reuse
+avoids installation or spending. Python 3.12.16, protobuf 7.36.2; pytest 9.2.0
+and Ruff 0.17.4 were checked against the unchanged committed `uv.lock`.
+Lock SHA-256: `5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+Logs/reproducer/profile/canary/generated evidence remain outside Git.
+
+During verification the first full focused invocation lacked the required
+fictional-canary environment variable; it was rerun with the variable supplied.
+An initial new-test assertion incorrectly excluded the existing cleanup OS
+observation; it was corrected without production changes. Late-boundary injector
+development also needed an empty-trace guard before selecting actual writes.
+Initial Ruff-via-uv attempts could not write the default cache; the writable
+temporary cache resolved this. These intermediate failures are not counted as
+successful verification; final results above are actual completed runs.
+
+Changed files only: `src/alphaforge/ibkr/config_readback_gate.py`,
+`src/alphaforge/ibkr/wire_transport.py`, `tests/test_ibkr_config_real_gate.py`,
+`docs/IBKR_H1_CONFIG_READBACK_V1.md`, `docs/PROGRESS.md`. No dependency, SDK pin,
+Risk Engine, Kill Switch, Contract A/B, native whitelist or permission change.
+`_APPROVED_ISSUER` remains `None`; no real issuer was installed or activated.
+All reports retain funding_admitted=false, execution_authorized=false,
+trading_authorized=false, authenticated=false and h1_admitted=false.
+Prior operator-reported independent PASS findings for unchanged boundaries and
+their original scope remain historical evidence, not approval of this revision.
+
+Remaining limitations: a check and an OS syscall are not cross-system atomic;
+clocks or external state can change after sampling or during a blocking call.
+Already sent bytes cannot be recalled. Filesystem/OS delays are not hard real
+time. This fix guarantees rejection at the exercised local checkpoints, not
+continuous protection from arbitrary future clock changes or Broker identity.
+Actual process/host/Broker behavior was not exercised. Independent Astra High
+targeted re-audit is ready but **pending**; no independent PASS is claimed.
+The new commit is local, directly on the rejected parent, with exact HEAD in the
+handoff. No push/PR/merge, actual configuration read/write, TWS connection,
+credential/private account access or Paper/Live order occurred.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Proposed real-capable H1 config gate and launcher V1 — local/offline only
 
 Base: `79e59dd1829e8fc4752aca71f6b56f539e63218e`, verified against clean main and

@@ -408,29 +408,63 @@ class _RealActivation(_Activation):
         self._claimed = self._opened = False
         self._lock = RLock()
         self._approval = self._lease = None
+        self._boundary: _RealBoundary | None = None
+        self._failed = False
 
     @property
     def controlled_test(self) -> bool:
         return False
 
-    def bind(self, approval: "_RealApproval", lease: LocalClientLease) -> None:
+    def bind(
+        self, approval: "_RealApproval", lease: LocalClientLease, boundary: "_RealBoundary"
+    ) -> None:
         require(
             self._approval is None
             and type(approval) is _RealApproval
+            and type(boundary) is _RealBoundary
             and self._claimed
             and approval._used,
             "real_config_handoff_binding",
         )
         self._approval, self._lease = approval, lease
+        self._boundary = boundary
         self.check_authorization()
 
     def check_authorization(self) -> None:
+        try:
+            self._check_authorization()
+        except BaseException as exc:
+            self._failed = True  # Clock recovery never rearms a rejected handoff.
+            if self._boundary is not None:
+                self._boundary.fail("real_config_authorization_rejected")
+                # Only fixed local findings enter public/persisted diagnostics.
+                if type(exc) is ObservationError and str(exc) in {
+                    "config_utc_expired_or_clock",
+                    "config_clock_divergence",
+                    "handshake_approval_expired_or_clock",
+                }:
+                    self._boundary.fail(str(exc))
+            raise
+
+    def _check_authorization(self) -> None:
+        require(
+            not self._failed
+            and self._boundary is not None
+            and not self._boundary.violated
+            and not self._boundary.closing
+            and not self._boundary.closed,
+            "real_config_authorization_terminal",
+        )
         _reviewed(self.issuer)
         _clean_root(
             self.issuer, Path(self.scope.evidence_directory), self.evidence, self.scope.attempt_id
         )
         require(
             type(self._approval) is _RealApproval
+            and self._claimed
+            and self._boundary.approval is self._approval
+            and self._boundary.scope is self.scope
+            and self._boundary.lease is self._lease
             and self._purpose == self._approval._purpose == self.scope.purpose == PURPOSE
             and self._scope == self._approval._scope == self.scope.config_sha256
             and self._generation == self._approval._generation == self.scope.generation
@@ -455,6 +489,10 @@ class _RealActivation(_Activation):
         _verify_persisted(self.evidence, "approval.json", self.approval_record)
         self.claims.validate(datetime.now(UTC))
         self._approval._check(self._lease, monotonic_ns())
+        # Reuse the COMPLETE binding/dual-clock guard with fresh samples, after
+        # evidence/OS work and before construction, connect or each socket send.
+        # Its strict UTC/monotonic expiry is never extended by the 250 ms skew.
+        self._boundary._check_binding()
 
     def verify_local(self) -> None:
         _reviewed(self.issuer)
@@ -488,7 +526,7 @@ class _RealBoundary(_ConfigBoundary):
             type(self.activation) is _RealActivation and type(self.approval) is _RealApproval,
             "real_config_boundary_types",
         )
-        self.activation.bind(self.approval, self.lease)
+        self.activation.bind(self.approval, self.lease, self)
 
     def _check(self) -> None:
         require(
@@ -496,7 +534,6 @@ class _RealBoundary(_ConfigBoundary):
             "real_config_transport_kind",
         )
         self.activation.check_authorization()
-        self._check_binding()  # Same exact scope, deadline, lease and byte rules.
 
     def invoke(self, operation: str, args: tuple = ()) -> None:
         try:
