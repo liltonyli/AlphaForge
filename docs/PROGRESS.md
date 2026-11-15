@@ -1,5 +1,156 @@
 # Progress
 
+## PR #61 integration after PaperCoordinator PR #62 (2026-11-15)
+
+Integrated main `9f5f8ecddaef31bcda319722d6e5724eade46d0d` into the existing
+`feature/ibkr-h1-config-real-gate-v1` worktree, starting from audited H1 HEAD
+`35dd116c3d2bca332507b1e669556b2873c39e4c`. Both exact remote refs and the clean
+worktree were verified before the normal merge. The sole actual conflict was
+`docs/PROGRESS.md`: both branches prepended historical entries. Both complete
+added blocks and their common historical tail are retained byte-for-byte.
+There was no Python conflict or manually edited production code. The local
+merge commit retains both parents and all prior H1 and PR #62 history.
+
+Identity checks compared all tracked `src/alphaforge/ibkr/` and `tools/` files,
+plus `tests/test_ibkr_config_real_gate.py`, `uv.lock` and `pyproject.toml`, to the
+audited H1 commit: all 41 files match byte-for-byte. The PaperCoordinator source,
+new refresh/close tests and contract document match new main byte-for-byte.
+The existing locked Python environment has the same committed `uv.lock`; no
+installation, download or lockfile change was needed. Python 3.12.16, pytest
+9.2.0, Ruff 0.17.4 and protobuf 7.36.2 were used.
+
+Actual integration verification on the combined worktree:
+
+- Original `test_concurrent_close_waits_for_own_query_not_other_attachment` plus
+  `test_coordination_refresh_close.py`: **13 passed**, 2 warnings, 0.54s.
+- Direct PaperCoordinator regression: **692 passed**, 2 warnings, 50.01s.
+  Files: `test_{transport_attachment_lifecycle,http_coordination,coordination,
+  coordination_refresh_close,owner_session,owner_session_safety,
+  durable_execution,pinned_execution,http_response_slots,http_response_snapshots}.py`.
+- Pinned SDK/FakeSocket `verify_ibkr_config_real_gate.py`: **128 passed**, 2.70s.
+- Pinned SDK/FakeSocket `verify_ibkr_config_readback.py`: **101 passed**, 2.25s.
+- Direct H1 Wire/IO-ordering/Handshake/Activation/Scoped/lease/bootstrap/runtime
+  regression: **291 passed**, 1 warning, 2.38s. Files:
+  `test_ibkr_{wire,io_ordering,handshake,activation_gate,scoped_activation,
+  runtime_lease,scoped_acquisition,bootstrap,runtime}.py`.
+- Ruff lint and formatting passed (253 files); merge diff whitespace checks
+  passed. No unrelated complete suite was rerun. Warnings concern existing NumPy
+  timedelta and synthetic fork-from-threaded-process deprecations.
+
+All test commands used `sandbox-exec`, an empty environment, Python `-I`,
+disabled pytest plugin autoload, no pytest cache and no bytecode writes. The
+runner checked OS socket and fictional-file denial before adding Python socket
+audit denial, asserted that loaded H1 and coordinator sources came from this
+worktree, and installed a 180-second watchdog. Local SDK 1052.1 fixtures use
+FakeSocket; no real issuer, TWS, Broker, credentials or private Broker evidence
+were accessed. Initial H1 verifier runs failed because the launcher omitted
+`ALPHAFORGE_DENIED_CANARY` (31 and 67 tests passed before their respective setup
+failure). Supplying the existing fictional denied-canary path resolved both;
+no product code or assertions were changed. The outer execution sandbox initially
+prevented Seatbelt startup; subsequent runs explicitly applied Seatbelt from the
+permitted execution context. These setup failures are not product regressions.
+
+Runner, OS profile, exact file hashes and complete fresh logs are retained outside
+Git in `/private/tmp/alphaforge-pr61-core-integration`. The runner's `pytest`
+mode accepts the selections above; its `tool` mode accepts the verifier path and
+`--sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'`.
+Use `ALPHAFORGE_DENIED_CANARY=/private/tmp/alphaforge-readback-denied-canary`
+with the retained `offline.sb` and the existing locked Python environment.
+
+This is developer integration verification, not independent acceptance of the
+new merge commit. Independent targeted integration review remains required before
+an update to PR #61 is authorized. Historical audit-pending entries are preserved;
+the operator's prior acceptance applies to the previous audited candidates.
+No push, PR creation/update, GitHub merge, auto-merge, history rewrite, execution
+permission change, real connection/order or spending occurred. Only the local
+feature-branch merge commit is authorized here.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
+## PaperCoordinator concurrent refresh/close contract remediation V1
+
+Base/latest remote main verified before development:
+`79e59dd1829e8fc4752aca71f6b56f539e63218e`.
+Branch/worktree: `fix/paper-coordinator-refresh-close-v1` /
+`/private/tmp/alphaforge-paper-refresh-close-v1`.
+The operator authorized local implementation, synthetic verification, docs and
+local commit only. Main, PR #61 and its audited H1 files, existing worktrees and
+stashes are preserved. No push, PR creation, merge, real Broker operation,
+credential/private-evidence access, paid service or spending occurred.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
+Root cause: `_operation()` returned from a durably completed core refresh before
+reacquiring W in `inspect()`. Writer close could acquire W in that gap and set
+closed/not-ready, making the completed query's report INDETERMINATE. Another
+same-core query could also replace the first operation's result before inspection.
+The only production change retains the existing per-core reentrant W in public
+`refresh()` through the existing report/error construction. Successful DONE and
+its report now share W; actual writer close follows the snapshot if refresh wins.
+HTTP ACTIVE-to-CLOSING admission still runs under M before waiting for W, and
+only already selected inflight work may finish. No locks, global serialization,
+report overrides, evidence synthesis, journal/recovery changes or authority are
+introduced. `_operation()` and Stop-before-W control paths remain unchanged.
+
+Actual before/after evidence (fictional inputs, OS network/credential denial):
+
+| Case | Base observation | Corrected observation |
+| --- | --- | --- |
+| Original unchanged lifecycle test, isolated | 1 passed; one scheduling sample is not proof of correctness | Passed in focused and related regressions |
+| Original auditor close-first harness, 3 repeats before production edit | 0 passed / 3 failed: action ACCEPTED, BROKER_CONFIRMED, two HTTP evidence records; report INDETERMINATE after close | Old forced schedule excluded by W; the same-boundary nonblocking W-probe tests below pass |
+| Original auditor report-first harness | 3/3 passed, COMPLETED | 3/3 passed, COMPLETED |
+| A: close competes at action/report gap, fake + HTTP | Both deterministically failed with INDETERMINATE | Both COMPLETED, snapshot before writer close |
+| B/C: own close pending during query; other attachment closes | Other attachment closed independently; accepted report exposed the race in the initial run, passed in another schedule | Own close waits through snapshot; other close finishes; accepted evidence retained |
+| D: writer close owns W before query | Passed: query blocked/failed closed, no new HTTP request | Same; no deadlock or new request |
+| E: timeout/404 missing evidence while close pending | INDETERMINATE, UNCERTAIN, no known lifecycle, full reservation | Same; no promoted success, reopen remains conservative |
+| DONE persistence failure while close pending | ERROR, no certified result, full reservation | Same; durable BROKER evidence survives reopen, Stop/fresh-account gates remain |
+| Kill/revoke/owner/context during refresh | All four set Stop before W became available | Same; no additional SUBMIT or authority |
+| Second same-core query at first report boundary | Deterministically overwrote first report with INDETERMINATE | First COMPLETED/ACCEPTED; second INDETERMINATE/UNCERTAIN |
+
+Before changing production, the calibrated 11-test focused baseline was
+**2 failed / 9 passed**, 0.66s. Test-authoring calibration corrected new fixture
+assumptions: unknown evidence has lifecycle `None` (not an invented UNKNOWN
+transition), and idempotent dispatch may return prior evidence while emitting
+nothing. No pre-existing assertion was edited or relaxed. The original COMPLETED
+assertion and test file are byte-identical to Base. A later complete 12-test
+matrix against unchanged main/Base source yielded **3 failed / 9 passed**, 0.50s;
+the added failure demonstrates same-core query/report state substitution.
+
+Actual verification:
+
+- Initial corrected focused run: **12 passed**, 3 warnings, 0.93s (11 new cases
+  plus the original failing test).
+- Directly affected regression: **692 passed**, 3 warnings, 58.01s, using the
+  independent worktree's Python 3.12.16 environment synchronized from `uv.lock`.
+  Selection: transport attachment lifecycle, HTTP coordination, coordination,
+  new refresh/close tests, owner session, owner-session safety, durable execution,
+  pinned execution, HTTP response slots and response snapshots. These exercise
+  shared-core lock/ownership, Stop, persistence and recovery effects. The
+  unrelated 6,188-test suite was not run.
+- Original unchanged test via unchanged auditor harness: normal scheduling
+  **200/200 passed** (5.160s); 1-microsecond switching **200/200 passed** (5.167s).
+  Counts are read from harness JSON, not its always-zero process exit status.
+  Stress supplements deterministic evidence and does not replace it.
+- `uv sync --locked --offline` succeeded from the existing default cache without
+  downloads. An initial isolated empty-cache attempt lacked matplotlib; this
+  setup issue was resolved using existing cached packages, with no network.
+- Final focused run with source assertion and process watchdog: **13 passed**,
+  2 warnings, 0.52s (all 12 new cases plus the original assertion).
+- `uv run --offline --no-sync ruff check .` and formatting check passed
+  (249 files reported by Ruff); diff whitespace and documentation links passed.
+  Warnings are existing exchange-calendars/NumPy timedelta deprecations.
+
+The OS runner verified denial with a fictional file canary and loopback bind,
+then installed Python socket audit denial; environment and pytest plugin loading
+were isolated. Test artifacts/logs remain outside Git at
+`/private/tmp/alphaforge-refresh-close-verification`. The final focused runner
+also checks the imported source path and has a 120-second process watchdog.
+See [the contract and reproduction notes](PAPER_COORDINATOR_REFRESH_CLOSE_V1.md)
+for exact linearization points, lock ordering and original harness constraints.
+
+Independent Astra High audit is ready to be requested after the local commit;
+no audit approval is claimed. Remaining limitations: only exercised synthetic
+interleavings are established; reports remain historical, not live permission;
+real Broker state, cross-process timing and execution readiness are not proved.
+
 ## H1-RG-01 final monotonic sample — pre-fix reproduction (2026-11-14)
 
 Verified clean `feature/ibkr-h1-config-real-gate-v1` in its existing worktree,
