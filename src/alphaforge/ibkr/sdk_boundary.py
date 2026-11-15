@@ -48,6 +48,9 @@ class OfflineSDKBoundary:
     socket boundary is a different implementation requiring separate approval.
     """
 
+    _signatures = SIGNATURES
+    _message_ids = MESSAGE_IDS
+
     def __init__(
         self,
         client_type: type,
@@ -63,7 +66,7 @@ class OfflineSDKBoundary:
             type(server_version) is int and 67 <= server_version <= 214,
             "unsupported_offline_server_version",
         )
-        for name, fields in SIGNATURES.items():
+        for name, fields in self._signatures.items():
             method = getattr(client_type, name, None)
             require(
                 callable(method)
@@ -84,7 +87,7 @@ class OfflineSDKBoundary:
         self._invoked: set[str] = set()
         self._frames: list[SDKFrame] = []
         self._bytes = 0
-        self._methods = {name: getattr(client_type, name) for name in SIGNATURES}
+        self._methods = {name: getattr(client_type, name) for name in self._signatures}
         self._constructing = True
 
         def deny(_client, *args, **kwargs):
@@ -100,7 +103,7 @@ class OfflineSDKBoundary:
 
         def helper(original):
             def guarded(client, *args, **kwargs):
-                if not self._constructing and self._active not in SIGNATURES:
+                if not self._constructing and self._active not in self._signatures:
                     self._deny("sdk_method_forbidden")
                 return original(client, *args, **kwargs)
 
@@ -116,7 +119,7 @@ class OfflineSDKBoundary:
             original = getattr(client_type, name, None)
             if callable(original):
                 overrides[name] = helper(original)
-        for name in MESSAGE_IDS:
+        for name in self._message_ids:
             proto = name + "ProtoBuf"
             method = getattr(client_type, proto, None)
             if callable(method):
@@ -157,14 +160,14 @@ class OfflineSDKBoundary:
 
     def _capture(self, message_id: int, payload: str | bytes, protobuf: bool) -> None:
         self._lease.check()
-        if self._closed or self._violation or self._active not in MESSAGE_IDS:
+        if self._closed or self._violation or self._active not in self._message_ids:
             self._deny("outbound_operation_denied")
         if self._active not in {"cancelAccountSummary", "cancelPositions"}:
             now = self._clock()
             if type(now) is not int or now < self._last_time or now >= self._deadline:
                 self._deny("outbound_deadline_or_clock")
             self._last_time = now
-        expected = MESSAGE_IDS[self._active] + (200 if protobuf else 0)
+        expected = self._message_ids[self._active] + (200 if protobuf else 0)
         # Official classic OUT constants are IntEnum; protobuf ID addition is int.
         if (
             not (type(message_id) is int or isinstance(message_id, IntEnum))
@@ -194,7 +197,7 @@ class OfflineSDKBoundary:
         self._lease.check()
         if (
             type(operation) is not str
-            or operation not in MESSAGE_IDS
+            or operation not in self._message_ids
             or self._closed
             or self._violation
             or self._active is not None

@@ -1,5 +1,166 @@
 # Progress
 
+## H1-RB-01 — targeted evidence-loss remediation
+
+Base: `a86f58d694420374b030024dc1946ba0a22c9711`.
+Rejected parent: `b63957ca863f01c2cdad672ecbaeec8b3ec16e55`.
+Branch/worktree remain `feature/ibkr-h1-config-readback-once-v1` /
+`/private/tmp/alphaforge-ibkr-h1-config-readback-once-v1`.
+A new local remediation commit preserves the rejected candidate and audit history;
+exact new HEAD is supplied in the handoff. No rebase/reset/history rewrite, push,
+PR or merge. Main, unrelated worktrees/stashes and private evidence are preserved.
+
+The operator-reported independent MEDIUM finding H1-RB-01 was reproduced before
+production changes using pinned SDK 1052.1 and the existing fictional FakeSocket:
+
+- A, max_events=6 only: Bridge retained six captures and dropped native close,
+  recording event_bound_evidence_loss. Adapter, raw cleanup, public output and
+  reopened result.json incorrectly reported OBSERVED, acquisition_complete=true,
+  native_close_seen=true and problems=[].
+- B, record_bytes=256/total_bytes=400: first six callback sources occupied exactly
+  400 bytes; close was retained with empty source and
+  source_bound_or_unsupported_evidence_loss. The same persisted success survived.
+  Initial reproduction kept the original harness timeout; an additional isolated
+  recheck of the immutable rejected Git object confirmed the literal Limits
+  default timeout too. The final regression uses Limits(record_bytes=256,
+  total_bytes=400) without changing its timeout default.
+- Repaired A/B: status=INCOMPLETE, acquisition_complete=false,
+  native_close_seen=false, observation=UNKNOWN. Both retain the exact Bridge loss
+  code in adapter/raw/result diagnostics. Physical closure, reader stop and lease
+  release remain true. Configuration consistency alone remains
+  CONSISTENT_UNVERIFIED and cannot override missing acquisition/close evidence.
+
+Changes are limited to config_readback.py, its focused tests, the
+[readback contract](IBKR_H1_CONFIG_READBACK_V1.md) and this progress entry.
+No shared Bridge, Wire, SDK, transport, approval, lease or execution code changed.
+The adapter now checks Bridge observations throughout receive/inspect/poll/final
+publication, latches all relevant failures, verifies exact retained callback
+append/provenance and frozen capture sequence, and accepts native close only from
+actual intact retained evidence. Evidence restoration/repeated polling cannot
+clear a failure. Expected financial reducer INCOMPLETE/unsupported ConfigResponse
+is distinguished narrowly from evidence loss. Default bounds are unchanged.
+
+Raw evidence preserves Bridge diagnostics and labels cleanup as a pre-publication
+candidate. Existing PrivateEvidence writes are followed by owned-file byte/mode
+readback verification; final reports are refreshed and checked across publication.
+Persistence failure latches failure and returns no success. A failed publication's
+result.json, if present, is preserved as result.unacknowledged.json, never accepted
+as a final result. No overwrite, new store, Broker/file atomicity claim or automatic
+retry is introduced. Quarantine failure is a fixed recovery STOP diagnostic.
+
+Actual verification under OS network/credential-access denial and pinned sources:
+
+- Original A/B pre-fix reproduction: 2 passed (asserting the rejected successes),
+  0.53s; exact-default Limits/rejected-object recheck: 2 passed, 0.10s.
+- Original A/B after correction: 2 passed (asserting persisted failures), 0.11s.
+- Final SDK/FakeSocket focused suite: **101 passed** (previous 86 cases plus
+  15 targeted regression cases). Python socket audit denial remains active; only
+  the existing fictional canary tests OS file denial, never credential reads.
+- Directly affected readback/Bridge/Wire/Runtime/Handshake/lease/config-evidence
+  unit regression: **275 passed, 152 explicit SDK skips, 2 warnings**, 1.81s.
+  Skips are not compatibility PASS. Actual pinned SDK Wire cleanup regression:
+  **30 passed**, 2.471s.
+- Ruff check, formatting check (247 files), diff whitespace and documentation
+  link checks passed. The unrelated 6,162-test full suite was deliberately not repeated:
+  no shared boundary implementation changed in this targeted remediation.
+
+The reported previous independent PASS areas (purpose isolation, one request,
+308/310 compatibility, Handshake/Snapshot separation, replay/reconnect protection,
+privacy and authorization isolation) remain unchanged; developer regressions do
+not substitute for independent acceptance. **Astra High targeted re-audit pending**.
+All reports retain funding_admitted=false, execution_authorized=false,
+trading_authorized=false, authenticated=false and h1_admitted=false. Real acquisition
+remains disabled/unapproved. Current Paper identity and actual H1 configuration,
+D2/D4, liabilities/fees, ownership and real recovery remain unresolved. Risk,
+Kill Switch, idempotency, Contract A/B and existing funding semantics are unchanged.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
+## H1 single-use configuration readback V1 — offline only
+
+Base: `a86f58d694420374b030024dc1946ba0a22c9711`, verified against clean main and
+freshly fetched origin/main before development. Branch:
+`feature/ibkr-h1-config-readback-once-v1`. Worktree:
+`/private/tmp/alphaforge-ibkr-h1-config-readback-once-v1`.
+Exact local committed HEAD is supplied in the handoff. Main, other worktrees,
+stashes and prior audited history are preserved. Local commit only; no push,
+PR, merge, TWS connection, Broker request, settings change or order.
+
+Added [the single-use readback contract](IBKR_H1_CONFIG_READBACK_V1.md),
+[config_readback.py](../src/alphaforge/ibkr/config_readback.py), focused fictional
+tests and an opt-in pinned SDK verifier. Inspected and reused Activation Gate/IO,
+Handshake receipt, exclusive lease, Scoped Acquisition conventions, Collector,
+Runtime, Wire/FramedConnection, Callback Bridge, SDK staging and PR #59's
+unchanged config_evidence verifier. No second transport, SDK decoder, collector,
+financial ledger or permission framework was introduced.
+
+The distinct `config_readback_once` purpose requires a controlled test factory
+at construction and socket creation. Production activation remains disabled;
+there is no real configuration launcher. Its subclass-only SDK profile permits
+one startApi and one exact reqConfigProtoBuf, plus physical close. The shared
+SDK profile seam leaves existing Handshake/Snapshot/default request dictionaries
+and launchers unchanged. Actual pinned SDK 1052.1 verification confirms
+OUT.REQ_CONFIG=108 / wire 308, IN.CONFIG_RESPONSE=110 / wire 310, optional reqId
+encoding and server support 219–226. One exact expected negotiated version is
+approved; mismatch rejects before config dispatch. No Classic fallback, write,
+account/order/market query, automatic retry or reconnect is permitted.
+
+Versioned bounded scope binds attempt/approval identity, endpoint/account/client,
+owner/lease, TWS instance/build, session/generation/configuration version, SDK
+pins, reqId/full request-byte hash, expiry and private evidence directory.
+Durable intent/approval precede fake socket creation. Existing receipt consumption
+is one-shot even on rejected/malformed scope. Full acquisition/review budget is
+<=10s, connect <=2s; expiry equality and UTC/monotonic divergence reject. Existing
+private exclusive files retain raw original callback/payload provenance and
+cleanup state. Failed physical close or unresolved reader retains lease and the
+shared retained-run fence. No atomic file/network transaction is claimed.
+
+Explicit present false may yield a complete CONSISTENT_UNVERIFIED synthetic
+observation; true is a complete negative observation with BLOCKED validation.
+Missing Boolean presence remains UNKNOWN. Wrong/duplicate reqId, unsolicited,
+partial, duplicate/conflicting, malformed, tampered or unknown-field responses,
+stale scope, wrong owner/generation/lease and uncertain shutdown fail closed.
+The Collector's financial snapshot semantics remain unchanged: configuration
+capture uses its existing Bridge after the handshake prefix, without financial
+projection. Every output retains funding_admitted=false, execution_authorized=false,
+trading_authorized=false, authenticated=false and h1_admitted=false. No M1 permit
+or authentic human/Broker approval proof is produced.
+
+Actual verification in the locked Python 3.12.16 / protobuf 7.36.2 environment:
+
+- Final opt-in SDK/FakeSocket readback suite: **86 passed** (1.90s), including
+  exact 308/310 native bytes, optional presence, supported/unsupported versions,
+  bad/duplicate responses, original-source tampering, cross-purpose approval,
+  scope/time/reuse mutations, partial writes, no response, clock/generation/lease
+  changes, failed closure, unresolved worker, durable-write denial and no authority.
+- Existing pinned SDK regressions: Wire **30 passed**; Handshake via Wire's
+  `--handshake-only` entry **21 passed**; Scoped Acquisition **19 passed**;
+  memory Runtime **7 passed**; PR #59 config evidence **73 passed**.
+- Full regression after the shared boundary changes: **6162 passed, 132 SDK skips,
+  2528 warnings**, 171.87s. SDK skips are not PASS; actual SDK checks ran separately.
+  The final five malformed-scope/current-generation-close regression cases and
+  their local safeguards were then verified by the 86-case SDK run and affected
+  boundary suite: **224 passed, 137 SDK skips, 2 warnings**, 2.60s. No unrelated
+  full-suite repeat was needed for those local changes.
+- All test runs above used macOS `sandbox-exec` denying network and private
+  credential roots; the focused verifier also denied Python socket audit events.
+  A fictional denied file canary tested OS file denial without reading credentials.
+- Ruff check and format check passed (247 files); documentation links, request
+  descriptor pin and diff whitespace checks passed. Only source, tests, verifier
+  and the two documents are included; SDK copies, synthetic evidence, profiles,
+  canary, caches and credentials remain outside the Git diff.
+
+Offline implementation and developer verification are complete; independent
+Astra High code/security audit is **pending**, with no audit acceptance claimed.
+Real acquisition requires separate design/audit/operator authorization and current
+Paper/TWS identity, owner/lease, SDK/configuration, timing/provenance and recovery
+proof. Actual H1 has not been observed; current Paper identity is not independently
+established. Financial trust remains PROPOSED / NOT ACCEPTED; D2/D4, liability/fee
+completeness, external orders, ownership and real recovery remain unresolved.
+Contract A/B, IBKR funding admission, M1 exposure, Risk, Kill Switch, idempotency
+and Fake-only execution protections are unchanged. V1.0 remains explicit per-order
+human approval; automation is only an optional future enhancement, version and
+timeline TBD. **Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Offline H1 TWS configuration evidence compatibility V1
 
 Base: `5446ac81c22674da02d63de13f475c5208b1c5e0`, verified against clean main and
