@@ -166,6 +166,7 @@ class ReadbackReport:
     lease_released: bool
     reader_stopped: bool
     native_close_seen: bool
+    provenance: str = "SYNTHETIC_UNAUTHENTICATED"
 
     @property
     def funding_admitted(self) -> bool:
@@ -205,7 +206,7 @@ class ReadbackReport:
             "lease_released": self.lease_released,
             "reader_stopped": self.reader_stopped,
             "native_close_seen": self.native_close_seen,
-            "provenance": "SYNTHETIC_UNAUTHENTICATED",
+            "provenance": self.provenance,
             "paper_identity": "UNKNOWN",
             **_FLAGS,
         }
@@ -225,9 +226,12 @@ class _ConfigBoundary(_WireBoundary):
         self.cleanup_deadline = self.deadline + 250_000_000
 
     def _check(self) -> None:
+        require(self.activation.controlled_test, "config_approval_binding")
+        self._check_binding()
+
+    def _check_binding(self) -> None:
         require(
-            self.activation.controlled_test
-            and self.activation._purpose == self.approval._purpose == PURPOSE
+            self.activation._purpose == self.approval._purpose == PURPOSE
             and self.activation is self.approval._activation
             and self.activation._scope
             == self.approval._scope
@@ -319,6 +323,10 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
     """Inert by default; only the offline, exact-purpose single-use handoff exists."""
 
     _activation_purpose = PURPOSE
+    _approval_type = _HandshakeApproval
+    _scope_type = ReadbackScope
+    _source_kind = e.SourceKind.SYNTHETIC
+    _source_reference = "controlled-fake-wire"
 
     def __init__(
         self,
@@ -356,12 +364,12 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
     ) -> None:
         with self._lock:
             require(
-                type(approval) is _HandshakeApproval and self._approval is None,
+                type(approval) is self._approval_type and self._approval is None,
                 "config_exact_approval_required",
             )
             # Consume before scope/lease validation: a rejected attempt cannot retry.
             try:
-                digest = scope.digest() if type(scope) is ReadbackScope else None
+                digest = scope.digest() if type(scope) is self._scope_type else None
             except (ValueError, TypeError, AttributeError, OverflowError):
                 digest = None
             approval._claim(
@@ -372,7 +380,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 purpose_scope_sha256=digest,
             )
             require(
-                type(scope) is ReadbackScope and type(reserved_lease) is LocalClientLease,
+                type(scope) is self._scope_type and type(reserved_lease) is LocalClientLease,
                 "config_scope_required",
             )
             scope.validate(self, reserved_lease)
@@ -388,7 +396,10 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 approval,
                 reserved_lease,
             )
-            PaperReadOnlyWireAdapter._start_with_activation(self, approval._activation)
+            self._activate_approved(approval._activation)
+
+    def _activate_approved(self, activation) -> None:
+        PaperReadOnlyWireAdapter._start_with_activation(self, activation)
 
     def _acquire_lease(self) -> LocalClientLease:
         require(self._reserved_lease is not None, "config_reserved_lease")
@@ -558,9 +569,9 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
         provenance = e.Provenance(
             1,
             scope.attempt_id,
-            e.SourceKind.SYNTHETIC,
+            self._source_kind,
             scope.binding,
-            "controlled-fake-wire",
+            self._source_reference,
             ce.configuration_source_sha256(records),
             scope.sdk_version,
             scope.issued_at,
@@ -639,6 +650,20 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                     self._faults.add("config_cleanup_unproven")
             return self.poll()
 
+    def _lease_released(self, lease: LocalClientLease) -> bool:
+        return lease._fd is None
+
+    @staticmethod
+    def _value_observed(validation: ce.ConfigurationReport | None) -> bool:
+        # True is a complete NEGATIVE observation, never a passing H1 value.
+        return validation is not None and (
+            validation.outcome is O.CONSISTENT_UNVERIFIED
+            or (
+                validation.setting is True
+                and all(f.subject == "setting" for f in validation.findings)
+            )
+        )
+
     def poll(self) -> ReadbackReport:
         with self._lock:
             self._check_bridge()
@@ -672,11 +697,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 and counts["physical_close_failed"] == 0
             )
             v = self._validation
-            # True is a complete NEGATIVE observation, never a passing H1 value.
-            value_known = v is not None and (
-                v.outcome is O.CONSISTENT_UNVERIFIED
-                or (v.setting is True and all(f.subject == "setting" for f in v.findings))
-            )
+            value_known = self._value_observed(v)
             complete = bool(value_known and clean and not self._faults)
             return ReadbackReport(
                 "OBSERVED"
@@ -705,8 +726,15 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
 def _write_verified(evidence: PrivateEvidence, name: str, value: dict) -> None:
     """Read back this attempt's owned file; an unverified write is no success."""
     evidence.write(name, value)
+    _verify_persisted(evidence, name, value)
+
+
+def _verify_persisted(evidence: PrivateEvidence, name: str, value: dict) -> None:
+    """Verify an existing owned record without rewriting or acknowledging it anew."""
     expected = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=evidence._fd)
+    fd = os.open(
+        name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=evidence._fd
+    )
     try:
         info = os.fstat(fd)
         require(
@@ -743,6 +771,49 @@ def _quarantine_result(evidence: PrivateEvidence) -> None:
         raise ObservationError("config_result_quarantine_exists")
     os.rename("result.json", target, src_dir_fd=evidence._fd, dst_dir_fd=evidence._fd)
     os.fsync(evidence._fd)
+
+
+def _publish_readback(
+    adapter: PaperConfigReadbackAdapter,
+    lease: LocalClientLease,
+    evidence: PrivateEvidence,
+    scope: ReadbackScope,
+) -> dict:
+    """Shared H1-RB-01 publication; no second evidence store or success shortcut."""
+    try:
+        raw_bridge = adapter._check_bridge()
+        report = adapter.poll()
+        _write_verified(
+            evidence,
+            "raw.json",
+            _raw(adapter)
+            | {
+                "scope_sha256": scope.digest(),
+                "source_kind": adapter._source_kind.value,
+                "dispatches": [asdict(d) for d in adapter._dispatches],
+                "lease_epoch": lease.epoch,
+                "cleanup": report.public(),
+                "publication": "PRE_PUBLICATION_CANDIDATE",
+                "bridge_problems": raw_bridge.problems
+                if raw_bridge is not None
+                else ("config_bridge_observation_failed",),
+            },
+        )
+        # A write hook/fault must not publish the earlier immutable candidate.
+        result = adapter.poll().public() | {"lease_released": adapter._lease_released(lease)}
+        _write_verified(evidence, "result.json", result)
+        require(
+            result == adapter.poll().public() | {"lease_released": adapter._lease_released(lease)},
+            "config_result_changed_during_persistence",
+        )
+        return result
+    except BaseException:
+        adapter._faults.add("config_evidence_persistence_failed")
+        try:
+            _quarantine_result(evidence)
+        except Exception:
+            adapter._faults.add("config_result_quarantine_failed")
+        raise  # No public success or acknowledged result after persistence failure.
 
 
 def run_config_readback_offline(
@@ -873,39 +944,7 @@ def run_config_readback_offline(
                 adapter._faults.add("config_cleanup_unproven")
         if adapter._port is None or adapter._port.closed:
             lease.close()
-        try:
-            raw_bridge = adapter._check_bridge()
-            report = adapter.poll()
-            _write_verified(
-                evidence,
-                "raw.json",
-                _raw(adapter)
-                | {
-                    "scope_sha256": scope.digest(),
-                    "dispatches": [asdict(d) for d in adapter._dispatches],
-                    "lease_epoch": lease.epoch,
-                    "cleanup": report.public(),
-                    "publication": "PRE_PUBLICATION_CANDIDATE",
-                    "bridge_problems": raw_bridge.problems
-                    if raw_bridge is not None
-                    else ("config_bridge_observation_failed",),
-                },
-            )
-            # A write hook/fault must not publish the earlier immutable candidate.
-            result = adapter.poll().public() | {"lease_released": lease._fd is None}
-            _write_verified(evidence, "result.json", result)
-            require(
-                result == adapter.poll().public() | {"lease_released": lease._fd is None},
-                "config_result_changed_during_persistence",
-            )
-            return result
-        except BaseException:
-            adapter._faults.add("config_evidence_persistence_failed")
-            try:
-                _quarantine_result(evidence)
-            except Exception:
-                adapter._faults.add("config_result_quarantine_failed")
-            raise  # No public success or acknowledged result after persistence failure.
+        return _publish_readback(adapter, lease, evidence, scope)
     finally:
         if adapter._port is None or adapter._port.closed:
             lease.close()

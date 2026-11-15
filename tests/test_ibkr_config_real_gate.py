@@ -1,0 +1,943 @@
+"""Fictional claims, pinned SDK and FakeSocket; no TWS/process probing occurs."""
+
+import json
+import os
+import socket
+import subprocess
+import time
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_ibkr_config_readback import isolated
+
+from alphaforge.ibkr import config_readback_gate as g
+from alphaforge.ibkr import runtime_lease
+from alphaforge.ibkr.activation_gate import _RETAINED
+from alphaforge.ibkr.activation_io import PrivateEvidence
+from alphaforge.ibkr.config_readback import _FLAGS
+from alphaforge.ibkr.observations import ObservationError
+from alphaforge.paper.financial_admission import AdmissionOutcome as O
+
+
+@pytest.fixture
+def claims():
+    now = datetime.now(UTC)
+    return g._Claims(
+        1,
+        g.PURPOSE,
+        g.POLICY,
+        "127.0.0.1",
+        7497,
+        "paper_tws",
+        "DU1234567",
+        5,
+        41,
+        226,
+        "1052.1",
+        10_000_000_000,
+        424242,
+        os.getuid(),
+        "/fictional/TWS.app/Contents/MacOS/launcher",
+        (now - timedelta(minutes=1)).replace(microsecond=0),
+        "fictional-tws-instance",
+        "fictional-build",
+        "fictional-session",
+        1,
+        "OPERATOR_ATTESTED_PAPER",
+        "OPERATOR_ATTESTED_ON",
+        "OPERATOR_ATTESTED_OFF",
+        True,
+        "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
+        now - timedelta(seconds=1),
+    )
+
+
+def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch, capsys):
+    assert g._APPROVED_ISSUER is None
+
+    def denied(*args, **kwargs):
+        pytest.fail("Default launcher reached external input or socket construction")
+
+    for name in (
+        "OperatorTerminal",
+        "read_preflight",
+        "PrivateEvidence",
+        "stage_sdk",
+        "_observe_local",
+        "_socket_type",
+    ):
+        monkeypatch.setattr(g, name, denied)
+    monkeypatch.setenv("ALPHAFORGE_ENABLE_REAL_CONFIG", "1")
+    assert g.main(["--enable-real", "--approved", "anything"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "BLOCKED"
+    assert all(result[name] is False for name in _FLAGS)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("purpose", "snapshot"),
+        ("account", ""),
+        ("client_id", 0),
+        ("client_id", True),
+        ("request_id", True),
+        ("host", "0.0.0.0"),
+        ("port", 7496),
+        ("sdk_version", "1051"),
+        ("server_version", 218),
+        ("server_version", 227),
+        ("paper_login", "UNKNOWN"),
+        ("readonly_api", "UNKNOWN"),
+        ("automatic_binding", "OPERATOR_ATTESTED_ON"),
+        ("client_id_checked", False),
+        ("historical_state", "UNKNOWN"),
+        ("tws_pid", 0),
+        ("tws_uid", -1),
+        ("tws_executable", "relative"),
+        ("session_generation", 0),
+        ("timeout_ns", 10_000_000_001),
+    ],
+)
+def test_closed_claims_reject_wrong_unknown_or_unsupported(claims, field, value):
+    changed = replace(claims, **{field: value})
+    with pytest.raises((ValueError, TypeError)):
+        g._parse_claims(json.dumps(changed.content()).encode())
+
+
+def test_strict_claims_fields_duplicates_and_staleness(claims):
+    valid = json.dumps(claims.content()).encode()
+    assert g._parse_claims(valid) == claims
+    for data in (valid[:-1] + b', "purpose":"snapshot"}', b"{}", valid[:-1] + b', "extra":true}'):
+        with pytest.raises(ObservationError):
+            g._parse_claims(data)
+    with pytest.raises(ObservationError):
+        replace(claims, observed_at=datetime.now(UTC) - timedelta(seconds=31)).validate(
+            datetime.now(UTC)
+        )
+
+
+def test_fictional_os_probe_parsing_and_listener_binding(claims, monkeypatch):
+    started = claims.tws_started_at.strftime("%a %b %d %H:%M:%S %Y")
+    commands = []
+
+    def command(argv, deadline_ns):
+        commands.append(argv)
+        if argv[0] == "/bin/ps":
+            return (
+                f"{claims.tws_pid} {claims.tws_uid} {started} {claims.tws_executable}\\n".replace(
+                    "\\n", "\n"
+                )
+            )
+        return f"p{claims.tws_pid}\nf17\nn127.0.0.1:7497\nTST=LISTEN\n"
+
+    monkeypatch.setattr(g, "_command", command)
+    monkeypatch.setattr(g.sys, "platform", "darwin")
+    result = g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
+    assert result.pid == claims.tws_pid and result.executable == claims.tws_executable
+    assert commands[1][-1] == "-FpnTf"
+    original = command
+    monkeypatch.setattr(
+        g,
+        "_command",
+        lambda argv, deadline: original(argv, deadline).replace("n127.0.0.1:7497", "n*:7497"),
+    )
+    with pytest.raises(ObservationError, match="listener"):
+        g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
+
+
+@pytest.fixture
+def sdk(request):
+    try:
+        return request.getfixturevalue("pinned_readback_sdk")
+    except pytest.FixtureLookupError:
+        pytest.skip("Requires verify_ibkr_config_real_gate.py under OS denial")
+
+
+@pytest.fixture
+def real_run(sdk, request, claims, tmp_path, monkeypatch):
+    FakeSocket = request.getfixturevalue("readback_fake_socket")
+    from ibapi.protobuf.ConfigResponse_pb2 import ConfigResponse
+    from ibapi.protobuf.ManagedAccounts_pb2 import ManagedAccounts
+    from ibapi.protobuf.NextValidId_pb2 import NextValidId
+
+    monkeypatch.setattr(runtime_lease, "LEASE_ROOT", tmp_path / "leases")
+    roots, peers, adapters, construction = [], [], [], []
+    state = SimpleNamespace(local_hook=None, start_hook=None, after_start=None)
+    original_adapter = g._RealAdapter
+
+    class Adapter(original_adapter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            adapters.append(self)
+
+        def _start_with_approval(self, approval, *, scope, reserved_lease):
+            self.test_receipt, self.test_scope = approval, scope
+            if state.start_hook:
+                approval, scope = state.start_hook(self, approval, scope, reserved_lease)
+            result = super()._start_with_approval(
+                approval, scope=scope, reserved_lease=reserved_lease
+            )
+            if state.after_start:
+                state.after_start(self)
+            return result
+
+    monkeypatch.setattr(g, "_RealAdapter", Adapter)
+
+    def observe(current, deadline):
+        require = g.require
+        require(time.monotonic_ns() < deadline, "fictional_probe_timeout")
+        observed = g._LocalObservation(
+            current.tws_pid,
+            current.tws_uid,
+            current.tws_executable,
+            current.tws_started_at,
+            "127.0.0.1:7497",
+            datetime.now(UTC),
+        )
+        if state.local_hook:
+            observed = state.local_hook(current, observed)
+        observed.validate(current)
+        return observed
+
+    monkeypatch.setattr(g, "_observe_local", observe)
+
+    def run(
+        *,
+        value=False,
+        payloads=None,
+        version=226,
+        change=None,
+        approve=True,
+        account=None,
+        write_hook=None,
+        close_failure=False,
+        max_events=None,
+        limits=None,
+        history=False,
+        use_issuer=True,
+    ):
+        current = replace(claims, **(change or {}))
+        root = tmp_path / f"approved-root-{len(roots)}"
+        root.mkdir(mode=0o700)
+        roots.append(root)
+        issuer = g._ReviewedIssuer("f" * 64, str(root.resolve()))
+        monkeypatch.setattr(g, "_APPROVED_ISSUER", issuer if use_issuer else None)
+        if history:
+            (root / "unknown-old-attempt").mkdir(mode=0o700)
+        attempt = "a" * 32
+        evidence = PrivateEvidence(root, attempt)
+        msg = ConfigResponse(reqId=41)
+        if value is not None:
+            msg.api.settings.maintainAndResubmitOrdersOnReconnect = value
+        raw = [msg.SerializeToString(deterministic=True)] if payloads is None else payloads
+
+        def reply(peer, code):
+            if code == 271:
+                return sdk.comm.make_msg_proto(
+                    209, NextValidId(orderId=300).SerializeToString()
+                ) + sdk.comm.make_msg_proto(
+                    215, ManagedAccounts(accountsList=current.account).SerializeToString()
+                )
+            assert code == 308 and peer.frames[-1][1] == b"\x08\x29"
+            return b"".join(sdk.comm.make_msg_proto(310, p) for p in raw)
+
+        peer = FakeSocket(version, reply=reply)
+        peer.fail_close = close_failure
+        peers.append(peer)
+
+        def construct(family, kind):
+            assert family == socket.AF_INET and kind == socket.SOCK_STREAM
+            construction.append(peer)
+            return peer
+
+        monkeypatch.setattr(g, "_socket_type", construct)
+        write = evidence.write
+
+        def hooked(name, val):
+            if write_hook:
+                return write_hook(name, val, write, evidence, root / attempt)
+            return write(name, val)
+
+        evidence.write = hooked
+        if max_events is not None or limits is not None:
+            original_validate = g._Claims.validate
+
+            def validate(self, now):
+                config = original_validate(self, now)
+                return replace(
+                    config,
+                    max_events=max_events if max_events is not None else config.max_events,
+                    limits=limits or config.limits,
+                )
+
+            monkeypatch.setattr(g._Claims, "validate", validate)
+
+        class Terminal:
+            def read(self, prompt, *, secret, deadline_ns):
+                if secret:
+                    return current.account if account is None else account
+                return (
+                    prompt.split("Type exactly:\n", 1)[1].split("\n", 1)[0] if approve else "DENY"
+                )
+
+        public = error = None
+        old_count = len(adapters)
+        try:
+            public = g._run_real_gate(
+                json.dumps(current.content()).encode(),
+                sdk,
+                Terminal(),
+                evidence,
+                attempt,
+                directory=root / attempt,
+                issuer=issuer,
+            )
+        except Exception as exc:
+            error = exc
+        finally:
+            evidence.close()
+        return SimpleNamespace(
+            public=public,
+            error=error,
+            adapter=adapters[-1] if len(adapters) > old_count else None,
+            peer=peer,
+            directory=root / attempt,
+            issuer=issuer,
+            construction_count=len(construction),
+        )
+
+    yield SimpleNamespace(run=run, state=state, claims=claims, construction=construction, sdk=sdk)
+    for peer in peers:
+        peer.fail_close = False
+        peer.close()
+    for adapter in adapters:
+        port = adapter._port
+        if port is not None:
+            # Fictional fault cleanup only, never a production recovery mechanism.
+            if hasattr(port, "test_original_reader"):
+                port.reader = port.test_original_reader
+            try:
+                port.close()
+            except Exception:
+                pass
+        if adapter._lease is not None:
+            if hasattr(adapter, "test_original_release"):
+                adapter._lease.close = adapter.test_original_release
+            adapter._lease.close()
+    _RETAINED.clear()
+
+
+@pytest.mark.parametrize(
+    "value,outcome,observation,complete",
+    [
+        (False, O.INDETERMINATE, "EXPLICIT_FALSE", True),
+        (True, O.BLOCKED, "EXPLICIT_TRUE_NEGATIVE", True),
+        (None, O.INDETERMINATE, "UNKNOWN", False),
+    ],
+)
+def test_real_policy_path_uses_fake_socket_and_non_synthetic_source(
+    real_run, value, outcome, observation, complete
+):
+    r = real_run.run(value=value)
+    assert r.error is None
+    assert r.public["acquisition_complete"] is complete
+    assert r.public["observation"] == observation
+    assert r.public["provenance"] == "REAL_WIRE_UNAUTHENTICATED"
+    assert r.public["validation"]["outcome"] == outcome.value
+    assert r.public["authenticated"] is False
+    isolated(r.adapter.poll())
+    raw = json.loads((r.directory / "raw.json").read_bytes())
+    final = json.loads((r.directory / "result.json").read_bytes())
+    assert raw["source_kind"] == "BROKER_OBSERVED"
+    assert final == json.loads(json.dumps(r.public))
+    assert [code for code, _ in r.peer.frames] == ["hello", 271, 308]
+    assert (
+        r.public["native_close_seen"]
+        and r.public["transport_closed"]
+        and r.public["lease_released"]
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"approve": False},
+        {"account": "DU7654321"},
+        {"use_issuer": False},
+        {"history": True},
+        {"change": {"timeout_ns": 1}},
+    ],
+)
+def test_default_review_approval_expiry_and_history_denials_never_construct_socket(
+    real_run, kwargs
+):
+    r = real_run.run(**kwargs)
+    assert not real_run.construction
+    assert r.public is None or not r.public["acquisition_complete"]
+    if r.adapter is not None:
+        isolated(r.adapter.poll())
+
+
+def test_sdk_and_os_network_denial(sdk):
+    with pytest.raises(PermissionError):
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    with pytest.raises(PermissionError):
+        Path(os.environ["ALPHAFORGE_DENIED_CANARY"]).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("purpose", "snapshot"),
+        ("account", "DU7654321"),
+        ("client_id", 6),
+        ("session", "other"),
+        ("session_generation", 2),
+        ("tws_instance", "other"),
+        ("tws_build", "other"),
+        ("server_version", 225),
+        ("request_id", 42),
+    ],
+)
+def test_scope_mutation_after_approval_consumes_without_socket(real_run, field, value):
+    def mutate(adapter, approval, scope, lease):
+        if field in {"account", "session", "client_id"}:
+            scope = replace(scope, binding=replace(scope.binding, **{field: value}))
+        elif field == "session_generation":
+            scope = replace(scope, configuration_version="changed-config")
+        else:
+            scope = replace(scope, **{field: value})
+        return approval, scope
+
+    real_run.state.start_hook = mutate
+    r = real_run.run()
+    assert r.error is None
+    assert not r.public["acquisition_complete"] and not real_run.construction
+    assert r.adapter.test_receipt._used
+    with pytest.raises(ObservationError, match="reused"):
+        r.adapter.test_receipt._claim(
+            r.adapter._config,
+            r.adapter.generation,
+            time.monotonic_ns(),
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=r.adapter.test_scope.digest(),
+        )
+
+
+@pytest.mark.parametrize("field", ["pid", "uid", "executable", "started_at", "endpoint"])
+def test_missing_or_conflicting_current_os_claims_stop_before_socket(real_run, field):
+    def changed(claims, observed):
+        values = {
+            "pid": 123,
+            "uid": observed.uid + 1,
+            "executable": "/different",
+            "started_at": observed.started_at + timedelta(seconds=1),
+            "endpoint": "*:7497",
+        }
+        return replace(observed, **{field: values[field]})
+
+    real_run.state.local_hook = changed
+    r = real_run.run()
+    assert r.error is not None and not real_run.construction
+
+
+def test_restart_after_approval_and_before_socket_is_terminal(real_run):
+    calls = [0]
+
+    def restarted(claims, observed):
+        calls[0] += 1
+        return (
+            replace(observed, started_at=observed.started_at + timedelta(seconds=1))
+            if calls[0] > 1
+            else observed
+        )
+
+    real_run.state.local_hook = restarted
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+    assert r.adapter.test_receipt._used
+
+
+@pytest.mark.parametrize("version", [218, 225, 227])
+def test_negotiated_version_mismatch_never_sends_config(real_run, version):
+    r = real_run.run(version=version)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert 308 not in [code for code, _ in r.peer.frames]
+
+
+@pytest.mark.parametrize("mode", ["duplicate", "delayed", "missing", "wrong_req", "malformed"])
+def test_invalid_or_late_response_fails_closed(real_run, mode):
+    from ibapi.protobuf.ConfigResponse_pb2 import ConfigResponse
+
+    msg = ConfigResponse(reqId=42 if mode == "wrong_req" else 41)
+    msg.api.settings.maintainAndResubmitOrdersOnReconnect = False
+    raw = msg.SerializeToString()
+    if mode == "duplicate":
+        raw = [raw, raw]
+    elif mode == "malformed":
+        raw = [b"\xff"]
+    elif mode in {"delayed", "missing"}:
+        raw = []
+    else:
+        raw = [raw]
+    r = real_run.run(
+        payloads=raw, change={"timeout_ns": 150_000_000} if mode in {"delayed", "missing"} else None
+    )
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert [code for code, _ in r.peer.frames].count(308) <= 1
+    if mode == "delayed":
+        before = list(r.peer.frames)
+        r.peer.push(real_run.sdk.comm.make_msg_proto(310, msg.SerializeToString()))
+        assert not r.adapter.pump().acquisition_complete
+        assert r.peer.frames == before
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "reqAccountSummary",
+        "reqPositions",
+        "reqAllOpenOrders",
+        "reqMktData",
+        "updateConfigProtoBuf",
+        "placeOrder",
+        "cancelOrder",
+    ],
+)
+def test_only_approved_sdk_operations_allowed(real_run, operation):
+    def forbidden(adapter):
+        before = list(adapter._port.frames)
+        with pytest.raises(ObservationError):
+            adapter._port.invoke(operation)
+        assert list(adapter._port.frames) == before
+
+    real_run.state.after_start = forbidden
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert 308 not in [code for code, _ in r.peer.frames]
+
+
+def test_final_raw_byte_gate_rejects_unapproved_config_id(real_run):
+    def bytes_denied(adapter):
+        port = adapter._port
+        port._active = "reqConfigProtoBuf"
+        with pytest.raises(ObservationError):
+            port._capture(308, b"\x08\x2a", True)
+        port._active = None
+
+    real_run.state.after_start = bytes_denied
+    r = real_run.run()
+    assert not r.public["acquisition_complete"]
+    assert 308 not in [code for code, _ in r.peer.frames]
+
+
+@pytest.mark.parametrize("case", ["events", "bytes"])
+def test_h1_rb01_remains_fail_closed_for_real_handoff_simulation(real_run, case):
+    from alphaforge.ibkr.callback_bridge import Limits
+
+    r = real_run.run(
+        max_events=6 if case == "events" else None,
+        limits=Limits(record_bytes=256, total_bytes=400) if case == "bytes" else None,
+    )
+    assert r.error is None
+    code = (
+        "event_bound_evidence_loss"
+        if case == "events"
+        else "source_bound_or_unsupported_evidence_loss"
+    )
+    assert code in r.public["problems"]
+    assert not r.public["acquisition_complete"] and not r.public["native_close_seen"]
+    assert r.public["transport_closed"] and r.public["lease_released"]
+    assert json.loads((r.directory / "result.json").read_bytes())["acquisition_complete"] is False
+
+
+def test_partial_write_never_retries(real_run):
+    def partial(adapter):
+        peer = real_run.construction[-1]
+        original = peer.send
+        calls = [0]
+
+        def send(data):
+            if len(peer.frames) >= 2:
+                calls[0] += 1
+                return original(data[:2]) if calls[0] == 1 else 0
+            return original(data)
+
+        peer.send = send
+
+    real_run.state.after_start = partial
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    write = r.adapter._port.connection.writes.get("reqConfigProtoBuf")
+    assert write is not None and write.completed_record is None
+    assert 308 not in [code for code, _ in r.peer.frames]
+
+
+def test_failed_physical_closure_retains_and_blocks_new_issuer_attempt(real_run):
+    r = real_run.run(close_failure=True)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not r.public["transport_closed"] and not r.public["lease_released"]
+    assert r.adapter in _RETAINED and r.adapter._lease._fd is not None
+    next_run = real_run.run()
+    assert next_run.error is not None and len(real_run.construction) == 1
+
+
+def test_reader_not_terminated_retains_fence(real_run):
+    def uncertain(adapter):
+        original = adapter._port.reader
+        adapter._port.test_original_reader = original
+
+        class Worker:
+            def join(self, timeout):
+                assert timeout <= 0.2
+                original.join(timeout)
+
+            def is_alive(self):
+                return True
+
+        adapter._port.reader = Worker()
+
+    real_run.state.after_start = uncertain
+    r = real_run.run()
+    assert not r.public["acquisition_complete"]
+    assert not r.public["reader_stopped"] and not r.public["lease_released"]
+    assert r.adapter in _RETAINED
+
+
+@pytest.mark.parametrize("filename", ["intent.json", "approval.json", "raw.json", "result.json"])
+def test_evidence_write_or_ack_failure_never_returns_success(real_run, filename):
+    def failed(name, value, write, evidence, directory):
+        if name == filename:
+            if name == "result.json":
+                write(name, value)  # Successful bytes, failed publication acknowledgement.
+            raise OSError("Fictional fsync/write failure")
+        return write(name, value)
+
+    r = real_run.run(write_hook=failed)
+    if filename == "approval.json":
+        assert r.error is None and not r.public["acquisition_complete"]
+        assert (
+            json.loads((r.directory / "result.json").read_bytes())["acquisition_complete"] is False
+        )
+    else:
+        assert r.error is not None and r.public is None
+        assert not (r.directory / "result.json").exists()
+    if filename in {"intent.json", "approval.json"}:
+        assert not real_run.construction
+    else:
+        assert not r.adapter.poll().acquisition_complete
+        assert "config_evidence_persistence_failed" in r.adapter.poll().problems
+
+
+def test_test_and_real_approval_paths_cannot_cross(real_run):
+    from alphaforge.ibkr.config_readback import PaperConfigReadbackAdapter
+    from alphaforge.ibkr.handshake import PaperHandshakeOnlyAdapter
+    from alphaforge.ibkr.scoped_acquisition import PaperScopedReadOnlyAdapter
+
+    def cross(adapter, approval, scope, lease):
+        for cls in (
+            PaperConfigReadbackAdapter,
+            PaperHandshakeOnlyAdapter,
+            PaperScopedReadOnlyAdapter,
+        ):
+            other = cls(adapter._config, sdk=real_run.sdk)
+            with pytest.raises(ObservationError):
+                other._start_with_approval(
+                    approval, scope=scope, reserved_lease=lease
+                ) if cls is PaperConfigReadbackAdapter else other._start_with_approval(
+                    approval, reserved_lease=lease
+                )
+        return approval, scope
+
+    real_run.state.start_hook = cross
+    r = real_run.run()
+    assert r.error is None and r.public["acquisition_complete"]
+
+
+def test_controlled_activation_real_socket_guard_unchanged(claims, monkeypatch):
+    from alphaforge.ibkr import wire_transport as w
+
+    class FictionalRealSocket:
+        pass
+
+    monkeypatch.setattr(w, "socket", SimpleNamespace(socket=FictionalRealSocket))
+    cfg = claims.validate(datetime.now(UTC))
+    activation = w._controlled_activation(cfg, FictionalRealSocket, purpose=g.PURPOSE, generation=1)
+    activation.claim(cfg, purpose=g.PURPOSE, generation=1)
+    with pytest.raises(ObservationError, match="cannot_be_real"):
+        activation.open_socket()
+
+
+@pytest.mark.parametrize("release_before_error", [False, True])
+def test_uncertain_lease_release_retains_fence_without_retry(real_run, release_before_error):
+    calls = [0]
+
+    def uncertain(adapter):
+        original = adapter._lease.close
+        adapter.test_original_release = original
+
+        def close():
+            calls[0] += 1
+            if release_before_error:
+                original()
+            raise OSError("Fictional lease release uncertainty")
+
+        adapter._lease.close = close
+
+    real_run.state.after_start = uncertain
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.public["transport_closed"] and not r.public["lease_released"]
+    assert "real_config_cleanup_unproven" in r.public["problems"]
+    assert r.adapter in _RETAINED and calls[0] == 1
+    second = real_run.run()
+    assert second.error is not None and len(real_run.construction) == 1
+
+
+def test_os_command_uses_bounded_local_metadata_only(monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout=b"fictional\n", stderr=b"")
+
+    monkeypatch.setattr(g.subprocess, "run", run)
+    assert (
+        g._command(("/bin/ps", "-p", "424242"), time.monotonic_ns() + 2_000_000_000)
+        == "fictional\n"
+    )
+    assert calls[0][1]["timeout"] <= 1
+    assert calls[0][1]["env"]["TZ"] == "UTC"
+    assert "shell" not in calls[0][1]
+    with pytest.raises(ObservationError, match="expired"):
+        g._command(("/bin/ps",), 0)
+
+    def timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(g.subprocess, "run", timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        g._command(("/bin/ps",), time.monotonic_ns() + 1_000_000)
+
+
+def test_review_revocation_between_approval_and_start_stops_socket(real_run, monkeypatch):
+    def revoked(adapter, approval, scope, lease):
+        monkeypatch.setattr(g, "_APPROVED_ISSUER", None)
+        return approval, scope
+
+    real_run.state.start_hook = revoked
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+    assert r.adapter.test_receipt._used
+
+
+def test_controlled_test_approval_cannot_start_real_adapter(real_run):
+    from alphaforge.ibkr.handshake import _APPROVAL_SEAL, _HandshakeApproval
+    from alphaforge.ibkr.wire_transport import _controlled_activation
+
+    def wrong_kind(adapter, approval, scope, lease):
+        controlled = _controlled_activation(
+            adapter._config, lambda: None, purpose=g.PURPOSE, generation=adapter.generation
+        )
+        old = _HandshakeApproval(
+            _APPROVAL_SEAL,
+            config=adapter._config,
+            generation=adapter.generation,
+            preflight=approval._preflight,
+            operator_approved=True,
+            activation=controlled,
+            issued_ns=scope.issued_ns,
+            expires_ns=scope.expires_ns,
+            lease_epoch=lease.epoch,
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=scope.digest(),
+        )
+        # The original receipt cannot accept a real activation either.
+        with pytest.raises(ObservationError, match="activation_required"):
+            _HandshakeApproval(
+                _APPROVAL_SEAL,
+                config=adapter._config,
+                generation=adapter.generation,
+                preflight=approval._preflight,
+                operator_approved=True,
+                activation=approval._activation,
+                issued_ns=scope.issued_ns,
+                expires_ns=scope.expires_ns,
+                lease_epoch=lease.epoch,
+                purpose=g.PURPOSE,
+                purpose_scope_sha256=scope.digest(),
+            )
+        return old, scope
+
+    real_run.state.start_hook = wrong_kind
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"] and not real_run.construction
+
+
+def test_missing_native_close_does_not_become_success(real_run):
+    real_run.state.after_start = lambda adapter: setattr(
+        adapter._wrapper, "connectionClosed", lambda: None
+    )
+    r = real_run.run()
+    assert r.error is None
+    assert not r.public["acquisition_complete"] and not r.public["native_close_seen"]
+    assert r.public["transport_closed"] and r.public["lease_released"]
+
+
+@pytest.mark.parametrize("filename", ["approval.json", "raw.json", "result.json"])
+def test_actual_fsync_failure_under_fake_run_never_returns_success(real_run, monkeypatch, filename):
+    fsync = os.fsync
+
+    def failed(name, value, write, evidence, directory):
+        if name != filename:
+            return write(name, value)
+
+        def deny(fd):
+            raise OSError("Fictional fsync failure")
+
+        monkeypatch.setattr(os, "fsync", deny)
+        try:
+            return write(name, value)
+        finally:
+            monkeypatch.setattr(os, "fsync", fsync)
+
+    r = real_run.run(write_hook=failed)
+    assert r.public is None or not r.public["acquisition_complete"]
+    if filename == "approval.json":
+        assert not real_run.construction
+    else:
+        assert r.error is not None and not (r.directory / "result.json").exists()
+        assert not r.adapter.poll().acquisition_complete
+
+
+def test_complete_readback_retains_indeterminate_real_provenance_and_no_authority(real_run):
+    r = real_run.run()
+    assert r.public["acquisition_complete"] and r.public["validation"]["outcome"] == "INDETERMINATE"
+    assert any(
+        f["subject"] == "source"
+        and f["outcome"] == "INDETERMINATE"
+        and f["code"] == g.C.PROVENANCE.value
+        for f in r.public["validation"]["findings"]
+    )
+    assert r.public["provenance"] != "SYNTHETIC_UNAUTHENTICATED"
+    assert all(r.public[name] is False for name in _FLAGS)
+
+
+@pytest.mark.parametrize("change_at", [3, 4, 5])
+def test_restart_before_request_after_response_or_after_close_invalidates(real_run, change_at):
+    calls = [0]
+
+    def restarted(claims, observed):
+        calls[0] += 1
+        return (
+            replace(observed, started_at=observed.started_at + timedelta(seconds=1))
+            if calls[0] >= change_at
+            else observed
+        )
+
+    real_run.state.local_hook = restarted
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert all(r.public[name] is False for name in _FLAGS)
+    assert [code for code, _ in r.peer.frames].count(308) <= 1
+    if change_at == 3:
+        assert 308 not in [code for code, _ in r.peer.frames]
+
+
+def test_owned_evidence_root_cannot_be_changed_by_runtime_args(claims, tmp_path):
+    allowed = tmp_path / "pinned"
+    supplied = tmp_path / "other"
+    allowed.mkdir(mode=0o700)
+    supplied.mkdir(mode=0o700)
+    evidence = PrivateEvidence(supplied, "a" * 32)
+    try:
+        with pytest.raises(ObservationError, match="root"):
+            g._clean_root(
+                g._ReviewedIssuer("f" * 64, str(allowed.resolve())),
+                supplied / ("a" * 32),
+                evidence,
+                "a" * 32,
+            )
+    finally:
+        evidence.close()
+
+
+def test_shared_fence_hold_accepts_accurate_cleanup_prompt(monkeypatch):
+    prompts = []
+
+    class Terminal:
+        def read(self, prompt, *, secret, deadline_ns):
+            prompts.append(prompt)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(g, "_RETAINED", [object()])
+    # The shared helper owns its own module's list; patch it explicitly.
+    from alphaforge.ibkr import activation_gate
+
+    monkeypatch.setattr(activation_gate, "_RETAINED", [object()])
+    with pytest.raises(KeyboardInterrupt):
+        g._hold_unfenced(Terminal(), prompt="Cleanup/lease proof unknown; no retry.")
+    assert prompts == ["Cleanup/lease proof unknown; no retry."]
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+def test_authorization_is_rechecked_after_os_probe_before_socket(real_run, monkeypatch, revoke):
+    calls = [0]
+
+    def change(claims, observed):
+        calls[0] += 1
+        if calls[0] == 2:
+            if revoke:
+                monkeypatch.setattr(g, "_APPROVED_ISSUER", None)
+            else:
+                monkeypatch.setattr(g, "monotonic_ns", lambda: time.monotonic_ns() + 20_000_000_000)
+        return observed
+
+    real_run.state.local_hook = change
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+
+
+def test_unknown_attempt_created_during_review_stops_socket(real_run):
+    def unknown(name, value, write, evidence, directory):
+        result = write(name, value)
+        if name == "approval.json":
+            (directory.parent / "unknown-attempt").mkdir(mode=0o700)
+        return result
+
+    r = real_run.run(write_hook=unknown)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+
+
+@pytest.mark.parametrize("name", ["intent.json", "approval.json"])
+def test_tampered_durable_grant_cannot_construct_socket(real_run, name):
+    def tamper(filename, value, write, evidence, directory):
+        result = write(filename, value)
+        if filename == "approval.json":
+            (directory / name).write_bytes(b"{}\n")
+        return result
+
+    r = real_run.run(write_hook=tamper)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction
+
+
+def test_replaced_intent_fifo_is_rejected_without_blocking_socket(real_run):
+    def fifo(name, value, write, evidence, directory):
+        result = write(name, value)
+        if name == "approval.json":
+            (directory / "intent.json").unlink()
+            os.mkfifo(directory / "intent.json", 0o600)
+        return result
+
+    r = real_run.run(write_hook=fifo)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert not real_run.construction

@@ -1,5 +1,118 @@
 # Progress
 
+## Proposed real-capable H1 config gate and launcher V1 — local/offline only
+
+Base: `79e59dd1829e8fc4752aca71f6b56f539e63218e`, verified against clean main and
+freshly fetched origin/main before development (PR #60 merge).
+Branch: `feature/ibkr-h1-config-real-gate-v1`.
+Worktree: `/private/tmp/alphaforge-ibkr-h1-config-real-gate-v1`.
+Exact new local committed HEAD is supplied in the handoff. Main, other worktrees,
+stashes and the b63957c/dae49de rejected/remediation history are preserved.
+Local implementation/tests/docs/commit only; no push, PR or merge.
+
+Inspected Activation Gate/IO, Handshake approval, exclusive lease, Scoped Acquisition,
+Wire/Runtime/Collector/Callback Bridge, official SDK 1052.1 and PR #59/#60
+configuration evidence/readback contracts before coding. PR #60's merged metadata
+and body were read: its final security PASS is operator-reported and exclusively
+covers the prior offline candidate. No original private Astra High audit report
+was independently retrieved; that acceptance is not extended to this proposal.
+
+Added config_readback_gate.py, tools/ibkr_config_once.py, focused fictional tests
+and tools/verify_ibkr_config_real_gate.py. The dedicated purpose remains
+config_readback_once. Public main is structurally default-closed:
+_APPROVED_ISSUER is None and refuses before TTY, files, SDK staging, local process
+probes or sockets. No argv/environment/approval phrase installs an issuer. A
+separately reviewed deployment/code change and exact actual-readback authorization
+are both future requirements; no real-capable path is operationally released.
+
+The real handoff is an exact separate activation/approval type, sharing the
+existing single-use receipt lifecycle but never the controlled constructor or
+socket opener. Real/test approval paths reject each other. The real API accepts
+no socket factory. The existing controlled_activation real-socket guard, original
+Handshake/Snapshot types and their outbound permissions remain unchanged.
+A protected exact-type seam reuses Handshake approval; the same ConfigBoundary
+method/message/byte rules and readback capture/publication implementation are
+shared. Readback's default offline scope encoding and SYNTHETIC behavior remain
+unchanged. Shared fence UI accepts a cleanup/lease-specific message; old defaults
+and behavior are preserved. No second transport/decoder/permission system/store,
+financial ledger or trading integration was added.
+
+The proposed operator_attested_h1_readback_v1 policy strictly validates flat,
+versioned claims, exact loopback Paper endpoint, account/client, <=30s UTC
+attestations, process/build/session generation, Read-Only ON, automatic binding
+OFF, known history and exact SDK/server/reqId. It separates A operator claims,
+B local OS observations, C SDK observations and D independent Broker facts.
+Bounded ps/lsof metadata checks use fixed argument arrays and no Broker query;
+all such outputs were replaced with fictional fixtures in tests. B does not prove
+TWS build/signing, Paper login or account ownership. D remains NOT_ESTABLISHED.
+The selected A/B read-only policy is proposed, not an approved exception to real
+identity or financial/execution requirements.
+
+Real scope adds complete preflight/local-observation/review hashes and runner
+PID/uid to the original account/session/lease/request-byte/timing binding. The
+final socket guard checks the installed issuer, owned canonical root/history,
+unchanged exact intent/approval files, scope, consumed receipt, lease and expiry,
+including after OS probes. The coded root permits only the current attempt;
+unknown/prior entries block instead of being silently recovered or waived.
+There is no automatic history rollover/rearming. Human review and probes remain
+inside the approved <=10s budget; impractical operator timing requires a separate
+design decision, not an extension. Connect <=2s and bounded join/cleanup remain.
+
+The real classifier stays BROKER_OBSERVED / REAL_WIRE_UNAUTHENTICATED, never
+SYNTHETIC. The unchanged configuration verifier retains INDETERMINATE/PROVENANCE
+for a matching false observation, BLOCKED for enabled true, and UNKNOWN for missing
+presence. Acquisition/cleanup/persistence completion is separate from authenticity.
+H1-RB-01 capture loss, missing close, uncertain write and failed publication cannot
+become success. Existing private file fsync/readback/quarantine conventions are
+reused; existing records can be reverified read-only/nonblocking before socket
+construction. Uncertain physical/reader/lease release retains the shared fence;
+lease-release failure is not retried, even if a descriptor was already closed.
+A physical close is not Broker cancellation or complete evidence. No atomic
+SQLite/file/network transaction or accepted real recovery is claimed.
+
+Developer verification (locked Python 3.12.16, protobuf 7.36.2, pinned SDK 1052.1):
+
+- New real-gate code-path simulation: **95 passed**. Fixtures simulate a future
+  reviewed issuer and replace only the real constructor with FakeSocket and OS
+  metadata with fictional observations. They are not deployment/code acceptance
+  or actual Broker provenance. Cases cover approval/replay/scope/purpose/session,
+  wrong/unknown claims, root/history, post-probe expiry/revocation, native 308/310,
+  false/true/absent fields, bad/duplicate/delayed responses, H1-RB-01, partial writes,
+  forbidden SDK/raw bytes, native close, reader/lease uncertainty, file/fsync/
+  publication failure and tampered/replaced grant records. Five authority fields
+  remain false throughout.
+- Full regression after the shared approval/publication reuse: **6188 passed,
+  214 explicit SDK skips, 2528 warnings**, 172.49s. SDK skips are not PASS.
+  Later local post-probe/journal hardening and the optional fence prompt were
+  checked by final focused/direct regressions; no unrelated full-suite repeat.
+- Original PR #60 pinned SDK/FakeSocket suite remains **101 passed**.
+- Existing SDK regressions: Wire **30 passed**, Scoped Acquisition **19 passed**,
+  memory Runtime **7 passed**, Handshake **21 passed**. Final directly affected
+  regression: **360 passed, 220 explicit SDK skips, 2 warnings**, 2.47s.
+- Isolated launcher with nonexistent fictional input paths returned BLOCKED with
+  all five authority fields false, before accessing those paths or any socket.
+- Ruff check/format check (251 files), diff whitespace and updated documentation
+  links passed. Only the nine scoped source/tool/test/document files are included;
+  vendor copies, fake journals, profiles, logs, canary and caches stay outside Git.
+- Verification used OS network/credential-read denial and Python socket audit
+  denial, including a fictional denied canary. No test used a real socket,
+  contacted 127.0.0.1:7497 or probed an actual TWS process/listener. Private evidence
+  in tests is newly generated fictional data outside Git. No .env/credentials or
+  private Broker/account evidence was accessed.
+
+See [the expanded readback contract](IBKR_H1_CONFIG_READBACK_V1.md) for exact gate,
+launcher, A/B/C/D policy, clock/history, source and review requirements. Independent
+Astra High code/security audit of this revision is **pending**. Actual Paper/TWS
+identity/settings, host probe compatibility, trusted review/deployment binding,
+operator timing, history/recovery and authentic current-session custody remain
+external gates. Actual acquisition has NOT occurred; H1 is NOT admitted.
+All reports retain funding_admitted=false, execution_authorized=false,
+trading_authorized=false, authenticated=false and h1_admitted=false. Contract A/B,
+Risk, Kill Switch, idempotency, financial admission and Fake-only order execution
+are unchanged. D2/D4, liabilities/fees, external orders, ownership and real recovery
+remain unresolved. V1.0 per-order human approval and optional automation/version TBD
+remain unchanged. **Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## H1-RB-01 — targeted evidence-loss remediation
 
 Base: `a86f58d694420374b030024dc1946ba0a22c9711`.

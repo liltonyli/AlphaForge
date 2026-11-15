@@ -251,12 +251,15 @@ class _Parser(argparse.ArgumentParser):
         raise ObservationError("invalid_arguments")  # Never echo arbitrary argv/path/account.
 
 
-def _hold_unfenced(terminal: OperatorTerminal) -> None:
+def _hold_unfenced(terminal: OperatorTerminal, *, prompt: str | None = None) -> None:
     while _RETAINED:
         try:
             terminal.read(
-                "Physical closure unproven; lease retained. Investigate manually. "
-                "Ctrl+C explicitly terminates this process; no retry or unlock is performed.\n",
+                prompt
+                or (
+                    "Physical closure unproven; lease retained. Investigate manually. "
+                    "Ctrl+C explicitly terminates this process; no retry or unlock is performed.\n"
+                ),
                 secret=False,
                 deadline_ns=monotonic_ns() + 120_000_000_000,
             )
