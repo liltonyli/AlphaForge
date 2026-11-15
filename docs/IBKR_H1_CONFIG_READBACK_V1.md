@@ -327,7 +327,11 @@ expiry **after** bounded OS probes and immediately before socket construction.
 H1-RG-01 remediation makes this the full existing `_ConfigBoundary._check_binding`
 check, reached through the exact bound `_RealBoundary`. Fresh samples must satisfy
 `issued_at <= now_utc < expires_at` and the consumed receipt's strict monotonic
-interval. UTC/monotonic elapsed disagreement must be <=250 ms; that tolerance
+interval. The final monotonic sample used in the elapsed-time relation is stored
+once and passed to `_HandshakeApproval._check` before that same value is used
+in the comparison. An earlier valid monotonic check cannot authorize a later
+relation sample at or beyond expiry, even when the discrepancy is only 1 ms.
+UTC/monotonic elapsed disagreement must be <=250 ms; that tolerance
 does not extend either expiry or permit UTC before issuance. Current receipt,
 boundary, scope and lease identities must match, with no latched boundary failure.
 The same real-activation guard runs immediately before `socket.connect` and each

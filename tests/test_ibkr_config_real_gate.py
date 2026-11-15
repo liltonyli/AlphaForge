@@ -1148,3 +1148,137 @@ def test_h1_rg01_failed_clock_and_uncertain_cleanup_retains_fence(real_run, dual
     assert r.adapter.test_receipt._used
     assert "config_utc_expired_or_clock" in r.public["problems"]
     assert "real_config_cleanup_unproven" in r.public["problems"]
+
+
+@pytest.mark.parametrize(
+    "boundary,excess_ns,close_failure",
+    [
+        ("construction", 0, False),
+        ("construction", 1, False),
+        ("construction", 100_000_000, False),
+        ("connect", 0, False),
+        ("hello", 0, False),
+        ("bootstrap", 0, False),
+        ("config", 0, False),
+        ("partial_config", 0, False),
+        ("partial_hello", 0, False),
+        ("partial_bootstrap", 0, False),
+        ("connect", 0, True),
+    ],
+)
+def test_h1_rg01_final_relation_sample_has_its_own_expiry(
+    real_run, dual_clock, monkeypatch, request, boundary, excess_ns, close_failure
+):
+    """Earlier 9.999 s samples cannot authorize the final 10 s relation sample.
+
+    Reproduce the auditor's three construction and five syscall cases, plus
+    partial hello/bootstrap and an uncertain physical close. The original audit
+    file is also run unchanged outside the repository before and after the fix.
+    """
+    fake = request.getfixturevalue("readback_fake_socket")
+    original_timeout, original_send, original_connect = fake.settimeout, fake.send, fake.connect
+    original_check = g._RealActivation.check_authorization
+    calls = {"connect": 0, "send": 0}
+    stopped_at = {}
+    state = SimpleNamespace(armed=False, inside=False, samples=[])
+
+    def sample():
+        if state.inside:
+            if len(state.samples) >= 2:
+                dual_clock.ns = dual_clock.scope.expires_ns + excess_ns
+            state.samples.append(dual_clock.ns - dual_clock.scope.issued_ns)
+        return dual_clock.ns
+
+    def check(activation):
+        state.inside = state.armed
+        try:
+            return original_check(activation)
+        finally:
+            state.inside = False
+
+    def arm():
+        if state.armed:
+            return
+        state.armed = True
+        stopped_at.update(calls)
+        dual_clock.move(9_999_000, 9_999_000_000)
+        monkeypatch.setattr(g, "monotonic_ns", sample)
+        dual_clock.adapter._clock = sample
+        dual_clock.adapter._port.clock = sample
+
+    def timeout(peer, value):
+        original_timeout(peer, value)
+        records = dual_clock.adapter._port.trace.records
+        operation = (
+            records[-1].operation if records and records[-1].direction == "write_begin" else None
+        )
+        hit = (
+            (boundary == "connect" and peer.endpoint is None)
+            or (boundary == "hello" and operation == "api_hello")
+            or (boundary == "bootstrap" and operation == "startApi")
+            or (boundary == "config" and operation == "reqConfigProtoBuf")
+            or (boundary == "partial_hello" and not peer.frames and bool(peer.received))
+            or (boundary == "partial_bootstrap" and len(peer.frames) == 1 and bool(peer.received))
+            or (boundary == "partial_config" and len(peer.frames) == 2 and bool(peer.received))
+        )
+        if hit:
+            arm()
+
+    def connect(peer, endpoint):
+        calls["connect"] += 1
+        return original_connect(peer, endpoint)
+
+    def send(peer, data):
+        calls["send"] += 1
+        return original_send(peer, data)
+
+    if boundary == "construction":
+        dual_clock.after_probe = lambda activation: arm()
+    monkeypatch.setattr(g._RealActivation, "check_authorization", check)
+    monkeypatch.setattr(fake, "settimeout", timeout)
+    monkeypatch.setattr(fake, "connect", connect)
+    monkeypatch.setattr(fake, "send", send)
+    r = real_run.run(close_failure=close_failure)
+    assert state.armed and state.samples == [
+        9_999_000_000,
+        9_999_000_000,
+        10_000_000_000 + excess_ns,
+    ]
+    assert calls == stopped_at
+    assert r.construction_count == (0 if boundary == "construction" else 1)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter.test_receipt._used and r.adapter._activation._failed
+    expected = {
+        "construction": [],
+        "connect": [],
+        "hello": [],
+        "bootstrap": ["hello"],
+        "config": ["hello", 271],
+        "partial_hello": [],
+        "partial_bootstrap": ["hello"],
+        "partial_config": ["hello", 271],
+    }
+    assert [code for code, _ in r.peer.frames] == expected[boundary]
+    assert len(r.peer.received) == (7 if boundary.startswith("partial_") else 0)
+    for output in (r.public, json.loads((r.directory / "result.json").read_bytes())):
+        assert "handshake_approval_expired_or_clock" in output["problems"]
+        assert "real_config_authorization_rejected" in output["problems"]
+        assert all(output[name] is False for name in _FLAGS)
+        assert output["transport_closed"] is not close_failure
+        assert output["lease_released"] is not close_failure
+    if close_failure:
+        assert r.adapter in _RETAINED and dual_clock.lease._fd is not None
+    dual_clock.move(0)
+    with pytest.raises(ObservationError, match="authorization_terminal"):
+        r.adapter._activation.check_authorization()
+    with pytest.raises(ObservationError, match="socket_reuse"):
+        r.adapter._activation.open_socket()
+    with pytest.raises(ObservationError, match="reused"):
+        r.adapter.test_receipt._claim(
+            r.adapter._config,
+            r.adapter.generation,
+            dual_clock.ns,
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=dual_clock.scope.digest(),
+        )
+    assert calls == stopped_at

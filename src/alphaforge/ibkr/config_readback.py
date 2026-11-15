@@ -249,10 +249,14 @@ class _ConfigBoundary(_WireBoundary):
         self.approval._check(self.lease, self.clock())
         now = datetime.now(UTC)
         require(self.scope.issued_at <= now < self.scope.expires_at, "config_utc_expired_or_clock")
+        final_now_ns = self.clock()
+        # The relation sample must itself be authorized. A prior valid sample
+        # and <=250 ms clock agreement cannot extend the approval's lifetime.
+        self.approval._check(self.lease, final_now_ns)
         require(
             abs(
                 (now - self.scope.issued_at).total_seconds()
-                - (self.clock() - self.scope.issued_ns) / 1e9
+                - (final_now_ns - self.scope.issued_ns) / 1e9
             )
             <= 0.25,
             "config_clock_divergence",
