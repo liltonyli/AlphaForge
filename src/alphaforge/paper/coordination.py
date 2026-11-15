@@ -446,8 +446,14 @@ class PaperCoordinator:
             self._bound(binding)
             return self._core.refresh(binding.order)
 
-        _, report = self._operation(refresh)
-        return report
+        # Keep the durable refresh and its report in the same per-core W scope.
+        # On success, DONE commits before inspect; close or another operation may
+        # acquire W only after this snapshot, never in the action/report gap.
+        # Do not move this lock into _operation: stop/revoke must signal before
+        # waiting for W. HTTP CLOSING admission and transport locks are unchanged.
+        with self._core._lock:
+            _, report = self._operation(refresh)
+            return report
 
     def set_kill_switch(self, enabled):
         _, report = self._operation(lambda: self._core.set_kill_switch(enabled))
