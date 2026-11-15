@@ -69,6 +69,8 @@ class OperatorPreflight:
 class _HandshakeApproval:
     """Sealed, process-local single-use handoff, not cryptographic authority."""
 
+    _activation_type = _Activation
+
     def __init__(
         self,
         seal: object,
@@ -89,7 +91,7 @@ class _HandshakeApproval:
         require(type(preflight) is OperatorPreflight, "operator_preflight_required")
         integer(generation, 1)
         preflight._validate(config, datetime.now(UTC))
-        require(type(activation) is _Activation, "handshake_activation_required")
+        require(type(activation) is self._activation_type, "handshake_activation_required")
         require(
             purpose in {"handshake_only", "snapshot", "config_readback_once"}
             and activation._purpose == purpose,

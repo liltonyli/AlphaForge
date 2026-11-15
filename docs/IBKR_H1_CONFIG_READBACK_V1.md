@@ -1,16 +1,20 @@
 # H1 Single-Use Paper TWS Configuration Readback V1
 
-Status: **offline implementation; independent code/security audit pending**.
-Base: `a86f58d694420374b030024dc1946ba0a22c9711` (PR #59 merge).
-Purpose: `config_readback_once`. No real acquisition is authorized or enabled.
+Status: **PR #60 offline implementation merged; real-gate proposal locally
+implemented, independent code/security audit pending**. The PR #60 security PASS
+is operator-reported and applies only to its offline candidate, not this proposal.
+Original offline Base: `a86f58d694420374b030024dc1946ba0a22c9711` (PR #59 merge).
+Real-gate Base: `79e59dd1829e8fc4752aca71f6b56f539e63218e` (PR #60 merge).
+Purpose: `config_readback_once`. No real acquisition is authorized or enabled;
+no reviewed real issuer is installed.
 **Paper Execution: NO-GO. Live Trading: NO-GO.**
 
 ## Scope and reused boundaries
 
 [config_readback.py](../src/alphaforge/ibkr/config_readback.py) implements an inert
 adapter and `run_config_readback_offline`, which requires a controlled socket
-factory. There is no production CLI, real configuration launcher, environment
-activation switch, order sender or executable permit. The existing `_Activation`
+factory. It has no real activation switch, order sender or executable permit.
+The separate real-capable launcher proposal below is structurally default-closed. The existing `_Activation`
 rejects this purpose without a callable test factory both at construction and
 socket creation, and rejects a real socket returned by that factory. Trusted
 injected Python is not a sandbox; verification additionally denies OS networking.
@@ -151,7 +155,9 @@ full configuration and raw sources. **Every report permanently has**
 No M1 funding claim adapter or execution permit is produced. An acquisition
 report is a historical attempt summary, not reusable current-session evidence;
 restart, reconnect or relevant configuration change invalidates its scope.
-No real change detector, current-session identity or Broker authentication exists.
+No real-session observation or Broker authentication has been performed. The
+local metadata checks proposed below are not independently established Broker
+identity or a continuous configuration/session change detector.
 
 ## H1-RB-01 targeted evidence-loss remediation
 
@@ -221,6 +227,163 @@ write/acknowledgement failure, corrupted persisted bytes, evidence loss during
 publication, result reopening and normal-capacity success. All five admission
 and authentication flags remain false in every assessment and result. Current
 verification and pending independent targeted re-audit are recorded in PROGRESS.
+
+## Proposed real gate and launcher V1 — unavailable for operation
+
+Local-only development authorization permits implementation, fictional testing
+and local commits. It does **not** authorize a TWS connection, real configuration
+read, private Broker/account evidence access, settings change, order, push, PR or
+merge. This code is a proposal for independent audit and separate actual-readback
+authorization; no actual acquisition is marked complete and H1 is never admitted.
+
+The dedicated module is
+[config_readback_gate.py](../src/alphaforge/ibkr/config_readback_gate.py), with the
+isolated [tools/ibkr_config_once.py](../tools/ibkr_config_once.py) entrypoint.
+It is not registered in the normal CLI, Dashboard, trading pipeline or execution
+launchers. Its interface is `--preflight <private-json> --sdk-source <1052.1-source>
+--evidence-dir <pinned-private-root>` under isolated macOS Python. Currently every
+invocation refuses **before parsing those paths or opening TTY, evidence, SDK,
+process/listener observations or socket construction**:
+`_APPROVED_ISSUER` is None, and there is no public setter, CLI approval switch or
+environment bypass. A real TTY phrase alone cannot install a reviewed issuer.
+
+A future separately reviewed code/deployment change must install the exact
+`_ReviewedIssuer` identity, review-reference digest, selected policy and canonical
+private evidence root. The digest is a review reference, not cryptographic proof
+of review, human identity or Broker facts. No accepted review/deployment binding
+exists today. Trusted injected Python could replace module state; this API is not
+a sandbox against arbitrary Python. Verification replaces the constructor only
+inside controlled tests under OS/Python socket denial; that seam is not an
+operational flag or part of the launcher API.
+
+The private audited-issuer proposal is:
+`_run_real_gate(data, sdk, terminal, evidence, attempt, *, directory, issuer)`.
+It accepts no socket factory or authorization Boolean. Public main would supply
+only the controlling OperatorTerminal, private input/files and pristine pinned
+SDK staging. The current absent issuer blocks both that runner and actual socket
+construction. `_RealActivation` is a distinct exact type: it reuses claim-once
+lifecycle but neither calls the controlled activation constructor nor its socket
+opener. Its dedicated constructor has no test_factory parameter. The existing
+`_controlled_activation` guard and old Wire activation types remain unchanged.
+Old approval/adapter types reject real approvals/activations, and the real adapter
+rejects controlled Handshake/Snapshot/offline approvals. One inherited
+`_HandshakeApproval` lifecycle still owns PID/generation/scope/expiry/lease checks;
+no second approval ledger or generic Broker permission framework is introduced.
+
+The closed SDK profile and final byte checks are the same reviewed ConfigBoundary:
+startApi 271, exactly one reqConfigProtoBuf 308 and matching native response 310,
+followed by local physical close. Real and test sources share the same official
+encoder/decoder, packet/callback correspondence, queue bounds, H1-RB-01 capture
+loss handling and publication path. No order/configuration write/subscription or
+other account/position/order/market query is added. The inherited at-most-once
+connection/request markers are consumed before failure; there is no reconnect or
+retry. No execution launcher or executable trading permit is created.
+
+### Preflight policy and evidence classes
+
+The proposed policy is `operator_attested_h1_readback_v1`, not acceptance of the
+financial trust model. Its strict, flat JSON fields match `_Claims` exactly;
+duplicate/unknown keys, wrong types/versions, non-UTC/stale timestamps and UNKNOWN
+or conflicting required claims deny. Required fields are:
+
+- schema_version=1, purpose=config_readback_once and the exact policy;
+  host=127.0.0.1, port=7497, profile=paper_tws, explicit account, nonzero client_id,
+  request_id, sdk_version=1052.1, exact server_version within 219–226 and
+  0 < timeout_ns <= 10,000,000,000.
+- tws_pid, tws_uid (same local uid), absolute tws_executable, UTC tws_started_at,
+  tws_instance, tws_build, session and positive session_generation; observed_at
+  must be UTC, not future and no older than 30 seconds.
+- paper_login=OPERATOR_ATTESTED_PAPER, readonly_api=OPERATOR_ATTESTED_ON,
+  automatic_binding=OPERATOR_ATTESTED_OFF, client_id_checked=true and
+  historical_state=OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT.
+
+| Class | What the proposal checks | What it does not establish |
+| --- | --- | --- |
+| A: operator claims | Fresh exact account, Paper login, build/instance/session, Read-Only ON, binding OFF, selected client and historical-state attestations. | Independent Paper identity, true settings, account ownership or absence of external history. |
+| B: local OS observations | Bounded macOS ps PID/uid/start/executable metadata and lsof machine fields for exactly that PID and one loopback 127.0.0.1:7497 LISTEN entry. Recheck identity before socket construction, config send, assessment and final publication. | Broker authentication, executable signing/build authenticity, Paper login or changes that do not alter observed process/listener identity. |
+| C: SDK observations | Native negotiation, account pin, exact request write-completion/response/callback evidence and target optional Boolean. | Independent source authenticity, financial completeness or execution permission. |
+| D: independently established Broker facts | NOT_ESTABLISHED; never inferred from A/B/C. | No approved method closes this gap here. |
+
+The [lsof field documentation](https://lsof.readthedocs.io/en/stable/manpage/)
+supports explicit p/f/n/T machine-field selection; the proposal requests the file
+field explicitly for version compatibility. Commands have fixed absolute paths,
+argument arrays, numeric PID/port selectors, UTC/C locale, at most one second per
+command and bounded accepted output. Tests replace command output and never probe
+an actual TWS process/listener. Actual host compatibility remains unverified.
+OS checks are checkpoints, not atomic process/socket binding or continuous
+monitoring of login/settings changes. Build and session claims remain class A.
+Separate audit must explicitly accept the selected A/B read-only policy before
+any future deployment; it cannot satisfy D or any financial/execution gate.
+
+The real scope extends (without changing the original offline canonical encoding)
+ReadbackScope with preflight-content and local-observation hashes, reviewed issuer
+binding and current runner PID/uid. It still binds the account/client, actual
+reserved lease epoch, owner/session/configuration generation, SDK pins, exact
+server/reqId/framed bytes, approval identity, evidence directory and both clocks.
+Intent and approval use the same private fsynced files and exact readback checks.
+The final socket guard rechecks the installed issuer, unchanged root/history,
+retained exact intent/approval bytes, immutable scope, claimed receipt, lease and
+expiry **after** bounded OS probes and immediately before socket construction.
+H1-RG-01 remediation makes this the full existing `_ConfigBoundary._check_binding`
+check, reached through the exact bound `_RealBoundary`. Fresh samples must satisfy
+`issued_at <= now_utc < expires_at` and the consumed receipt's strict monotonic
+interval. The final monotonic sample used in the elapsed-time relation is stored
+once and passed to `_HandshakeApproval._check` before that same value is used
+in the comparison. An earlier valid monotonic check cannot authorize a later
+relation sample at or beyond expiry, even when the discrepancy is only 1 ms.
+UTC/monotonic elapsed disagreement must be <=250 ms; that tolerance
+does not extend either expiry or permit UTC before issuance. Current receipt,
+boundary, scope and lease identities must match, with no latched boundary failure.
+The same real-activation guard runs immediately before `socket.connect` and each
+`socket.send`, including API hello, bootstrap, config and short-write continuation.
+Legacy Handshake/Snapshot/controlled profiles retain their existing guards and
+permissions; the shared transport's additional activation hook grants no authority.
+Authorization failure latches the handoff and records fixed diagnostic codes;
+restored clocks cannot rearm it. Physical cleanup still runs without authorization.
+These are local checkpoints, not cross-system atomic authorization: a clock or
+external state can change after the last sample or during a blocking syscall.
+Previously sent bytes cannot be recalled. A failure between short writes stops
+the next send and retains incomplete-write evidence; it does not prove that the
+Broker received no prefix. No continuous future-clock protection is claimed.
+No acquired response, port number or DU prefix independently authenticates Paper.
+
+The policy pins one canonical private evidence root. Only the current exclusive
+attempt directory may exist there: any prior/unrecognized entry STOPs, even a
+claimed successful prior attempt. The guard rechecks this metadata rather than
+parsing or waiving old journals. A failed/uncertain operation cannot rearm or
+switch roots through argv. This is deliberately first-attempt-only; no accepted
+history recovery/rollover or global Broker history verification is implemented.
+Operator history attestations and an empty root do not prove Broker-side history.
+
+### Timing, results and remaining operational gates
+
+The same <=10-second budget includes OS checks, intent persistence and both human
+confirmations. No 120-second approval window is imported from older launchers.
+A real operator may find that impractical; extending it requires separate design
+acceptance. Connect remains <=2 seconds; reader join <=200 ms, cleanup allowance
+250 ms. Filesystem/kernel stalls are not hard real-time guarantees. No network or
+publication retry is added. A missing native close/evidence loss remains failure
+regardless of physical closure. Uncertain physical/worker/lease release retains
+the shared fence, using an accurate cleanup/lease prompt; old launchers retain
+their original default message and behavior. Separate recovery is required.
+
+Real-path provenance remains BROKER_OBSERVED / REAL_WIRE_UNAUTHENTICATED (class C),
+never SYNTHETIC to obtain consistency. The unchanged verifier therefore retains
+INDETERMINATE/PROVENANCE for an otherwise matching explicit false; true remains
+BLOCKED, missing remains UNKNOWN. Acquisition/persistence completion is assessed
+separately from provenance: a complete read may be a negative observation and
+cannot grant H1. All five authority fields stay false, including launcher errors.
+Raw/result publication is the same H1-RB-01 path, with exact source-kind disclosure,
+reopening checks, refreshed report and quarantine on failed acknowledgement.
+There is no atomic SQLite/file/network transaction or Broker cancellation proof.
+
+No real TWS/configuration/private-account evidence was read in development. Actual
+Paper identity/configuration, local host probe compatibility, reviewed deployment
+binding, operator timing, prior-attempt recovery and authentic current-session
+source custody remain external gates. D2/D4, complete liabilities/applicable fees,
+external orders, account ownership and real execution recovery remain unresolved.
+Real code acceptance and a separate exact one-shot actual-readback authorization
+are both required. **Paper Execution: NO-GO. Live Trading: NO-GO.**
 
 ## Verification and future prerequisites
 

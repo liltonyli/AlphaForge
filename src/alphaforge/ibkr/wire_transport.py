@@ -90,6 +90,13 @@ class _Activation:
             )
             self._claimed = True
 
+    def check_authorization(self) -> None:
+        """Additional handoff guard; legacy profiles keep their existing checks.
+
+        The separate real config activation overrides this with its full consumed
+        approval/binding/dual-clock guard. This hook grants no new permissions.
+        """
+
     def open_socket(self):
         with self._lock:
             require(self._claimed, "wire_activation_not_claimed")
@@ -314,6 +321,7 @@ class FramedConnection:
         try:
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
+            self.owner.activation.check_authorization()
             self._socket.connect((self.host, self.port))
             require(self._lifecycle("connect_returned"), "wire_lifecycle_evidence_failed")
             self._remaining()
@@ -360,6 +368,7 @@ class FramedConnection:
             try:
                 while written < len(packet):
                     self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
+                    self.owner.activation.check_authorization()
                     n = self._socket.send(packet[written:])
                     require(
                         type(n) is int and 0 < n <= len(packet) - written,
