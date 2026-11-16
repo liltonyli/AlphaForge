@@ -304,3 +304,72 @@ deadline. Its timing/Stop matrices preserve zero emissions for pre-admission
 invalidity and retain possible-send semantics for failures after valid admission.
 The original 85 Module 4 tests, original audit assertions and M3 evaluator remain
 unchanged. No timeout is increased and no negative case is skipped.
+
+### Final HIGH counterexample boundary coverage
+
+The original two failures are **obsolete harness preconditions**, not passing
+regressions: they expect NOW+12 consent to be accepted and assert
+`actual_coverage_deadline < checks.expires_at`. The corrected source expiry and
+advertised deadline are both NOW+3. `approve` therefore raises STALE at NOW+2,
+before permit issuance, dispatch consumption or local admission, with zero Fake
+emissions. Original files/logs remain unchanged, and their historical FAIL remains.
+
+The separate `test_ibkr_supervised_lifecycle_high_boundary.py` directly exercises
+the original vulnerable waits. It retains the original D2/D4 source times and
+30-second age limit. Consent is bounded by the implementation's publicly reported
+deadline and rehashed before issuance, using normal APIs: NOW+12 on rejected
+`18f12f67bf032913cfd432f32b98857aa6fe56ba`, NOW+3 on corrected
+`e35935f3b405a69ce3526e99448945122f0e9d0b`. This timing difference is deliberate
+and disclosed; consent is never extended after issuance and evidence is never
+refreshed. Both revisions successfully approve and reach the blocking boundary.
+
+| Original case / replacement | Rejected source | Corrected source |
+| --- | --- | --- |
+| D2 liabilities, transport wait until NOW+4 | One Fake emission; zero-send assertion fails | Zero emissions, STALE/NOT_SENT; final original M3 evaluation observed |
+| D4 fees, transport wait until NOW+4 | One Fake emission; zero-send assertion fails | Zero emissions, STALE/NOT_SENT; final original M3 evaluation observed |
+
+The test observes, without replacing, the original M3 evaluator's result in the
+actual dispatch thread after the wait. It asserts BLOCKED/STALE, verifies that
+the final admission hook never successfully returns, and checks NOT_SENT,
+zero emission, consumed-permit rejection and exact recovery. Main-thread raw M3
+assessment alone cannot satisfy that dispatch-thread assertion. At the final-
+admission seam, all earlier authorization checks already succeeded before the
+clock changes, so an earlier cached consistency report cannot pass the test.
+
+The complete 20-case matrix covers both D2 and D4:
+
+| Scenario | Deterministic coverage / result on corrected source |
+| --- | --- |
+| A: covered-from expiry before final admission | NOW+4 at transport wait, after committed PREPARED, and immediately before final admission; zero successful admissions/emissions |
+| B: exclusive expiry equality | Same three seams at NOW+3; zero successful admissions/emissions |
+| C: approval still valid while M3 expired | Unreachable for an accepted approval and unchanged original evidence; original overlong consent rejects before any attempt; deadline-bounded consent succeeds |
+| D: approval and M3 both expired | All 12 A/B cases explicitly assert both deadlines have elapsed; dispatch-thread M3 still runs and returns STALE |
+| E: evidence valid at admission, expired before emission | Successful admission observed at NOW+2, coherent clocks advance to NOW+3 in the pre-emission hook; one possible send, UNCERTAIN/POTENTIALLY_SENT, full reservations and Kill Switch |
+| F: Stop before admission | Stop latch completes before the admission hook resumes; zero emissions |
+| G: Stop after admission, before emission | Stop arrives after a successful hook return; exactly one Fake emission, never NOT_SENT, full reservations |
+| H: restart after possible/uncertain send | E/G reopen with exactly the recorded result and Kill Switch on; no transport replay or second emission; consumed permits cannot retry |
+
+C is a contract proof, not a skipped case. Let A be accepted approval expiry, E
+be the earliest applicable original evidence expiry and t the coherent dispatch
+time. The unchanged `approve` check requires A <= E; evidence expiry requires
+t >= E and live approval requires t < A. These cannot hold together. The tests
+exercise rejection of A > E and successful approval at A = E without altering
+source times, validity rules or permissions. The existing remediation matrix
+continues to cover acquisition-derived, explicit-provenance and shorter-policy
+cutoffs in addition to covered-from expiry; all source deadlines remain binding.
+
+The final identical new test file, run against an exact rejected `src/` archive,
+reports **18 failed / 2 passed**. All 12 pre-admission expiry cases reach the
+zero-emission assertion and fail with one emitted request each; two overlong
+approval cases fail because the old code accepts them; two post-admission expiry
+cases incorrectly confirm the stale observation; two Stop-before-admission cases
+emit. The two after-admission Stop cases already pass on rejected source.
+Corrected source passes **all 20**, including each original replacement; the
+complete affected selection passes **1,134**. No production change was needed.
+
+This completes local adversarial coverage of the two original HIGH scenarios,
+not independent security acceptance. The original audit remains FAIL for its
+reviewed revision; independent Astra High targeted re-audit is outstanding.
+Post-admission scheduling/clock advancement, trusted-Python instrumentation and
+real-network non-atomicity limits remain as documented above. Full commands,
+source provenance, log locations and actual results are recorded in PROGRESS.

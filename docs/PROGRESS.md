@@ -1,5 +1,117 @@
 # Progress
 
+## Module 4 final HIGH counterexample coverage (2026-11-15)
+
+Verified clean branch `feature/ibkr-supervised-order-lifecycle-v1` at exact
+remediation HEAD `e35935f3b405a69ce3526e99448945122f0e9d0b`, direct parent
+`18f12f67bf032913cfd432f32b98857aa6fe56ba`, and Base
+`1b247b2776ca70f776ab4579122034f2fbe04486`. Read both original failing tests and
+independent findings. This milestone changes only a new test file
+`tests/test_ibkr_supervised_lifecycle_high_boundary.py`, the lifecycle document
+and this progress record. All production code, the original 85 tests, previous
+112 remediation tests, financial contracts and `uv.lock` are unchanged.
+
+Both original HIGH failures are classified as obsolete harness preconditions:
+NOW+12 consent exceeds the corrected NOW+3 evidence deadline, so approval raises
+STALE at NOW+2 before permit issuance/admission, with zero emissions. Their
+original final zero-send assertions no longer execute. They also assert the
+obsolete strict inequality between actual and advertised expiry. The new tests
+explicitly verify this early rejection and do not turn the historical FAIL into
+a PASS by editing its script or assertions.
+
+Separate D2/D4 replacement cases use original source times and legitimate consent
+bounded by the public deadline: NOW+12 on rejected code, NOW+3 on corrected code.
+Both versions successfully approve and reach the original transport wait. At
+NOW+4 each rejected case emits once and fails the zero-send assertion; each
+corrected case returns STALE/NOT_SENT with zero emissions and no successful
+admission. Observers prove that the dispatch thread re-runs the original M3
+evaluator after expiry; an unrelated main-thread assessment is not enough.
+
+The new 20-case matrix covers A/B/D with 12 cases: two source dimensions x three
+seams (transport wait, committed PREPARED, final admission) x equality/after
+expiry. C has two explicit early-rejection/unreachability tests; E/H have two
+post-admission-expiry/unknown-recovery tests; F/G/H have four Stop-order/recovery
+tests. Recovery reproduces exact results, retains possibly-sent reservations,
+starts killed and never re-emits. Duplicate consumed permits reject.
+
+For C, accepted consent requires A <= E, expired evidence requires t >= E and
+valid consent requires t < A. Therefore valid consent with expired original
+evidence is unreachable under coherent clocks and the unchanged, bound plan.
+Tests reject overlong original consent and then accept consent at the corrected
+bound; no source refresh or authorization extension is used. Existing tests
+continue to cover every D2/D4 acquisition, covered-from, explicit expiry and
+shorter-policy bound. Detailed A-H matrix and per-original mapping are in
+`docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`.
+
+Actual verification:
+
+| Selection | Result |
+| --- | --- |
+| Final new matrix against exact rejected source | **18 failed, 2 passed**, 1.55s; all 12 pre-admission cases reached zero-send assertions and each observed one emission |
+| New matrix on corrected source, before adding admission-return observers | **20 passed**, 1.79s |
+| Final new matrix within affected regression after adding observers | **20 passed** |
+| Final affected regression including original 85 and previous 112 cases | **1,134 passed**, 18.80s; zero skipped, two existing dependency warnings |
+| Unchanged original independent script on unchanged corrected production | **47 passed, 2 failed**, 2.23s; four MEDIUM cases still pass, two HIGH approval-stage failures retained |
+| Ruff, format and diff checks | Passed |
+
+Rejected failures also include two old overlong approvals accepted, two stale
+post-admission observations confirmed, and two Stop-before-admission emissions.
+The two Stop-after-admission cases pass on both revisions. No failure was skipped
+or timeout increased. An initial new-test run was 18 passed / 2 failed because
+its observer passed an outward copied order to the canonical identity-only
+lookup. The observer now obtains the canonical order via the existing core
+lookup; production authorization checks remain unchanged. Logs preserve that run.
+
+The comparison uses `git archive --format=zip
+18f12f67bf032913cfd432f32b98857aa6fe56ba src`, extracted outside Git at
+`/private/tmp/alphaforge-m4-independent-audit/high-boundary-rejected-18f12f6`.
+Its lifecycle source bytes were compared directly with `git show` and have SHA256
+`6a74b0cd3a0113b78dedafd43a5e061939b3bf92b448fb69de6e0ad4fc19863b`.
+A separate copy of the original runner changes only its imported source root and
+adds the revision label. Original runner, sandbox, report and scripts are intact.
+Both executions use the same current test file, original fixtures, pinned SDK,
+FakeSocket and locked Python 3.12.16 / pytest 9.2.0 environment. The sandbox
+verifies network bind, credential-canary read and repository-write denial before
+project imports, with a second Python socket audit denial. No real Broker data,
+connections, order placement or spending occurred.
+
+Logs: `/private/tmp/alphaforge-m4-high-coverage/{rejected-final,regression-final,
+original-final}.log`; intermediate `corrected-initial.log`, `corrected-matrix.log`
+and `rejected-matrix.log` remain. Historical logs were not overwritten:
+
+```text
+original-before.log       437ebe4e41f3b545b69c941d3601417cd4c08ea9354e1ff2df7ca6d3e002f86c
+original-after-final.log  848bf6aa549211ccade1d6c05af51096b2f761ebd5f263b0ab519448511f5f08
+```
+
+Their directory is `/private/tmp/alphaforge-m4-remediation`. Original audit
+script/report/runner/sandbox hashes still match the preceding milestone.
+Reproduction from the feature worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-independent-audit/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m4-independent-audit/tmp \
+  .venv/bin/python -I /private/tmp/alphaforge-m4-independent-audit/run.py \
+  tests/test_ibkr_supervised_lifecycle_high_boundary.py
+```
+
+For rejected source, substitute the copied runner at
+`/private/tmp/alphaforge-m4-independent-audit/high-boundary-rejected-18f12f6/run.py`.
+For original history, substitute the test path with the untouched
+`/private/tmp/alphaforge-m4-independent-audit/test_independent_m4.py`. The final
+combined selection is the new test file plus the nine-file affected selection
+listed in the previous milestone. No unrelated full suite was rerun.
+
+Local coverage now demonstrates the originally vulnerable D2/D4 boundary is
+rejected before admission under legitimate inputs. This is not an independent
+closure or acceptance verdict. The original audit FAIL and real execution gaps
+remain; independent Astra High targeted re-audit is ready but outstanding.
+Final validation, admission and emission remain separate events, with the
+previously documented scheduling/TOCTOU and network non-atomicity limitations.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**. Exposure
+remains **PROPOSED / NOT ACCEPTED**. No push, PR, merge or permission activation.
+
 ## Module 4 M4-A01/A02 targeted remediation (2026-11-15)
 
 Local implementation only, pending independent Astra High targeted re-audit.
