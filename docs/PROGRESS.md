@@ -1,5 +1,110 @@
 # Progress
 
+## Module 2: Paper Identity & Runtime Readiness V1 (2026-11-15)
+
+Before implementation, the connected GitHub API resolved latest `main` to
+`4d177afde740e99617cde72576eeec9f8a8da646`, identical to the requested Base,
+local `main` and `origin/main`. The exact merge's push-triggered
+[CI #113](https://github.com/liltonyli/AlphaForge/actions/runs/43711964672)
+was completed with conclusion success. Development is isolated on
+`feature/ibkr-paper-identity-readiness-v1` in
+`/private/tmp/alphaforge-paper-identity-readiness-v1`; the original main worktree
+is unchanged. This task authorizes offline implementation and local commits only.
+
+Added `ibkr/paper_readiness.py`, its focused tests and opt-in SDK verifier, plus
+`docs/IBKR_PAPER_IDENTITY_RUNTIME_READINESS_V1.md`. The single pure module reuses
+the existing Binding/Provenance/AccountIdentity contracts, ConfigurationClaim,
+full raw H1 configuration verifier, official SDK pins and contract validator.
+Fixtures reuse the official decoder, CallbackBridge, FakeSocket and private
+evidence writer. Existing acquisition, gate/approval/lease, runtime/wire,
+persistence/fencing, execution/funding, Risk, Kill Switch and Contract A/B
+implementations are unchanged. No SDK or Broker allowlist was extended.
+
+Versioned bounded snapshots separate A operator claims, B local observations,
+C SDK observations and D independently authenticated facts. D has no accepted
+verifier in this version. Seven separate diagnostic outcomes preserve missing
+evidence and unsupported provenance; even fully consistent synthetic inputs
+leave Paper identity and runtime readiness UNKNOWN. All five authority flags
+are permanently false and Boolean report coercion raises. Private canonical
+source equality/hashes detect corruption or disagreement, never authenticity.
+Public reports contain only fixed vocabulary. Explicit H1 false satisfies at
+most scoped observation consistency; real-source false retains UNKNOWN, true
+blocks, and missing/conflicting/unverifiable evidence cannot grant readiness.
+
+Exact process/build/endpoint/account/client/session/generation/connection,
+owner/lease, SDK/server and configuration bindings are checked. Dual explicit
+clocks, exclusive expiry, maximum age, retained prior watermarks, lifecycle
+invalidations, duplicate/replayed sources and prior-attempt uncertainty fail
+closed. Caller history is not independently verified. External Broker activity
+remains unverified even when absence is asserted. No monitor, retry, rearm,
+fence-release operation or execution permit is added. H1-RG-01 and H1-RB-01
+protections remain intact.
+
+Actual verification (all selected tests passed, no skips):
+
+| Selection | Result |
+| --- | --- |
+| New pinned SDK/FakeSocket readiness verifier | **119 passed**, 0.49s |
+| Existing pinned H1 configuration evidence verifier | **73 passed**, 0.12s |
+| Existing pinned H1 readback verifier | **101 passed**, 2.11s |
+| Existing pinned H1 Real Gate verifier, including H1-RG-01 | **128 passed**, 2.67s |
+| H1 Wire/IO/Handshake/Activation/Scoped/lease/bootstrap/runtime plus execution-admission and supervised-exposure regression | **665 passed**, 1 warning, 3.24s |
+| Existing direct PaperCoordinator regression | **692 passed**, 2 warnings, 50.16s |
+
+Total: **1,778 passed**, 3 existing deprecation warnings (NumPy timedelta and
+synthetic fork-from-threaded-process). The focused suite also checks corruption
+of a reopened fictional `PrivateEvidence` file, malformed and injected inputs,
+class promotion, Live/wrong account claims, process/listener mismatch, clock
+rollback/expiry, reconnect/restart, duplicate/conflicting H1 callbacks, redaction,
+side-effect denial and attempts to turn reports into permits. Preliminary new
+suite runs passed 100 and 116 tests; the final 119 includes tightened evidence
+expiry containment and missing-schema checks. No complete repository suite was
+run because no shared implementation boundary changed.
+
+The 665-test selection was `test_ibkr_{wire,io_ordering,handshake,activation_gate,
+scoped_activation,runtime_lease,scoped_acquisition,bootstrap,runtime,
+execution_admission,supervised_exposure}.py`. The 692-test selection was
+`test_{transport_attachment_lifecycle,http_coordination,coordination,
+coordination_refresh_close,owner_session,owner_session_safety,durable_execution,
+pinned_execution,http_response_slots,http_response_snapshots}.py`.
+
+All pytest/verifier processes ran under macOS `sandbox-exec` with OS network
+denial and credential/private-source read denial, an empty environment, isolated
+Python `-I`, no bytecode and disabled pytest plugin autoload. Before loading
+project code, the retained runner actually checked OS loopback bind denial and
+fictional sensitive-file read denial, then installed Python socket audit denial
+and a 180-second watchdog. It asserted source imports from this worktree. No
+real TWS/Broker process, socket, account, configuration or private Broker evidence
+was accessed. Native input was solely fictional FakeSocket data using staged
+official SDK **1052.1** with existing source/setup manifest pins.
+
+Reused the existing Python environment: Python **3.12.16**, pytest **9.2.0**,
+Ruff **0.17.4**, protobuf **7.36.2**. The worktree and original committed uv.lock
+are byte-identical, SHA256
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+No sync/install, dependency edit, SDK download or spending occurred. Repository
+Ruff lint/format and whitespace diff checks passed. Raw test logs, runner and
+OS profile remain outside Git in `/private/tmp/alphaforge-readiness-verification`.
+The runner's `tool` mode accepts the four verifier paths and
+`--sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'`;
+`pytest` mode accepts the exact selections above. Use its retained `offline.sb`,
+an empty environment with `PATH=/usr/bin:/bin`, `TMPDIR=/private/tmp`,
+`PYTHONDONTWRITEBYTECODE=1`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` and
+`ALPHAFORGE_DENIED_CANARY=/private/tmp/alphaforge-readback-denied-canary`, then
+the original worktree's `.venv/bin/python -I` to run `run.py`.
+
+Remaining external gates are actual process/build/login/configuration/source
+custody and Paper identity, current lease/session evidence, prior-attempt
+recovery and external Broker activity. A separately reviewed deployment/issuer
+and explicit authorization for the exact existing one-shot H1 read-only scope
+plus local/private observations are required before real validation. D2/D4,
+complete liabilities, applicable fees, external orders and actual execution
+recovery remain independent blockers. Independent Astra High security audit is
+**pending**; these are developer verification results, not collaborator approval.
+No push, PR creation, merge, real connection, configuration change or order is
+authorized or performed. Historical audit records below are preserved.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## PR #61 integration after PaperCoordinator PR #62 (2026-11-15)
 
 Integrated main `9f5f8ecddaef31bcda319722d6e5724eade46d0d` into the existing
