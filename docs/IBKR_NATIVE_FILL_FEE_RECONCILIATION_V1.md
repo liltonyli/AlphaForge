@@ -1,8 +1,10 @@
 # Offline native fill and fee reconciliation V1
 
-Status: M5-AUD-01 targeted remediation; independent Astra High re-audit pending.
-The audit rejected `377f978d793fe0d2aa8acde8e17affeaeeda9b48` for a MEDIUM
-report-correctness defect. That historical verdict remains unchanged.
+Status: M5-RA-01 targeted remediation; independent Astra High re-audit pending.
+The independent re-audit closed M5-AUD-01 but rejected
+`e0866a630884b817d2844f6d36bd356effedc50b` for MEDIUM M5-RA-01: cached derived
+state could disagree with attached captures. Both that verdict and the original
+rejection of `377f978d793fe0d2aa8acde8e17affeaeeda9b48` remain historical facts.
 Funding Admission: **NO-GO**. Paper Execution: **NO-GO**. Live Trading: **NO-GO**.
 This is Phase 1 offline research infrastructure. No real Broker operation,
 funding admission, financial booking, reservation release or spending is enabled.
@@ -308,3 +310,51 @@ PASS or reconciliation defect. Explicit checks of the complete Git Python file
 manifest, including the new test, succeed under OS denial with one additional
 read-only allow for `dashboard/scripts/check_offline.py`. No tool/dependency upgrade,
 product workaround, network allowance or credential/write permission was added.
+
+
+## M5-RA-01 capture correspondence remediation
+
+The shared report-invariant boundary now calls the existing
+`replay_native_captures` with every attached capture and problem, the source
+policy/client/time fields, and the original journal replay limits and optional
+pinned SDK wrapper context. The evaluator retains that context in private report
+fields; it never infers larger limits from supplied evidence or imports an SDK on
+a report read. Protobuf evidence without its required wrapper context fails closed.
+
+Replay uses the existing Classic source/callback and Protobuf pairing checks and
+observations reducer. Its complete Observation must correspond to the supplied
+Observation, including events, snapshot, scope, generation, time bounds and
+quarantine/evidence-loss diagnostics. The comparison walks only the bounded tree
+produced by replay and requires exact types, float hexadecimal representations
+and Decimal tuples. This prevents Python equality from equating bool with int or
+hiding Decimal representation changes, while retaining legitimate quarantined NaN
+records (ordinary NaN equality would reject their unchanged replay).
+
+The check compares rather than replaces. No source, failure diagnosis, event,
+snapshot or finding is repaired, omitted or promoted. Construction, replacement,
+aggregate/dimension access and JSON serialization all use the same check, with no
+validity cache. A mismatched report returns INVALID for every dimension and the
+aggregate; JSON emits `report_valid=false`, `findings=[]`, and unchanged false
+authority flags. Original private evidence remains available for inspection.
+Supported partial, zero/missing/orphan fees, exact duplicates and quarantined
+conflicts keep their previous semantics. NativeEvidenceJournal, Callback Bridge,
+pinned decoder, financial contracts and reservation behavior are unchanged.
+
+The six unchanged independent counterexamples failed before the correction and
+pass afterward, including SDK-free reproduction. The new 75-case
+`tests/test_ibkr_native_capture_contract.py` additionally tests capture/event/
+snapshot substitutions, identity/generation mismatches, corruption, loss,
+duplicates/conflicts, restart/reopen, exact representations, custom limits,
+Protobuf context, direct construction, immutable replacement, object mutation and
+public diagnostics. See PROGRESS.md for actual commands, results and environment
+failures; the original 65 Module 5 tests and all earlier audit assertions remain
+unchanged.
+
+This boundary establishes correspondence within supplied evidence, not independent
+Broker authentication, source completeness, freshness renewal or tamper-proof
+in-process objects. Coherently fabricated inputs and evidence absent from every
+supplied source cannot be disproved here. Unprojected fields retain the existing
+Bridge semantics. Local source hashes are content checks only. Revalidation adds
+bounded replay work to each public read; no performance claim is made. Independent
+Astra High re-audit is still required before any acceptance decision. Funding
+Admission, Paper Execution and Live Trading remain **NO-GO**.

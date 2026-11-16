@@ -6,7 +6,7 @@ Even a fully observed quantity is neither authenticated inventory nor settlement
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -14,7 +14,12 @@ from enum import StrEnum
 from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.ibkr import execution_evidence as e
 from alphaforge.ibkr import observations as o
-from alphaforge.ibkr.callback_bridge import DEFAULT_LIMITS, Limits, NativeObservation
+from alphaforge.ibkr.callback_bridge import (
+    DEFAULT_LIMITS,
+    Limits,
+    NativeObservation,
+    replay_native_captures,
+)
 from alphaforge.ibkr.execution_admission import _shape
 from alphaforge.ibkr.native_persistence import (
     NativeEvidenceJournal,
@@ -118,6 +123,10 @@ class ReconciliationReport:
 
     # Private original-order scalar needed to validate FULL; never an authority.
     original_quantity: Decimal | None = None
+
+    # Original replay context; private diagnostics, never authentication or JSON fields.
+    replay_limits: Limits = DEFAULT_LIMITS
+    replay_wrapper_type: type | None = None
 
     def __post_init__(self) -> None:
         self._validated_outcomes()  # Same boundary as every subsequent read; no validity cache.
@@ -286,12 +295,36 @@ _BLOCKED = {
 _INVALID = {Dimension.EVIDENCE: {Code.INVALID, Code.JOURNAL}, Dimension.SELL: {Code.INVALID}}
 
 
+def _same_replay_value(expected: object, supplied: object) -> bool:
+    """Compare the bounded replay tree without coercion or NaN inequality.
+
+    Walk only the shape produced by existing replay. Invalid numeric evidence must
+    retain its quarantine diagnosis; float/Decimal representations remain exact.
+    """
+    if type(expected) is not type(supplied):
+        return False
+    if is_dataclass(expected):
+        return all(
+            _same_replay_value(getattr(expected, f.name), getattr(supplied, f.name))
+            for f in fields(expected)
+        )
+    if type(expected) is tuple:
+        return len(expected) == len(supplied) and all(
+            _same_replay_value(a, b) for a, b in zip(expected, supplied, strict=True)
+        )
+    if type(expected) is float:
+        return expected.hex() == supplied.hex()
+    if type(expected) is Decimal:
+        return expected.as_tuple() == supplied.as_tuple()
+    return expected == supplied
+
+
 @decimal_math
 def _report_invariants(r: ReconciliationReport) -> bool:
     """Bounded internal agreement only; never authenticate a constructed report.
 
-    Reuse the native source bounds and existing event reducer. Raw SDK decoding
-    and journal provenance validation remain exclusively at their original boundary.
+    Reuse native capture replay with the journal's limits and pinned wrapper context.
+    Journal provenance validation remains exclusively at its original boundary.
     No positive finding is added and no caller's contradictory field is repaired.
     """
     try:
@@ -350,6 +383,19 @@ def _report_invariants(r: ReconciliationReport) -> bool:
             check(type(source.events) is tuple and len(source.events) <= 4096)
             check(type(source.problems) is tuple and len(source.problems) <= 4096)
             check(all(type(p) is str and len(p) <= 4096 for p in source.problems))
+            replayed = replay_native_captures(
+                source.policy,
+                client_id=source.connection_client_id,
+                limits=r.replay_limits,
+                started_ns=source.started_ns,
+                observed_ns=source.observed_ns,
+                captures=source.captures,
+                problems=source.problems,
+                wrapper_type=r.replay_wrapper_type,
+            )
+            # Compare, never repair: retain every capture and diagnosis. This checks
+            # derived events/snapshot AND source scope, generation and time bounds.
+            check(_same_replay_value(replayed.observation, source))
             snapshot = source.snapshot
             if snapshot is not None:
                 check(type(snapshot) is o.Snapshot and snapshot.policy == source.policy)
@@ -470,7 +516,7 @@ def reconcile_native_journal(
             binding, policy, limits=limits, wrapper_type=wrapper_type
         ) as j:
             recovery = j.report(evaluated_at=evaluated_at)
-            return _project(binding, recovery, evaluated_at, sell)
+            return _project(binding, recovery, evaluated_at, sell, limits, wrapper_type)
     except StorageError:
         return _unavailable(Code.JOURNAL)
     except (ValueError, TypeError, AttributeError, ArithmeticError):
@@ -494,6 +540,8 @@ def _project(
     recovery: RecoveryReport,
     now: datetime,
     sell: SellClaims | None,
+    limits: Limits,
+    wrapper_type: type | None,
 ) -> ReconciliationReport:
     findings: list[Finding] = []
 
@@ -638,6 +686,8 @@ def _project(
         recovery.reservation_claim,
         recovery.transmission_claim,
         Decimal(binding.prepared.intent.request.quantity),
+        limits,
+        wrapper_type,
     )
 
 
