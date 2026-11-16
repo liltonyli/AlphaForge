@@ -1,5 +1,117 @@
 # Progress
 
+## Module 3: financial evidence coverage architecture milestone (2026-11-15)
+
+Verified latest GitHub main, local main and origin/main equal the requested Base
+`40f40ee6aa9ba9a33dbd54666f5b08d19cfab0a0`. Its push-triggered CI #115
+(run `43802223556`) completed successfully. Started from a clean worktree on the
+new independent branch `feature/ibkr-financial-evidence-gate-v1` at
+`/private/tmp/alphaforge-ibkr-financial-evidence-gate-v1`; no conflicting local
+changes were present in this task's worktree.
+
+Inspected the required ADRs, contracts, actual IBKR evaluators, financial types
+and shared Risk implementation. Scope decision: implement pure declared-scope
+D2/D4 coverage diagnostics by composing the existing IBKR evaluator; independent
+liability completeness and fee applicability/bound proof remain unsupported.
+The A/B/C/D/E evidence classification and explicit D2/D4 decision matrix are in
+`docs/IBKR_FINANCIAL_EVIDENCE_COVERAGE_V1.md`. No alternate financial profile is
+accepted; Contract A/B, the IBKR simulated budget and the proposed supervised
+exposure status remain unchanged. No Broker collection or execution is added.
+
+Initial implementation adds one pure bounded module and fictional adversarial
+tests. Preliminary focused verification passed 98 tests under OS network and
+credential-read denial. A later regression command referenced a nonexistent
+`test_financial_admission.py`; collection stopped with no tests run, and the
+selection was corrected. Final expanded verification is recorded below when
+complete; preliminary results are not final audit acceptance.
+
+`uv sync --locked --offline` succeeded using local cached packages, creating an
+independent worktree .venv without a network download or main-environment change.
+No dependency/lock edits, spending, push, PR, merge or Broker operation occurred.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**.
+
+### Module 3 final local verification and audit handoff (2026-11-15)
+
+Delivered `src/alphaforge/ibkr/financial_coverage.py`,
+`tests/test_ibkr_financial_coverage.py`, the D2/D4 decision matrix/API document,
+and this progress record only. The module composes the unchanged IBKR budget
+assessor and reuses its exact schema, fee categories, bounded Decimal types,
+context hashing and Risk path. It preserves source scopes/timestamps, explicit
+unknowns, all gross liabilities, account/plan/route/side applicability and
+per-order/per-fill/correction coverage. A supplementary declared cent-minimum
+floor rejects contradictory total fee bounds; it never derives a future upper
+bound. Independent D2/D4 proof dimensions always remain INDETERMINATE. Every
+admission/authentication/execution flag is permanently false; no permit exists.
+
+Actual verification under OS network and credential/private-source read denial:
+
+| Selection | Actual result |
+| --- | --- |
+| Final expanded `test_ibkr_financial_coverage.py` | **126 passed**, 0.85s, no warnings/skips |
+| Financial/contract regression combination, including the then-current 115 M3 tests | **1,244 passed**, 52 dependency deprecation warnings, 6.00s, no skips |
+| Existing pinned SDK 1052.1 / FakeSocket Paper readiness verifier | **360 passed**, 1.37s, no warnings/skips |
+| Repository Ruff lint / format and Git whitespace checks | Passed; 260 Python files formatted |
+
+The 1,244-test selection was `test_ibkr_{financial_coverage,execution_admission,
+supervised_exposure}.py`, `test_financial_{graph,types,content,evidence,trust}.py`,
+`test_paper_spending_cap.py`, `test_spending_cap_coverage.py`, and
+`test_readiness.py`. It contains 1,129 existing regression cases and 115 M3 cases.
+The subsequent 126-case focused run added 11 tests only; production code was
+unchanged after the successful combination/native regressions. The 52 warnings
+are existing exchange_calendars/NumPy timedelta deprecations. No unrelated full
+suite, real account acquisition or Broker networking was performed.
+
+Final adversarial cases include missing/nonzero/unpublished obligations,
+publication/interval gaps, historical reports and zero snapshots, outside orders
+after observation, source duplication/conflicts, rollback/expiry, unsupported
+account status/currency/contract, every missing fee category, both BUY/SELL,
+account/session/owner/plan/route mismatches, Fixed/Tiered ambiguity, repeated-fill
+minimum charges, late/missing/corrected fees, unproved upper bounds, forged
+source/authentication labels, and failed promotion into funding/execution.
+Report mutation/empty/duplicate findings, bounded fields, exact Decimal context,
+side-effect/clock denial and deterministic content recomputation are also tested.
+
+Every test process used `/usr/bin/sandbox-exec`, empty environment, Python `-I`,
+disabled bytecode/plugin autoload, and the independent locked worktree .venv.
+Before project import, the retained runner verified OS loopback-bind refusal and
+PermissionError on a denied fictional sensitive-file canary, then installed a
+Python socket audit denial. The profile denies network access and reads of
+credential/configuration/keychain locations, .env, Jts and private main data.
+The native verifier stages only the existing pinned official SDK source and uses
+fictional FakeSocket callbacks. No private account material was read.
+
+Reproduction artifacts remain outside Git at
+`/private/tmp/alphaforge-m3-verification`: `run.py`, `offline.sb`,
+`financial.log`, `readiness.log`, `focused.log` and `source-hashes.txt`.
+Commands use this prefix (runner modes are `pytest` and `tool`):
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m3-verification/offline.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  /private/tmp/alphaforge-ibkr-financial-evidence-gate-v1/.venv/bin/python -I \
+  /private/tmp/alphaforge-m3-verification/run.py
+```
+
+Append `pytest -q` and the selections above. For native readiness append
+`tool tools/verify_ibkr_paper_readiness.py --sdk-source
+'/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'`.
+Run `.venv/bin/ruff check .`, `.venv/bin/ruff format --check .` and
+`git diff --check` from the independent worktree.
+Python **3.12.16**, pytest **9.2.0**, Ruff **0.17.4**, protobuf **7.36.2**.
+The original committed uv.lock is unchanged, SHA256
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+
+The artifact is ready to submit for independent Astra High offline code audit;
+no audit has been performed or accepted in this task. Authentic current Paper
+identity, authoritative liability/publication/correction completeness, outside
+activity continuity, applicable all-fill fee bounds and real execution/recovery
+remain external blockers. Any narrower financial profile/reserve interpretation
+requires separate explicit architecture acceptance; it remains **PROPOSED /
+NOT ACCEPTED**. Contract A/B, existing IBKR semantics, ADR decisions, Risk,
+Kill Switch, idempotency and durable recovery remain unchanged.
+Stop after local implementation, testing and commit. No push, PR, merge or Broker
+operation. **Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 2 PRR-01 MEDIUM targeted report-contract remediation (2026-11-15)
 
 Verified the clean existing worktree
