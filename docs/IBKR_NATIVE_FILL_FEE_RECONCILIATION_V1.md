@@ -1,6 +1,8 @@
 # Offline native fill and fee reconciliation V1
 
-Status: local implementation; independent Astra High audit pending.
+Status: M5-AUD-01 targeted remediation; independent Astra High re-audit pending.
+The audit rejected `377f978d793fe0d2aa8acde8e17affeaeeda9b48` for a MEDIUM
+report-correctness defect. That historical verdict remains unchanged.
 Funding Admission: **NO-GO**. Paper Execution: **NO-GO**. Live Trading: **NO-GO**.
 This is Phase 1 offline research infrastructure. No real Broker operation,
 funding admission, financial booking, reservation release or spending is enabled.
@@ -215,3 +217,94 @@ environment. The SDK source manifest and protobuf versions are checked unchanged
 Exact final commands, counts, OS denial probes and logs are in `PROGRESS.md`.
 No independent security acceptance is claimed. Local implementation is prepared
 for an independent Astra High audit; push/PR/merge are not authorized here.
+
+## M5-AUD-01 report-contract remediation
+
+The independent audit identified that direct report construction could use FULL
+for IDENTITY/COMMISSIONS, or claim successful commission association with zero
+associations, missing/unknown fees and no native evidence. The original four
+safety assertions were rerun unchanged before production edits: **four failed**.
+Original scripts, report, outputs and rejected commit remain intact.
+
+The correction is one shared bounded report-invariant boundary:
+
+- `ReconciliationReport.__post_init__`, `outcome_for`, aggregate `outcome` and
+  `to_json` all call the same validator. No positive-validity cache or private
+  issuer marker is trusted; `dataclasses.replace` and later field mutation are
+  checked again on reads. This is internal consistency, not authentication.
+- A closed dimension/code/outcome grammar permits FULL only for observed fills.
+  Positive findings are unique within their dimension and require their actual
+  completion findings and supporting data. Exact duplicate findings, conflicting
+  success/failure findings and incompatible codes are invalid. Multiple distinct
+  conservative findings remain supported (for example history unknown/stale,
+  missing/orphan fees or unresolved SELL prerequisites).
+- Existing native capture bounds and the existing observations event reducer
+  validate the supplied native view's internal shape, policy/events/snapshot
+  agreement. No SDK callback is decoded here. Original raw-source decoding,
+  correspondence, provenance and journal replay remain at their original boundary.
+- A positive evidence dimension needs a usable non-quarantined native snapshot
+  with captures, connected/managed state and native client/scope/time consistency.
+  Identity/cumulative/fill/commission success also requires actual executions and
+  the prerequisite evidence findings; an empty or partial report gains none.
+- Native association counts must be exact bounded integers matching the native
+  view. Successful commission association requires at least one execution, all
+  executions associated, zero missing/orphan fees, supported revision IDs and a
+  present matching Decimal observed subtotal. Explicit zero is valid; None is not
+  zero. Conflicts/quarantine cannot support completion. Neither presence nor the
+  subtotal establishes history, fee finality or a future-fee upper bound.
+- Quantity fields must agree with exact native Decimal shares and the private
+  `original_quantity` supplied from the journal's registered PreparedOrder. FULL
+  requires that original quantity, equal observed quantity, zero arithmetic
+  unobserved quantity and compatible cumulative evidence. It cannot replace
+  missing execution evidence. Original quantity is an unverified supplied claim,
+  not an independently authenticated order or new financial contract.
+- When the existing evaluator suppresses totals following a conflict, dependent
+  FILLS/COMMISSIONS completion findings are now also BLOCKED. It cannot retain a
+  success label whose required numeric support it just suppressed. This changes
+  diagnostic consistency only: native deduplication, arithmetic, fee corrections,
+  reservations and replay are unchanged.
+
+Malformed public grammar retains the fixed `invalid_data` exception. Semantically
+contradictory report objects remain inspectable privately, but every dimension
+and the aggregate return INVALID. Public JSON has `report_valid=false` and an
+empty findings list, preventing publication of the caller's contradictory
+positive findings. No replacement success finding is manufactured. Valid normal
+reports have `report_valid=true`; this flag means only report-invariant agreement
+and conveys no trust or permission. A valid report can still have BLOCKED or
+INVALID findings from the evaluator, and missing dimensions stay INDETERMINATE.
+All authority flags remain false in every case.
+
+Representative public JSON excerpts for the original missing-fee counterexample:
+
+```json
+{"outcome":"INDETERMINATE","outcomes":{"commission_association":"CONSISTENT_UNVERIFIED"}}
+```
+
+After remediation (all other dimensions are also INVALID):
+
+```json
+{"report_valid":false,"outcome":"INVALID","outcomes":{"commission_association":"INVALID"},"findings":[]}
+```
+
+Complete original before/after JSON, unmodified independent assertions, test
+results and exact harness commands are recorded in PROGRESS. Native full/partial
+fills, zero/missing/orphan/conflicting fees, unsupported revisions and unknown
+history remain independently represented. The full original quantity may be
+observed even though independent historical completeness remains UNKNOWN; these
+are different dimensions, never a global completeness claim.
+
+`tests/test_ibkr_native_report_contract.py` commits the original four counterexample
+assertions without semantic changes and adds direct-construction, replacement,
+mutation, bounded type/count/state, missing evidence, duplicate/conflicting finding,
+empty/partial report, aggregate consistency, evaluator compatibility and privacy
+coverage. The original external audit file is also run unchanged.
+
+The independent SDK import failures are environment-isolation conflicts, not a
+product defect: a preloaded SDK contradicts tests requiring no SDK imports. Keep
+those unchanged tests in the SDK-free process. Ruff 0.17.4's restricted whole-tree
+format traversal reproducibly panicked with exit 101, `Expected a ruff source file`.
+This is a tool execution failure triggered by denied traversal, not a formatting
+PASS or reconciliation defect. Explicit checks of the complete Git Python file
+manifest, including the new test, succeed under OS denial with one additional
+read-only allow for `dashboard/scripts/check_offline.py`. No tool/dependency upgrade,
+product workaround, network allowance or credential/write permission was added.

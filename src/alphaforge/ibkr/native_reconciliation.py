@@ -20,10 +20,12 @@ from alphaforge.ibkr.native_persistence import (
     NativeEvidenceJournal,
     NativeJournalBinding,
     RecoveryReport,
+    _source_data,
     _utc,
 )
 from alphaforge.paper.fake_models import Reservation, Transmission
 from alphaforge.paper.financial_admission import AdmissionOutcome as Outcome
+from alphaforge.paper.financial_admission import validate_contract
 from alphaforge.paper.readonly_models import check
 from alphaforge.paper.storage import StorageError
 
@@ -114,43 +116,40 @@ class ReconciliationReport:
     reservation_claim: Reservation | None = None
     transmission_claim: Transmission | None = None
 
-    def outcome_for(self, dimension: Dimension) -> Outcome:
-        check(type(dimension) is Dimension)
+    # Private original-order scalar needed to validate FULL; never an authority.
+    original_quantity: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        self._validated_outcomes()  # Same boundary as every subsequent read; no validity cache.
+
+    def _validated_outcomes(self) -> tuple[bool, dict[Dimension, Outcome]]:
+        # Preserve the established fixed exception for malformed public grammar.
+        check(type(self) is ReconciliationReport)
         check(type(self.schema_version) is int and self.schema_version == 1)
         check(type(self.findings) is tuple and len(self.findings) <= 64)
         for f in self.findings:
             check(type(f) is Finding and type(f.dimension) is Dimension)
             check(type(f.outcome) is Outcome and type(f.code) is Code)
-        found = [f for f in self.findings if f.dimension is dimension]
-        if not found:
-            return Outcome.INDETERMINATE
-        if len(set(found)) != len(found):
-            return Outcome.INVALID
-        positives = {Code.CHECKED, Code.FULL}
-        if any(
-            (f.outcome is Outcome.CONSISTENT_UNVERIFIED) != (f.code in positives) for f in found
-        ):
-            return Outcome.INVALID
-        # These dimensions have no accepted positive verifier in this module.
-        if dimension not in {
-            Dimension.EVIDENCE,
-            Dimension.IDENTITY,
-            Dimension.FILLS,
-            Dimension.CUMULATIVE,
-            Dimension.COMMISSIONS,
-        } and any(f.outcome is Outcome.CONSISTENT_UNVERIFIED for f in found):
-            return Outcome.INVALID
-        for outcome in (Outcome.INVALID, Outcome.BLOCKED, Outcome.INDETERMINATE):
-            if any(f.outcome is outcome for f in found):
-                return outcome
-        return Outcome.CONSISTENT_UNVERIFIED
+        valid = _report_invariants(self)
+        outcomes = {}
+        for dimension in Dimension:
+            found = [f.outcome for f in self.findings if f.dimension is dimension]
+            outcomes[dimension] = (
+                _aggregate(found)
+                if valid and found
+                else Outcome.INDETERMINATE
+                if valid
+                else Outcome.INVALID
+            )
+        return valid, outcomes
+
+    def outcome_for(self, dimension: Dimension) -> Outcome:
+        check(type(dimension) is Dimension)
+        return self._validated_outcomes()[1][dimension]
 
     @property
     def outcome(self) -> Outcome:
-        outcomes = tuple(self.outcome_for(d) for d in Dimension)
-        return next(
-            o for o in (Outcome.INVALID, Outcome.BLOCKED, Outcome.INDETERMINATE) if o in outcomes
-        )
+        return _aggregate(tuple(self._validated_outcomes()[1].values()))
 
     @property
     def authenticated(self) -> bool:
@@ -197,20 +196,21 @@ class ReconciliationReport:
 
     def to_json(self) -> str:
         """Fixed enum diagnostics only; no identifiers, hashes, counts or amounts."""
-        outcomes = {d.value: self.outcome_for(d).value for d in Dimension}
+        valid, outcomes = self._validated_outcomes()
         return json.dumps(
             {
                 "schema_version": 1,
                 "semantics": SEMANTICS,
-                "outcome": self.outcome.value,
-                "outcomes": outcomes,
+                "outcome": _aggregate(tuple(outcomes.values())).value,
+                "outcomes": {d.value: value.value for d, value in outcomes.items()},
+                "report_valid": valid,
                 "findings": [
                     {
                         "dimension": f.dimension.value,
                         "outcome": f.outcome.value,
                         "code": f.code.value,
                     }
-                    for f in self.findings
+                    for f in (self.findings if valid else ())
                 ],
                 "authenticated": False,
                 "identity_admitted": False,
@@ -228,6 +228,225 @@ class ReconciliationReport:
             },
             sort_keys=True,
         )
+
+
+def _aggregate(outcomes: tuple[Outcome, ...] | list[Outcome]) -> Outcome:
+    return next(
+        (o for o in (Outcome.INVALID, Outcome.BLOCKED, Outcome.INDETERMINATE) if o in outcomes),
+        Outcome.CONSISTENT_UNVERIFIED,
+    )
+
+
+# Closed report grammar, not another execution/reconciliation state machine.
+_POSITIVE = {
+    Dimension.EVIDENCE: Code.CHECKED,
+    Dimension.IDENTITY: Code.CHECKED,
+    Dimension.FILLS: Code.FULL,
+    Dimension.CUMULATIVE: Code.CHECKED,
+    Dimension.COMMISSIONS: Code.CHECKED,
+}
+_UNKNOWN = {
+    Dimension.EVIDENCE: {Code.MISSING},
+    Dimension.IDENTITY: {Code.MISSING},
+    Dimension.FILLS: {Code.MISSING, Code.PARTIAL},
+    Dimension.CUMULATIVE: {Code.MISSING, Code.GAP},
+    Dimension.COMMISSIONS: {Code.MISSING, Code.FEES_MISSING, Code.ORPHAN},
+    Dimension.REMAINDER: {Code.UNKNOWN},
+    Dimension.HISTORY: {Code.UNKNOWN, Code.STALE},
+    Dimension.STATUS: {Code.STATUS},
+    Dimension.PRICE: {Code.PRICE},
+    Dimension.FINALITY: {Code.FINALITY},
+    Dimension.RESERVATIONS: {Code.RETAIN, Code.TRANSMISSION},
+    Dimension.SELL: {
+        Code.CONTRACT,
+        Code.APPROVAL,
+        Code.BUY,
+        Code.FEES_MISSING,
+        Code.OWNERSHIP,
+        Code.INVENTORY,
+        Code.EXTERNAL_UNKNOWN,
+        Code.STALE,
+    },
+}
+_BLOCKED = {
+    Dimension.EVIDENCE: {Code.QUARANTINE},
+    Dimension.IDENTITY: {Code.QUARANTINE, Code.IDENTITY},
+    Dimension.FILLS: {Code.QUARANTINE, Code.EXCESS},
+    Dimension.CUMULATIVE: {Code.QUARANTINE, Code.OVERLAP},
+    Dimension.COMMISSIONS: {Code.QUARANTINE, Code.CORRECTION},
+    Dimension.SELL: {
+        Code.OWNERSHIP,
+        Code.INVENTORY,
+        Code.OTHER,
+        Code.EXTERNAL,
+        Code.INSUFFICIENT,
+        Code.IDENTITY,
+    },
+}
+_INVALID = {Dimension.EVIDENCE: {Code.INVALID, Code.JOURNAL}, Dimension.SELL: {Code.INVALID}}
+
+
+@decimal_math
+def _report_invariants(r: ReconciliationReport) -> bool:
+    """Bounded internal agreement only; never authenticate a constructed report.
+
+    Reuse the native source bounds and existing event reducer. Raw SDK decoding
+    and journal provenance validation remain exclusively at their original boundary.
+    No positive finding is added and no caller's contradictory field is repaired.
+    """
+    try:
+        check(len(set(r.findings)) == len(r.findings))
+        for dimension in Dimension:
+            found = [f for f in r.findings if f.dimension is dimension]
+            if any(f.code is Code.MISSING for f in found):
+                check(len(found) == 1)
+            if dimension in (
+                Dimension.EVIDENCE,
+                Dimension.IDENTITY,
+                Dimension.FILLS,
+                Dimension.REMAINDER,
+                Dimension.STATUS,
+                Dimension.PRICE,
+                Dimension.FINALITY,
+            ):
+                check(len(found) <= 1)
+        positive = set()
+        for f in r.findings:
+            if f.outcome is Outcome.CONSISTENT_UNVERIFIED:
+                check(_POSITIVE.get(f.dimension) is f.code)
+                check(sum(x.dimension is f.dimension for x in r.findings) == 1)
+                positive.add(f.dimension)
+            else:
+                allowed = {
+                    Outcome.INDETERMINATE: _UNKNOWN,
+                    Outcome.BLOCKED: _BLOCKED,
+                    Outcome.INVALID: _INVALID,
+                }[f.outcome]
+                check(f.code in allowed.get(f.dimension, set()))
+        for value in (r.observed_quantity, r.unobserved_order_quantity, r.original_quantity):
+            if value is not None:
+                check(type(value) is Decimal and o.number(value) <= 10**9)
+        if r.original_quantity is not None:
+            check(
+                r.original_quantity > 0
+                and r.original_quantity == r.original_quantity.to_integral_value()
+            )
+        if r.observed_fee_total is not None:
+            value = r.observed_fee_total
+            check(type(value) is Decimal and value.is_finite())
+            check(not value.is_signed() and 0 <= value <= 4096 * Decimal("1e18"))
+            check(-18 <= value.as_tuple().exponent <= 18 and len(value.as_tuple().digits) <= 42)
+        counts = (r.associated_fees, r.missing_fees, r.orphan_fees)
+        check(all(v is None or type(v) is int and 0 <= v <= 4096 for v in counts))
+        check(all(v is None for v in counts) or all(v is not None for v in counts))
+        if r.reservation_claim is not None:
+            validate_contract(r.reservation_claim, Reservation)
+        check(r.transmission_claim is None or type(r.transmission_claim) is Transmission)
+        snapshot = None
+        if r.native is not None:
+            _source_data(r.native)  # Existing exact types, policy and capture byte/count bounds.
+            source = r.native.observation
+            check(source.status == "INCOMPLETE")  # Native mode never claims scoped COMPLETE.
+            check(type(source.events) is tuple and len(source.events) <= 4096)
+            check(type(source.problems) is tuple and len(source.problems) <= 4096)
+            check(all(type(p) is str and len(p) <= 4096 for p in source.problems))
+            snapshot = source.snapshot
+            if snapshot is not None:
+                check(type(snapshot) is o.Snapshot and snapshot.policy == source.policy)
+                check(snapshot.events == source.events)
+                check(o.replay(source.policy, source.events, complete=False) == snapshot)
+        usable = snapshot is not None and r.native.status != "QUARANTINED"
+        totals = (r.observed_quantity, r.unobserved_order_quantity, r.observed_fee_total)
+        if not usable:
+            check(not positive and all(v is None for v in (*totals, *counts)))
+            return True
+        source = r.native.observation
+        if positive:
+            check(
+                bool(source.captures)
+                and snapshot.connected
+                and snapshot.managed
+                and not snapshot.faulted
+                and source.order_scope == "api_client"
+            )
+            check(len(source.policy.native_orders) == 1)
+            check(
+                type(source.connection_client_id) is int
+                and source.connection_client_id == source.policy.native_orders[0].clientId
+            )
+            check(
+                all(
+                    type(t) is int and t >= 0
+                    for t in (source.started_ns, source.observed_ns, source.deadline_ns)
+                )
+            )
+            check(source.started_ns <= source.observed_ns < source.deadline_ns)
+        executions = snapshot.executions
+        fees = tuple(r.native.fee_for(x.execId) for x in executions)
+        associated = tuple(f for f in fees if f is not None)
+        expected_counts = (
+            len(associated),
+            len(r.native.missing_commissions),
+            len(r.native.orphan_commissions),
+        )
+        if any(v is not None for v in counts):
+            check(counts == expected_counts)
+        expected_fee = (
+            sum((o.number(f.commissionAndFees, price=True) for f in associated), ZERO)
+            if associated
+            else None
+        )
+        if r.observed_fee_total is not None:
+            check(r.observed_fee_total == expected_fee)
+            check(r.associated_fees == len(associated))
+        if r.observed_quantity is not None or r.unobserved_order_quantity is not None:
+            check(bool(executions) and r.original_quantity is not None)
+            check(r.observed_quantity == sum((x.shares for x in executions), ZERO))
+            check(r.unobserved_order_quantity == r.original_quantity - r.observed_quantity)
+            check(all(x.cumQty <= r.original_quantity for x in executions))
+        if positive - {Dimension.EVIDENCE}:
+            check(Dimension.EVIDENCE in positive and bool(executions))
+        if Dimension.IDENTITY in positive:
+            check(all(x.identity == source.policy.native_orders[0] for x in executions))
+        if Dimension.CUMULATIVE in positive:
+            running = ZERO
+            for x in sorted(executions, key=lambda x: x.cumQty):
+                running += x.shares
+                check(x.cumQty == running)
+        if Dimension.FILLS in positive:
+            check(Dimension.IDENTITY in positive and Dimension.CUMULATIVE in positive)
+            check(r.original_quantity is not None and r.observed_quantity == r.original_quantity)
+            check(r.unobserved_order_quantity == ZERO)
+        if Dimension.COMMISSIONS in positive:
+            check(Dimension.IDENTITY in positive and r.native.status == "CONSISTENT_UNVERIFIED")
+            check(counts == (len(executions), 0, 0))
+            check(r.observed_fee_total is not None and r.observed_fee_total == expected_fee)
+            check(
+                all(
+                    f.execId.rpartition(".")[0] and f.execId.rpartition(".")[2] == "01"
+                    for f in snapshot.commissions
+                )
+            )
+        for f in r.findings:
+            if f.dimension is Dimension.COMMISSIONS:
+                if f.code is Code.FEES_MISSING:
+                    check(r.missing_fees is not None and r.missing_fees > 0)
+                elif f.code is Code.ORPHAN:
+                    check(r.orphan_fees is not None and r.orphan_fees > 0)
+                elif f.code is Code.MISSING:
+                    check(not executions and not snapshot.commissions)
+            if f.dimension is Dimension.FILLS and f.code is Code.PARTIAL:
+                check(r.observed_quantity is not None and r.observed_quantity > 0)
+                check(r.unobserved_order_quantity is not None and r.unobserved_order_quantity > 0)
+        suppressed = any(
+            f.dimension in _POSITIVE and f.outcome in (Outcome.BLOCKED, Outcome.INVALID)
+            for f in r.findings
+        )
+        if suppressed:
+            check(all(v is None for v in totals))
+        return True
+    except (ValueError, TypeError, AttributeError, ArithmeticError, KeyError):
+        return False
 
 
 def reconcile_native_journal(
@@ -388,6 +607,14 @@ def _project(
     ):
         # Retain conflicting sources without presenting usable financial totals.
         quantity = remainder = fees = None
+        # Suppression must also invalidate completion claims that require those totals.
+        findings = [
+            Finding(f.dimension, Outcome.BLOCKED, Code.QUARANTINE)
+            if f.dimension in (Dimension.FILLS, Dimension.COMMISSIONS)
+            and f.code in (Code.FULL, Code.PARTIAL, Code.CHECKED)
+            else f
+            for f in findings
+        ]
     if missing:
         add(Dimension.SELL, Code.FEES_MISSING)
     if (
@@ -410,6 +637,7 @@ def _project(
         orphan,
         recovery.reservation_claim,
         recovery.transmission_claim,
+        Decimal(binding.prepared.intent.request.quantity),
     )
 
 

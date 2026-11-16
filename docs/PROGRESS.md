@@ -1,5 +1,157 @@
 # Progress
 
+## Module 5 M5-AUD-01 targeted report-contract remediation (2026-11-16)
+
+The independent audit rejected `377f978d793fe0d2aa8acde8e17affeaeeda9b48` for
+MEDIUM M5-AUD-01: direct reports could publish unsupported positive dimension
+outcomes. The rejected commit and historical audit verdict are preserved.
+Verified before edits: clean `feature/ibkr-native-fill-fee-reconciliation-v1`
+worktree `/private/tmp/alphaforge-ibkr-native-fill-fee-reconciliation-v1`, exact
+HEAD above, direct parent and merge-base
+`e9d5ab60416d2422ce4711971e30db57dd5831c8`. No rebase, remote mutation or rewrite.
+
+Read the original audit report and all four original counterexamples in
+`/private/tmp/alphaforge-m5-independent-audit/test_independent_m5.py`.
+Before production edits, reran those unchanged assertions under OS denial:
+**4 failed, 68 deselected**, 0.12s. Two cases incorrectly accepted Code.FULL for
+IDENTITY/COMMISSIONS. Two incorrectly accepted COMMISSIONS/CHECKED with zero
+associations, missing_fees=None or 1, observed_fee_total=None and no native view.
+The public dimension was CONSISTENT_UNVERIFIED while aggregate was INDETERMINATE.
+
+The correction adds one bounded report-invariant boundary shared by construction,
+dimension access, aggregate access and JSON serialization. It validates the closed
+finding grammar, duplicate/contradictory completion findings, bounded exact numeric
+fields and native event/snapshot agreement using the existing reducer/source bounds.
+Positive dimensions require actual evidence, the right completion code and numeric
+support. FULL requires a private original_quantity copied from the registered
+PreparedOrder, exact observed quantity and zero arithmetic unobserved quantity.
+Successful commission association requires supported native execution/fee evidence,
+exact counts, no missing/orphan fees and a present matching observed subtotal.
+Unknown history, fee finality, inventory and permissions remain unknown/false.
+
+Malformed public grammar retains fixed invalid_data exceptions. Contradictory
+semantic content stays private for inspection, while every dimension and aggregate
+are INVALID; JSON exports report_valid=false and findings=[] rather than the
+contradictory positive findings. It never invents supporting findings. Valid normal
+reports have report_valid=true, which is internal agreement only, never trust or
+permission. Construction is checked; replacements and reads revalidate without a
+cached validity result. Empty/partial reports never gain missing successful checks.
+
+A necessary diagnostic propagation at the existing evaluator's suppression point
+also marks dependent FILLS/COMMISSIONS completion findings BLOCKED when their
+numeric support has been suppressed. This prevents normal conflict reports from
+retaining unsupported success labels; all reconciliation arithmetic, native
+execId deduplication, corrections, persistence and reservation behavior is unchanged.
+No decoder, ledger, state machine, transport, issuer or financial contract added.
+
+Only four files change: `src/alphaforge/ibkr/native_reconciliation.py`, new
+`tests/test_ibkr_native_report_contract.py`, the existing Module 5 contract document
+and this record. The original 65 Module 5 tests and every existing native/M1-M4/
+financial test are unchanged, as are shared production code, SDK, Risk, Kill Switch,
+Contract A/B, BUY/SELL separation, recovery fences, dependencies and uv.lock.
+
+Actual verification (fictional evidence, Python 3.12.16 / pytest 9.2.0 / pinned
+SDK 1052.1 and protobuf 7.36.2):
+
+| Selection/check | Actual result |
+| --- | --- |
+| Original four safety assertions before modification | **4 failed**, 68 deselected, 0.12s |
+| Original four unchanged assertions after remediation | **4 passed**, 68 deselected, 0.11s; also all pass in final original 72-case selection |
+| Initial normal Module 5 + original independent audit selection | **137 passed**, 3.47s |
+| Final SDK-enabled targeted/affected selection | **619 passed**, zero skips, 7.55s |
+| Final SDK-free observation/Bridge files | **362 passed**, zero skips, 0.24s |
+| Final combined selection | **981 test items passed**; no unrelated full suite |
+| Ruff 0.17.4 lint over complete 225-file Git Python manifest | **PASS**, exit 0, no warnings |
+| Ruff format check over same manifest | **PASS**, exit 0, 225 files already formatted |
+| Diff whitespace check | **PASS** |
+| OS probes before project imports | Network bind, fictional credential read and repository write each rejected with PermissionError |
+
+The 619 partition comprises 67 report-contract test items (including unchanged
+copies of the four original assertions), 65 unchanged Module 5 cases, all 72
+unchanged external audit cases, and 415 directly affected native execution,
+persistence, bootstrap and Paper reconciliation regressions. The six pinned
+SDK/FakeSocket Module 5 cases actually ran; no skips are counted as passes.
+Normal reports cover full/partial/multiple fills, supported zero, missing/orphan/
+conflicting/corrected fees, unknown history and incomplete BUY/SELL evidence.
+Public JSON, bounds, replacement/mutation and aggregate/dimension consistency are
+explicitly tested. The original independent file is not replaced by the copies;
+both run. Their four copied function/decorator ASTs match the originals exactly.
+
+An intermediate new-test run reported **196 passed / 1 failed**. The new privacy
+test searched for substring original_quantity, which also occurs in the legitimate
+fixed code original_quantity_observed. It now checks absence of the actual private
+JSON key and retains the identifier/path/content assertions. No product behavior
+changed to hide that test issue; `contracts.log` preserves it. The next selection
+passed 618 + 362. One final exact-clientId-type guard and float-clientId case
+produced the final 619 + 362 above.
+
+Separate environment/tool dispositions:
+
+| Issue | Classification | Reproduction and resolution |
+| --- | --- | --- |
+| Two no-SDK-import assertions with SDK preloaded | **B: test environment isolation conflict** | Same two assertions fail under run.py, 2 failures/0.09s. Full two files pass under run_portable.py without SDK staging. Product and assertions unchanged. |
+| Ruff restricted whole-tree format traversal | **C: tool execution failure**, triggered by denied directory traversal | Exact `ruff format --check --no-cache .` panics, exit 101, Expected a ruff source file. Corresponding lint exits 0 but has six denied-traversal warnings, so that run is not claimed as clean coverage. |
+| Complete explicit Ruff manifest initially blocked on dashboard Python file | **B: OS read allowlist omission** | Explicit lint exits 1/E902 for dashboard/scripts/check_offline.py. Tooling-only profile adds read permission for that one tracked source file. Complete explicit lint/format then both exit 0 without warnings. |
+
+Ruff source selection is `git ls-files -co --exclude-standard '*.py'`, sorted and
+deduplicated into python-files.json. The tooling profile retains network/credential
+and unnecessary-write denial; it only adds the dashboard source read above. No
+Ruff/dependency upgrade, product workaround or broader credential/write permission.
+Both original and remediation fictional credential canaries are explicitly denied.
+Original audit directory is read-only to the remediation sandbox.
+
+Artifact root: `/private/tmp/alphaforge-m5-aud01-remediation` (outside Git).
+Preserved logs: `original-before.log`, `original-after.log`, `initial-after.log`,
+`contracts.log`, `regression-final.log`, `portable-final.log`,
+`regression-verified.log`, `portable-verified.log`, `sdk-conflict-repro.log`,
+`ruff-before-{lint-tree,format-tree,format-explicit}.log`,
+`ruff-explicit-denied-dashboard.log`, `ruff-final-{lint,format}.log`.
+Complete four before/after public JSON documents are in `public-before.json` and
+`public-after.json`; the original minimum missing-fee example now has all dimension
+outcomes INVALID, aggregate INVALID, report_valid=false, findings=[], and all
+authority flags false. Original JSON and failed assertions are not overwritten.
+
+Reproduction from the feature worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-aud01-remediation/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-aud01-remediation/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-aud01-remediation/run.py current \
+  tests/test_ibkr_native_report_contract.py tests/test_ibkr_native_reconciliation.py \
+  /private/tmp/alphaforge-m5-independent-audit/test_independent_m5.py \
+  tests/test_ibkr_native_execution.py tests/test_ibkr_native_persistence.py \
+  tests/test_ibkr_bootstrap.py tests/test_reconciliation.py \
+  --basetemp=/private/tmp/alphaforge-m5-aud01-remediation/tmp/regression-verified
+```
+
+For the SDK-free 362 cases, use run_portable.py with test_ibkr_observations.py and
+test_ibkr_callback_bridge.py and a separate temporary directory. For the four
+unchanged counterexamples, select the original external test file with
+`-k 'wrong_positive or direct_report' -s`. For Ruff, run the retained
+`ruff_explicit.py`; it records exact argv/environment/exit codes and uses
+`tooling.sb`. The original rejected revision can be checked out separately without
+rewriting this branch; no audit artifact or assertion needs editing.
+
+All original retained audit artifact SHA-256 values remain unchanged; full manifest
+is `original-sha256.json`. In particular:
+
+```text
+test_independent_m5.py  69072f8b8e637da9ce410306a56bb0a5e7fa6adfe07c67c2a2e93b7555059cd5
+AUDIT_REPORT.md         726a820ec890824d8f138fc2185452b8ef05466dadd329d6a88eb1ce402f6183
+report-repro.log        46c0e9a89a065d3b382749e5d6f7de3db22b3cf1df7bce339042f277fe8625eb
+```
+
+Local remediation is ready for independent Astra High targeted re-audit; it is
+not independent acceptance. Coherently forged local evidence is not authenticated
+by report invariants; raw-source verification still belongs to Bridge/journal.
+Real identity, history completeness, fee finality/upper bounds, verified ownership,
+settlement/reservation release and real recovery remain unresolved. All financial
+and execution authority fields stay false. No Broker/TWS connection, credentials,
+orders, booking, settlement, release, SELL authorization, paid service, push, PR,
+merge, rebase or force-push. **Funding Admission: NO-GO. Paper Execution: NO-GO.
+Live Trading: NO-GO.**
+
 ## Module 5 native fill and fee reconciliation V1 (2026-11-16)
 
 Implemented an offline, observation-only reconciliation projection on independent
