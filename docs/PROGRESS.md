@@ -1,5 +1,136 @@
 # Progress
 
+## Module 4 M4-A01/A02 targeted remediation (2026-11-15)
+
+Local implementation only, pending independent Astra High targeted re-audit.
+The original independent verdict remains **Security Acceptance: FAIL / PR
+DELIVERY: NO-GO** for rejected commit
+`18f12f67bf032913cfd432f32b98857aa6fe56ba`. No reviewer acceptance is claimed.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**; Supervised
+Exposure remains **PROPOSED / NOT ACCEPTED**. Zero spending, no real authorization,
+Broker connection, private Broker evidence, push, PR, merge, rebase or history rewrite.
+
+Before production edits, verified a clean worktree on
+`feature/ibkr-supervised-order-lifecycle-v1` at
+`/private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1`, exact rejected HEAD
+above, with direct parent and merge-base
+`1b247b2776ca70f776ab4579122034f2fbe04486` (the requested Base). Read the full original
+independent report/scripts, M3 evaluator and pinned dispatch implementation.
+Reproduced all six original counterexamples before changing production code.
+The local remediation commit follows the rejected commit without rewriting it.
+
+Only four files change: `src/alphaforge/ibkr/supervised_lifecycle.py`, new
+`tests/test_ibkr_supervised_lifecycle_remediation.py`,
+`docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`, and this progress record. The original
+85-case suite, M3 evaluator/contracts, shared Risk/Kill Switch/dispatch/storage,
+native IBKR evidence/recovery, dependencies and `uv.lock` remain unchanged.
+
+M4-A01: each original D2/D4 source contributes
+`min(provenance.started_at, covered_from) + min(policy.max_age, limits.max_state_age)`
+and its explicit provenance expiry. `covered_from` remains an age origin.
+The full unchanged M3 evaluator runs again after durable PREPARED declaration
+and at final pre-admission validation. A fresh clock pair after evaluation checks
+all aggregated original deadlines and exact M3 UTC/nanosecond agreement. Equality
+rejects; consent cannot extend the deadline. No source timestamp is refreshed.
+
+M4-A02: the M4-only adapter/core subclass reuses the existing `DispatchControl` G
+lock. Stop/revoke/invalidate/close fence G before waiting for the writer. Stop
+wins G: zero emissions. Admission wins G: at most one possible emission; later
+Stop cannot retract it or relabel it NOT_SENT. Actual ordering is durable
+START/PREPARED declaration -> final validation -> G admission -> Fake sent-list
+append -> optional BROKER/DONE. This does not add HTTP-v2's second decision
+commit. The new `offline-supervised-slot-admission-v1` journal profile records
+its additional clock/Stop/rearm trace through existing markers; complete replay
+uses recorded decisions, while interrupted declaration-only recovery remains
+conservative. Legacy profile journals retain their original replay semantics.
+No schema, economic ledger or real transport was added.
+
+A new expiry-after-admission test exposed an adjacent recovery defect: a live
+post-emission evidence-clock failure could otherwise persist an error with an
+attempted order but no replayable result. The M4 adapter now records canonical
+UNCERTAIN/POTENTIALLY_SENT, retains reservations, leaves Kill Switch on and blocks
+retry. Storage failures still fence; replay mismatches are not swallowed. This
+issue was corrected and covered by successful recovery tests, not left unresolved.
+
+Actual verification (all test runs use fictional evidence and pinned SDK/FakeSocket):
+
+| Selection | Result |
+| --- | --- |
+| Unmodified independent audit, rejected HEAD, before edits | **43 passed, 6 failed**, 2.02s; two HIGH stale sends and all four MEDIUM Stop races reproduced |
+| Unmodified independent audit, final correction | **47 passed, 2 failed**, 2.20s; four MEDIUM cases pass unchanged; two HIGH cases reject earlier at approval |
+| Final focused plus directly affected regressions | **1,114 passed**, 16.94s; zero skipped, two existing exchange_calendars/NumPy timedelta warnings |
+| Original Module 4 suite within that combined run | **85 passed**, unchanged |
+| New deterministic remediation suite within that combined run | **112 passed** |
+| Ruff check, Ruff format check, whitespace diff check | Passed; 266 Python files already formatted |
+
+The two unchanged HIGH scripts request NOW+12 consent despite the corrected
+NOW+3 financial deadline, so `approve` raises `fake_evidence_stale` before any
+send. They also assert the obsolete advertised-deadline inequality. Their
+pytest failures are **not counted as passes** or as executed post-fix wait
+assertions. Separate new tests assert early rejection and exercise D2/D4 waits
+with valid bounded consent. Original scripts/assertions/timeouts are unchanged.
+
+The 112 new cases include 56 D2/D4 timing cases (covered-from, acquisition,
+explicit expiry and shorter policy across seven stages), eight valid last-
+microsecond cases, two evaluator-duration cases, two early consent rejections,
+two post-admission expiry/recovery cases, three clock divergences, four changed
+scope cases, 28 Stop/arbitration/persistence interleavings with recovery and
+duplicate rejection, plus five crash/commit/unknown cases and two legacy replay
+cases. No negative case is skipped or timeout increased.
+
+Combined selection: `test_ibkr_supervised_lifecycle.py`,
+`test_ibkr_supervised_lifecycle_remediation.py`, `test_ibkr_financial_coverage.py`,
+`test_ibkr_financial_coverage_m301.py`, `test_ibkr_execution_admission.py`,
+`test_ibkr_supervised_exposure.py`, `test_fake_execution.py`,
+`test_durable_execution.py`, and `test_pinned_execution.py`. These cover relevant
+Risk reservations, Kill Switch, persistence/crashes and DispatchControl behavior.
+No unrelated full suite was rerun. Python 3.12.16 / pytest 9.2.0 used the existing
+locked environment; no dependency or lockfile edits.
+
+Each process used the original macOS sandbox profile, empty environment,
+isolated Python, disabled plugin autoload and socket audit denial. Before
+project imports the runner actually verified OS denial of network bind,
+credential-canary read and repository write. Test databases/logs stay outside
+Git. Original audit artifacts remain at
+`/private/tmp/alphaforge-m4-independent-audit`; unchanged SHA-256 values:
+
+```text
+test_independent_m4.py  13ca635fe8e40b0d036c48c7b0bd89b376161c9f7405173489fd993174afff4a
+REPORT.md              8660ba7538f81f1db534d234123c06e965f1c2b0cc46dd8f1eea8bab1acf1331
+run.py                 b55a9ce5be96f2f1fa71c9f699f03780f4d90576b5d310eb42ad50c03365fa47
+deny.sb                e015767fb633593da8cc85298fcf10e49e3e446fdd775d5feb1a7ddf8c1593fe
+```
+
+Reproduction command from the independent worktree (replace the final path with
+the combined selection above for affected regressions):
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-independent-audit/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m4-independent-audit/tmp \
+  .venv/bin/python -I /private/tmp/alphaforge-m4-independent-audit/run.py \
+  /private/tmp/alphaforge-m4-independent-audit/test_independent_m4.py
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+git diff --check
+```
+
+Logs are in `/private/tmp/alphaforge-m4-remediation`: `original-before.log`,
+`original-after-final.log`, and `regression.log`. Intermediate runs are retained:
+`original-after-initial.log` (132 passed, two early HIGH approval failures),
+`matrix-initial.log` (93 passed, nine failures: seven synthetic fixture contract
+inconsistencies corrected, two post-emission recovery failures fixed), and
+`matrix-second.log` (102 passed before ten additional boundary cases).
+
+Remaining limits: the final freshness sample, local G decision and sent-list
+append are distinct. Scheduler/clock progress after a valid admission cannot be
+retracted; no hard real-time or real Broker network atomicity is claimed.
+`FakeRequest.at` is the inherited authorization sample, not independent physical
+emission time. Interrupted commitments retain conservative reservations. All
+original real identity, consent, financial proof and settlement/recovery gaps
+remain. No other newly observed finding remains unresolved in local testing;
+independent targeted re-audit and security acceptance are still outstanding.
+
 ## Module 4 offline supervised order lifecycle V1 (2026-11-15)
 
 Before implementation, GitHub main was verified at the requested Base

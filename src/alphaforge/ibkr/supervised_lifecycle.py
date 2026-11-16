@@ -21,7 +21,15 @@ from alphaforge.ibkr import execution_evidence as e
 from alphaforge.ibkr import financial_coverage as coverage
 from alphaforge.ibkr import paper_readiness as readiness
 from alphaforge.ibkr import supervised_exposure as exposure
-from alphaforge.paper.durable_execution import DurableExecutionCore, ExecutionBinding
+from alphaforge.paper.dispatch_control import DispatchControl
+from alphaforge.paper.durable_execution import (
+    PROFILE as LEGACY_PROFILE,
+)
+from alphaforge.paper.durable_execution import (
+    DurableExecutionCore,
+    ExecutionBinding,
+    _JournalAdapter,
+)
 from alphaforge.paper.fake_execution import intent_digest
 from alphaforge.paper.fake_models import (
     DispatchResult,
@@ -41,6 +49,92 @@ from alphaforge.paper.one_time_permit import OneTimePermit, _PermitRegistry
 from alphaforge.paper.reconciliation import _hash
 
 SCOPE = "offline-supervised-slot-v1"
+JOURNAL_PROFILE = "offline-supervised-slot-admission-v1"
+
+
+class _AdmissionAdapter(_JournalAdapter):
+    """Fresh validation followed by shared Stop/admission arbitration, then emission."""
+
+    def _admit_handoff(self, entry, request) -> None:
+        # The legacy declaration is already durable. Revalidate after its I/O and
+        # after _last_chance; no clock, callback or SQLite work runs under G.
+        now = self._now()
+        self._ready(now)
+        check(now < self._owner.expires_at, FakeCode.OWNERSHIP)
+        check(not self.coordinator._admission_denied(request.order.order_id), FakeCode.STOPPED)
+
+    def _observe(self, entry, response):
+        try:
+            return super()._observe(entry, response)
+        except FakeError:
+            if self.coordinator._replaying:
+                raise  # A replay mismatch is corruption, not a new live observation.
+            # Emission already occurred. If its acquisition clock/evidence expired,
+            # persist the same conservative outcome as a response-less fake timeout.
+            # Never commit a DONE error with a claimed order but no result.
+            return self._unknown(entry, FakeCode.UNCERTAIN)
+
+
+class _SimulationCore(DurableExecutionCore):
+    """Unchanged canonical ledger/markers, versioned final Stop trace semantics.
+
+    This one-slot profile permanently fences on Stop; it has no ticket completion
+    or resumed rearm promise. A final boolean in the existing Stop trace records
+    the G decision. Replay consumes that bit, never today's live control state.
+    No admission-decision commit is added: a declaration-only crash stays unknown.
+    """
+
+    _profile = JOURNAL_PROFILE
+    _adapter_class = _AdmissionAdapter
+
+    def _initialize_memory(self, binding, clock) -> None:
+        super()._initialize_memory(binding, clock)
+        self._dispatch_control = DispatchControl()
+
+    def _load_history(self, header, entries, checkpoint):
+        # Original M4 used the legacy fake profile. Preserve its exact replay;
+        # never reinterpret old clocks/Stop traces under the new admission rules.
+        if header.get("profile") == LEGACY_PROFILE:
+            self._profile, self._adapter_class = LEGACY_PROFILE, _JournalAdapter
+        return super()._load_history(header, entries, checkpoint)
+
+    def _admission_denied(self, order_id: str) -> bool:
+        if self._replaying:
+            check(bool(self._stop_queue))
+            denied = self._stop_queue.popleft()
+            check(type(denied) is bool)
+        else:
+            denied = not self._dispatch_control.admit(order_id)[3]
+        self._stops.append(denied)
+        return denied
+
+    def _request_stop(self) -> None:
+        # Same G as admit; release it before the legacy latch and writer lock.
+        self._dispatch_control.fence()
+        super()._request_stop()
+
+    def _fence(self) -> None:
+        self._dispatch_control.fence()
+        super()._fence()
+
+    def _invoke(self, command, args):
+        generation = self._dispatch_control.status[0]
+        value = super()._invoke(command, args)
+        if self._profile == JOURNAL_PROFILE and command == "kill" and args == (False,):
+            if self._replaying:
+                check(bool(self._rearm_queue))
+                allowed = self._rearm_queue.popleft()
+                check(type(allowed) is bool)
+            else:
+                allowed = self._dispatch_control.rearm(generation)
+            self._rearms.append(allowed)
+            if not allowed:
+                self._adapter.set_kill_switch(True)
+                self._stop.set()
+            check(allowed, FakeCode.STOPPED)
+        if command == "restart":
+            self._dispatch_control.fence()
+        return value
 
 
 @dataclass(frozen=True, repr=False)
@@ -252,6 +346,13 @@ def _assess_simulation(
         x.session_window.cutoff_at,
         x.quotation.event_at + p.max_age,
         *(s.expires_at for s in stamps),
+        # M3 source_check: covered_from is an acquisition-age origin, NOT expiry.
+        # The unchanged M3 evaluator remains authoritative (also at final dispatch).
+        *(
+            min(s.provenance.started_at, s.covered_from)
+            + min(plan.budget_policy.max_age, plan.budget_policy.limits.max_state_age)
+            for s in plan.coverage_inputs.sources
+        ),
         *(
             s.started_at
             + min(
@@ -329,7 +430,7 @@ class SupervisedSimulation:
         now, ns = self._sample()
         self._checks = assess_simulation(self._plan, schema=schema, now=now, now_ns=ns)
         self._check_account(account)
-        self._core = DurableExecutionCore.create(
+        self._core = _SimulationCore.create(
             path,
             binding=binding,
             account=account,
@@ -360,9 +461,34 @@ class SupervisedSimulation:
         return now, ns
 
     def _core_clock(self) -> datetime:
-        # Also called after persistence and all blocking fake transport locks.
+        # Runs outside G, including in _admit_handoff after declaration persistence.
         now, ns = self._sample()
         if self._deadline is not None:
+            self._check_scope()
+            p = self._plan
+            report = coverage.assess_financial_coverage(
+                p.exposure.candidate,
+                p.evidence,
+                p.budget_policy,
+                p.coverage_inputs,
+                replace(p.coverage_context, evaluated_at=now, evaluated_ns=ns),
+            )
+            for dimension in (
+                coverage.Dimension.EXISTING_CONTRACT,
+                coverage.Dimension.D2_SCOPE,
+                coverage.Dimension.D4_SCOPE,
+            ):
+                check(report.outcome_for(dimension) is O.CONSISTENT_UNVERIFIED, FakeCode.STALE)
+            # Evaluation itself can take time. Final scalar checks use a NEW pair;
+            # all source times remain original, with no tolerance or renewed TTL.
+            now, ns = self._sample()
+            previous = p.coverage_context
+            check(previous.previous_at is not None and previous.previous_ns is not None)
+            check(
+                (now - previous.previous_at) // timedelta(microseconds=1) * 1000
+                == ns - previous.previous_ns,
+                FakeCode.STALE,
+            )
             at, mono = self._deadline
             check(now < at and ns < mono, FakeCode.STALE)
         return now
@@ -386,12 +512,17 @@ class SupervisedSimulation:
             FakeCode.CONFLICT,
         )
 
+    def _check_scope(self) -> None:
+        check(self._core._adapter._owner is self._owner, FakeCode.OWNERSHIP)
+        check(self._core._epoch == 1, FakeCode.OWNERSHIP)
+        check(self._core._adapter._policy == self._fingerprint, FakeCode.CONFLICT)
+        check(self._core._adapter._session == self._plan.exposure.session_window, FakeCode.CONFLICT)
+        check(plan_sha256(self._plan) == self._fingerprint, FakeCode.CONFLICT)
+
     def _current(self, approval: exposure.ApprovalClaim | None = None) -> SimulationChecks:
         check(not self._stopping.is_set() and not self._core.kill_switch, FakeCode.STOPPED)
-        check(self._core._adapter._owner is self._owner, FakeCode.OWNERSHIP)
-        check(self._core._epoch == 1 and not self._core.recovery_required, FakeCode.OWNERSHIP)
-        check(self._core._adapter._policy == self._fingerprint, FakeCode.CONFLICT)
-        check(plan_sha256(self._plan) == self._fingerprint, FakeCode.CONFLICT)
+        self._check_scope()
+        check(not self._core.recovery_required, FakeCode.OWNERSHIP)
         self._core._store.assert_revision()
         now, ns = self._sample()
         return assess_simulation(
@@ -536,9 +667,7 @@ class SimulationRecovery:
         transport: FakeExecutionTransport,
     ) -> None:
         check(type(transport) is FakeExecutionTransport, FakeCode.UNSUPPORTED)
-        self._core = DurableExecutionCore.open(
-            path, binding=binding, clock=clock, transport=transport
-        )
+        self._core = _SimulationCore.open(path, binding=binding, clock=clock, transport=transport)
 
     @property
     def orders(self) -> tuple[PreparedOrder, ...]:
