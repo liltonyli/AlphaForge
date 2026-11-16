@@ -1,5 +1,118 @@
 # Progress
 
+## Module 4 offline supervised order lifecycle V1 (2026-11-15)
+
+Before implementation, GitHub main was verified at the requested Base
+`1b247b2776ca70f776ab4579122034f2fbe04486`; PR #64 was merged to that SHA.
+Post-merge push CI run `43808922212` completed successfully, including Tests and
+Ruff job `133105972005` and Frontend verification. A fresh independent branch
+`feature/ibkr-supervised-order-lifecycle-v1` and worktree
+`/private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1` were created at Base.
+The original main worktree and existing feature history were preserved.
+
+Inspection identified that M1/M2/M3 already provide pure raw-evidence consistency,
+and FakeExecutionAdapter/DurableExecutionCore already own Risk reservations,
+Kill Switch, exact fake permit lifecycle, canonical SQLite persistence and crash
+replay. Existing HTTP/owner coordination is profile-specific and BUY-only.
+This module composes the existing evaluators, PreparedOrder/OperatorApproval,
+FakePermit, one-time registry, fake owner/lease and canonical journal; it changes
+no existing financial, persistence, codec, native-evidence or execution module.
+
+The new `ibkr.supervised_lifecycle` privately owns one fresh canonical fake core
+and one exact order slot. It binds complete original synthetic evidence,
+account/session/owner/lease/policy/round/side, exact prepared order, operator and
+approval timing. The durable header records the plan fingerprint; the existing
+approval records the exact synthetic approval digest. It rejects mutation,
+missing/conflicting evidence, duplicate keys/approvals/sends and stale ownership.
+Original UTC and monotonic evidence deadlines survive final persistence/lock
+waits. Stop, revoke, close and explicit reconnect invalidation prevent future
+handoff without erasing a possibly sent attempt. No executable IBKR issuer,
+transport, network switch or automatic retry was introduced.
+
+The Fake UUID account and fictional Paper account label are explicitly mapped
+through the synthetic database/lease commitment; neither original validator was
+weakened. Restart uses unchanged deterministic recovery, clears permits, leaves
+Kill Switch ON and exposes only results/reservations through the new recovery
+surface. A partial/unknown/terminal fake outcome never releases reservations.
+One-share nonterminal partial fills are rejected; valid multi-share partial
+behavior is covered by the unchanged fake/durable regression tests.
+
+SELL uses its own synthetic ownership/account baseline and new consent. It does
+not inherit a BUY approval or infer settled shares from a fake fill. Sequential
+BUY-to-SELL settlement, global round uniqueness across databases and real
+reconciliation/recovery are intentionally unsupported. The detailed integration
+inventory, Real Paper Execution Gap Matrix and smallest future settlement/round
+ownership decision are in `docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`.
+Original private evidence remains operator-retained; persisted fingerprints do
+not reconstruct it or authenticate it. SQLite and remote sends are not atomic.
+
+Actual verification:
+
+| Selection | Result |
+| --- | --- |
+| Initial focused integration milestone | 57 passed, 2.12s |
+| Expanded focused checks before final deadline/close coverage | 82 passed, 2.83s |
+| Final implementation plus directly affected regressions | **1,584 passed**, 38.61s, 0 skipped; 2 existing dependency warnings |
+| Final 85-case module suite after strengthening binding mutations at dispatch | **85 passed**, 3.01s, 0 skipped/warnings |
+| Ruff lint / format and staged whitespace checks | Passed |
+
+The combined selection includes the new 85 cases plus
+`test_ibkr_{supervised_exposure,execution_admission,financial_coverage,
+financial_coverage_m301,paper_readiness}.py`, `test_fake_execution.py`,
+`test_durable_execution.py`, `test_coordination.py`,
+`test_coordination_refresh_close.py`, `test_owner_session.py` and
+`test_owner_session_safety.py`. The warnings are the existing
+exchange_calendars/NumPy timedelta deprecations. No unrelated full suite was run.
+Production code was unchanged between the combined regression and final focused
+run; only eight existing test cases were strengthened to exercise dispatch.
+
+Each test process ran under macOS sandbox-exec network and credential/private
+source read denial, empty environment, isolated Python, and disabled plugin
+autoload. Before project import, the runner actually verified loopback-bind
+PermissionError and a denied fictional sensitive-file canary, then installed a
+Python socket audit denial. Native readiness/configuration used the existing
+pinned SDK 1052.1, decoder, CallbackBridge and FakeSocket with fictional inputs.
+No Broker credentials, real account evidence, Broker connection or order was used.
+Ordinary pytest skips the opt-in SDK integration when its explicit fixtures are
+absent; such skips are not counted as passes. The actual runs above supplied them.
+
+`uv sync --locked --offline` succeeded using the existing local cache. The first
+attempt with a fresh temporary cache lacked pyarrow; the default-cache attempt
+needed sandbox permission for its cache lock. The initial nested sandbox-exec
+attempt was blocked by the outer sandbox; the successful runs used an approved
+invocation of the explicit OS denial profile. Initial fixture-development failures
+were resolved locally, including Fake UUID versus Paper-label mapping. No failed
+attempt is represented as successful verification.
+
+Reproduction artifacts are outside Git at `/private/tmp/alphaforge-m4-verification`:
+`offline.sb`, `run.py`, `regression.log`, `focused-final.log`, `collection.log`.
+Use this command from the independent worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-verification/offline.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  /private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1/.venv/bin/python -I \
+  /private/tmp/alphaforge-m4-verification/run.py tool \
+  tools/verify_ibkr_supervised_lifecycle.py --sdk-source \
+  '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+```
+
+Append test paths for the combined selection. Lint/format commands are
+`.venv/bin/ruff check .` and `.venv/bin/ruff format --check .`.
+Python 3.12.16, pytest 9.2.0, Ruff 0.17.4 and protobuf 7.36.2.
+The committed `uv.lock` is unchanged, SHA256
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+
+Delivery scope is exactly five files: the new lifecycle module, its test suite,
+its opt-in verification tool, its architecture/gap document, and this progress
+entry. Local commit only; no push, PR or merge. Independent audit remains pending;
+no independent security or financial acceptance is claimed. D2/D4 positive
+funding admission remains unavailable, and Supervised Exposure remains
+PROPOSED / NOT ACCEPTED. Research capital USD 2,000 and development ceiling USD
+300 remain separate; spending authorized/performed is zero.
+
+**Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 3 M3-01 MEDIUM diagnostic-completeness remediation (2026-11-15)
 
 Verified the existing branch `feature/ibkr-financial-evidence-gate-v1` and clean
