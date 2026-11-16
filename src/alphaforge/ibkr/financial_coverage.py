@@ -346,14 +346,17 @@ def assess_financial_coverage(
                 add(d, O.BLOCKED, Code.CONFLICT)
 
         def source_check(
-            d: Dimension, source_id: str, original: e.Provenance, form: SourceForm
+            d: Dimension, source_id: str, original: e.Provenance | None, form: SourceForm
         ) -> SourceDescription | None:
             source = sources.get(source_id)
             if source is None:
                 add(d, O.INDETERMINATE, Code.MISSING)
                 return None
             p = source.provenance
-            if p != original:
+            if original is None:
+                # Source-local validation still applies; paired equality is unverified.
+                add(d, O.INDETERMINATE, Code.MISSING)
+            elif p != original:
                 add(d, O.BLOCKED, Code.CONFLICT)
             check(p.started_at <= p.completed_at <= now)
             check(p.completed_at < p.expires_at)
@@ -372,6 +375,8 @@ def assess_financial_coverage(
                     add(d, O.INDETERMINATE, Code.INCOMPLETE)
             if p.binding != policy.binding:
                 add(d, O.BLOCKED, Code.CONFLICT)
+            if p.sdk_version != "1052.1":
+                add(d, O.BLOCKED, Code.UNSUPPORTED)
             if source.claims_authenticated:
                 add(d, O.BLOCKED, Code.UNSUPPORTED)
             if p.kind not in (e.SourceKind.SYNTHETIC, e.SourceKind.BROKER_OBSERVED):
@@ -396,13 +401,21 @@ def assess_financial_coverage(
         liability, details = evidence.liabilities, inputs.liabilities
         if liability is None or details is None:
             add(d, O.INDETERMINATE, Code.MISSING)
-        else:
+        # Missing foundational coverage cannot suppress independent detail findings.
+        if details is not None:
             source = source_check(
-                d, details.source_id, liability.provenance, SourceForm.LIABILITY_COVERAGE
+                d,
+                details.source_id,
+                liability.provenance if liability is not None else None,
+                SourceForm.LIABILITY_COVERAGE,
             )
-            if source is not None and (
-                source.covered_from != liability.covered_from
-                or source.covered_through != liability.covered_through
+            if (
+                source is not None
+                and liability is not None
+                and (
+                    source.covered_from != liability.covered_from
+                    or source.covered_through != liability.covered_through
+                )
             ):
                 add(d, O.BLOCKED, Code.CONFLICT)
             require(d, details.publication_complete)
@@ -423,24 +436,28 @@ def assess_financial_coverage(
                 add(d, O.BLOCKED, Code.EXPOSURE)
                 if details.external_activity_absent is True:
                     add(d, O.INVALID, Code.CONFLICT)
-            values = (
-                liability.pending_transfers,
-                liability.gross_adjustments,
-                liability.order_obligations,
-                liability.existing_fees,
-                liability.other_liabilities,
-            )
-            if all(v == Decimal(0) for v in values):
-                # An observation is not completeness; missing/unsupported source still fails.
-                add(d, O.CONSISTENT_UNVERIFIED, Code.ZERO)
+            if liability is not None:
+                values = (
+                    liability.pending_transfers,
+                    liability.gross_adjustments,
+                    liability.order_obligations,
+                    liability.existing_fees,
+                    liability.other_liabilities,
+                )
+                if all(v == Decimal(0) for v in values):
+                    # An observation is not completeness; missing/unsupported source still fails.
+                    add(d, O.CONSISTENT_UNVERIFIED, Code.ZERO)
 
         d = Dimension.D4_SCOPE
         fee, details = evidence.fees, inputs.fees
         if fee is None or details is None:
             add(d, O.INDETERMINATE, Code.MISSING)
-        else:
+        if details is not None:
             source = source_check(
-                d, details.source_id, fee.provenance, SourceForm.ACCOUNT_FEE_TERMS
+                d,
+                details.source_id,
+                fee.provenance if fee is not None else None,
+                SourceForm.ACCOUNT_FEE_TERMS,
             )
             if source is None or source.form is not SourceForm.ACCOUNT_FEE_TERMS:
                 add(d, O.INDETERMINATE, Code.APPLICABILITY)
@@ -473,7 +490,7 @@ def assess_financial_coverage(
             check(len({t.category for t in details.terms}) == len(details.terms))
             if {t.category for t in details.terms} != set(FeeCategory):
                 add(d, O.INDETERMINATE, Code.INCOMPLETE)
-            bounds = {b.category: b.upper_bound for b in fee.bounds}
+            bounds = {b.category: b.upper_bound for b in fee.bounds} if fee is not None else None
             for term in details.terms:
                 category = term.category
                 for flag in (
@@ -499,9 +516,11 @@ def assess_financial_coverage(
                     # Necessary floor only, never a derivation of an upper bound.
                     floor = term.per_order_minimum + term.max_executions * term.per_fill_minimum
                     amount(floor)
-                    bound = bounds.get(category)
-                    if bound is not None and bound < floor:
-                        add(d, O.BLOCKED, Code.CONFLICT, category)
+                    # Comparing to a total bound requires the actual foundational node.
+                    if bounds is not None:
+                        bound = bounds.get(category)
+                        if bound is not None and bound < floor:
+                            add(d, O.BLOCKED, Code.CONFLICT, category)
 
         for d in (Dimension.D2_SCOPE, Dimension.D4_SCOPE):
             if not any(

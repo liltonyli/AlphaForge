@@ -174,6 +174,65 @@ idempotency, durable execution/recovery and acquisition code are unchanged.
 Research capital USD 2,000 and development ceiling USD 300 remain separate;
 authorized spending is zero. No Phase 2 approval is inferred.
 
+## M3-01 targeted diagnostic-completeness remediation
+
+Rejected audit candidate: `d168eeb7745a7bc4aa612a6a8924a9338217b226`.
+Its history is retained. The operator reported independent MEDIUM finding
+M3-01; the original retained audit file was located and run unchanged before
+and after this correction. This is remediation, not independent re-audit acceptance.
+
+The rejected implementation nested all LiabilityDetails/FeeDetails checks under
+the presence of their foundational LiabilityCoverage/FeeCoverage node. A missing
+foundation therefore hid independently checkable supplementary blockers behind
+MISSING / INDETERMINATE. The eight original failures were reproduced:
+
+| Missing foundation plus original fictional mutation | Before: affected dimension / aggregate | After: affected dimension / aggregate | Additional retained finding |
+| --- | --- | --- | --- |
+| D2 unpublished_obligations = 0.01 | INDETERMINATE | BLOCKED | KNOWN_OUTSTANDING_OBLIGATION |
+| D2 unresolved_obligations = true | INDETERMINATE | BLOCKED | KNOWN_OUTSTANDING_OBLIGATION |
+| D2 external_activity_absent = false | INDETERMINATE | BLOCKED | KNOWN_OUTSTANDING_OBLIGATION |
+| D2 last_external_activity_at = evaluation time, absence = false | INDETERMINATE | BLOCKED | KNOWN_OUTSTANDING_OBLIGATION |
+| D4 missing_or_delayed = true | INDETERMINATE | BLOCKED | COVERAGE_INCOMPLETE with BLOCKED severity |
+| D4 selected FIXED, observed TIERED | INDETERMINATE | BLOCKED | CONFLICTING_EVIDENCE |
+| D4 route = WRONG | INDETERMINATE | BLOCKED | CONFLICTING_EVIDENCE |
+| D4 finality_established = true | INDETERMINATE | BLOCKED | UNSUPPORTED_REQUIREMENT with BLOCKED severity |
+
+MISSING / INDETERMINATE remains present in every after-result; no foundation is
+fabricated. The original fourth D2 counterexample supplies a known activity time
+with absence=false. A separate new test supplies absence=true with that same
+activity time and requires INVALID / CONFLICTING_EVIDENCE, retaining the known
+exposure and missing-foundation findings as well.
+
+D2 and D4 now check available supplementary records independently of foundation
+presence, after the existing exact graph validation. Referenced source metadata
+still receives its own binding, SDK 1052.1 scope, time/freshness, publication,
+correction, source-role and authenticity-claim checks when the foundation is
+missing. Existing SDK scope validation is also applied at that source-local
+boundary because the absent foundation can no longer supply it. Missing or
+unsupported source material is still diagnosed; a blocking supplied claim is
+never authenticated by this process.
+
+Only operations requiring both inputs are conditional: provenance equality,
+liability coverage-interval equality, observed gross-zero extraction and the
+comparison of a declared fee minimum floor with an actual supplied total bound.
+Absent foundation leaves these comparisons unverified; it is not a matching
+source, a zero liability or a zero/finite fee bound. Available term-level
+validation remains active without a total bound.
+
+Finding accumulation, report serialization, completion rules and precedence
+**INVALID > BLOCKED > INDETERMINATE > CONSISTENT_UNVERIFIED** are unchanged.
+Missing foundation cannot erase a separately evaluated blocker or produce
+complete coverage. Malformed graphs still fail closed with INVALID; this change
+does not add partial parsing of invalid graphs or claim exhaustive diagnostics
+after a structural validation failure. All five authority properties remain
+false, and both independent proof dimensions remain INDETERMINATE.
+
+The original 126 focused tests remain byte-identical. A new focused file retains
+the original two audit counterexample functions and helper with identical ASTs
+(16 cases including their present-foundation controls), plus 64 targeted cases.
+See PROGRESS for exact runs, retained before/after diagnostics, hashes and the
+pending independent Astra High targeted re-audit.
+
 ## Verification and audit handoff
 
 See the Module 3 entry in [PROGRESS](PROGRESS.md) for actual final commands/counts,

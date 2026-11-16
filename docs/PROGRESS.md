@@ -1,5 +1,108 @@
 # Progress
 
+## Module 3 M3-01 MEDIUM diagnostic-completeness remediation (2026-11-15)
+
+Verified the existing branch `feature/ibkr-financial-evidence-gate-v1` and clean
+worktree `/private/tmp/alphaforge-ibkr-financial-evidence-gate-v1` at rejected HEAD
+`d168eeb7745a7bc4aa612a6a8924a9338217b226`. Its direct parent and merge-base with
+the expected Base are `40f40ee6aa9ba9a33dbd54666f5b08d19cfab0a0`.
+No reset, rebase or history replacement was performed. Existing audit/progress
+history remains intact. Authorization is local offline correction/testing/commit
+only; no remote check or remote mutation is required for this remediation.
+
+Before modifying production code, located the original fictional audit at
+`/private/tmp/alphaforge-m3-independent-audit/test_independent_m3.py` and copied it
+byte-for-byte to `/private/tmp/alphaforge-m301-remediation/`. Original and retained
+copy SHA256: `7aa7835cce8c74de74c332b3dee4ab9420247c977300b694d52401cc7d2fe4a5`.
+Reproduced **8 failed, 129 passed** in 0.59s on the rejected source. Each of the
+four D2 and four D4 missing-foundation counterexamples returned only
+INDETERMINATE/MISSING for its affected dimension and lost the expected blocker.
+A recording-only pytest wrapper saved actual public findings without changing
+fixtures, input values, original assertions or results. An initial collection
+attempt stopped before tests because pytest scanned a denied unrelated temporary
+canary; rootdir/confcutdir were then bounded explicitly, with OS denial unchanged.
+That harness failure is retained separately as `collection-denial.log`.
+
+The minimum production correction is confined to `financial_coverage.py`:
+missing foundation still emits MISSING; present supplementary records and their
+own sources are checked independently. Source binding, existing SDK 1052.1 scope,
+clock, freshness, publication/correction and role checks remain active. Paired
+provenance/coverage equality, observed-zero extraction and total fee-bound
+comparison run only with the needed actual foundation. Missing paired data is
+never fabricated, treated as equal or replaced with zero. Existing finding
+aggregation, completion rules, outcome precedence and report serialization code
+are unchanged. Structural invalidity continues to fail closed under the existing
+validator, not through a new permissive parser or authenticated evidence path.
+
+The original audit file ran unchanged after correction: **137 passed**, 0.52s.
+All eight original failures now have BLOCKED affected-dimension and aggregate
+outcomes while retaining MISSING/INDETERMINATE. D2 adds EXPOSURE for positive
+unpublished, unresolved, known external activity and known activity timestamp
+cases. D4 adds BLOCKED INCOMPLETE for missing/delayed fees, CONFLICT for plan/route
+mismatch, and UNSUPPORTED for claimed fee finality. Full before/after public
+findings are retained in `before-findings.json`, `after-findings.json` and
+`comparison.json`; the documentation contains the exact eight-case matrix.
+The original fourth D2 case is known activity with absence=false; the separately
+requested contradictory absence=true case is an additional test and yields
+INVALID with EXPOSURE and CONFLICT still present.
+
+Actual verification, all with fictional inputs and OS network/credential denial:
+
+| Selection | Actual result |
+| --- | --- |
+| Unchanged original independent audit, before | 8 failed, 129 passed, 0.59s |
+| Same original independent audit, after | **137 passed**, 0.52s |
+| Original 126 focused cases plus new 80 M3-01 cases | **206 passed**, 1.23s |
+| Directly affected financial-contract regression selection | **892 passed**, 2 existing dependency deprecation warnings, 3.82s |
+| Repository Ruff lint/format and Git whitespace checks | Passed; 261 Python files formatted |
+
+The original focused test file is unchanged (SHA256
+`aa041e3d591bada1fec1446e27f926dd4955577a7153dcbe3cde0e6b748ef514`).
+The new `test_ibkr_financial_coverage_m301.py` preserves the auditor's helper and
+two counterexample functions, including fixtures/mutations/assertions, verified
+by AST equality. Its 80 cases include the 16 original missing/present controls,
+multiple blockers, unknowns, valid/conflicting pairs, absent supplementary data,
+malformed/unsupported fields, source binding/time/SDK/authenticity checks with
+and without foundation, conditional fee-bound comparison, public serialization
+and order-independent precedence. No existing assertion was weakened.
+
+The 892-test selection was `test_ibkr_{execution_admission,supervised_exposure}.py`,
+`test_financial_{graph,types,content,evidence,trust}.py`,
+`test_paper_spending_cap.py` and `test_spending_cap_coverage.py`.
+The two warnings are existing exchange_calendars/NumPy timedelta deprecations.
+No unrelated full suite or native SDK/readiness rerun was performed; those
+implementations and acquisition paths were unchanged.
+
+Reused the locked worktree .venv: Python 3.12.16, pytest 9.2.0, Ruff 0.17.4.
+No dependency or uv.lock change. The lock SHA256 remains
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+Every test process used sandbox-exec, an empty environment, Python -I, disabled
+bytecode/plugin autoload, explicit worktree imports and no pytest cache provider.
+The runner verified OS loopback bind denial and fictional sensitive-file read
+PermissionError before installing Python socket audit denial. Network, credential
+and private account/configuration paths remain denied. No TWS connection, real
+account/financial evidence, Broker request or paid service was accessed.
+
+Reproduction artifacts in `/private/tmp/alphaforge-m301-remediation/` include the
+unchanged audit file, rejected source snapshot, `run.py`, `offline.sb`, recording
+plugin, before/after/focused/regression logs, findings/comparison JSON and hashes.
+Use the same sandbox/env/Python invocation as the previous M3 entry, substituting
+this artifact directory. Run `pytest -q -p no:cacheprovider` with the focused or
+regression selections above. For the unchanged audit file, additionally use
+`--rootdir=/private/tmp/alphaforge-m301-remediation
+--confcutdir=/private/tmp/alphaforge-m301-remediation -p capture_findings
+--diagnostics-output=/private/tmp/alphaforge-m301-remediation/after-findings.json`
+and its absolute test-file path. Exact original artifacts and rejected commit
+remain available for the independent targeted re-audit.
+
+Independent Astra High targeted re-audit is **pending**; local verification is
+not re-audit acceptance. Contract A/B, IBKR budget semantics, ADR decisions,
+Supervised Exposure proposal status, Risk, Kill Switch, source authenticity,
+financial persistence and recovery boundaries remain unchanged. Independent
+D2/D4 proof is still unsupported, every authority field remains false and no
+permit is created. No push, PR or merge. Stop after the local remediation commit.
+**Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 3: financial evidence coverage architecture milestone (2026-11-15)
 
 Verified latest GitHub main, local main and origin/main equal the requested Base
