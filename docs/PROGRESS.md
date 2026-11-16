@@ -1,5 +1,361 @@
 # Progress
 
+## Module 4 final HIGH counterexample coverage (2026-11-15)
+
+Verified clean branch `feature/ibkr-supervised-order-lifecycle-v1` at exact
+remediation HEAD `e35935f3b405a69ce3526e99448945122f0e9d0b`, direct parent
+`18f12f67bf032913cfd432f32b98857aa6fe56ba`, and Base
+`1b247b2776ca70f776ab4579122034f2fbe04486`. Read both original failing tests and
+independent findings. This milestone changes only a new test file
+`tests/test_ibkr_supervised_lifecycle_high_boundary.py`, the lifecycle document
+and this progress record. All production code, the original 85 tests, previous
+112 remediation tests, financial contracts and `uv.lock` are unchanged.
+
+Both original HIGH failures are classified as obsolete harness preconditions:
+NOW+12 consent exceeds the corrected NOW+3 evidence deadline, so approval raises
+STALE at NOW+2 before permit issuance/admission, with zero emissions. Their
+original final zero-send assertions no longer execute. They also assert the
+obsolete strict inequality between actual and advertised expiry. The new tests
+explicitly verify this early rejection and do not turn the historical FAIL into
+a PASS by editing its script or assertions.
+
+Separate D2/D4 replacement cases use original source times and legitimate consent
+bounded by the public deadline: NOW+12 on rejected code, NOW+3 on corrected code.
+Both versions successfully approve and reach the original transport wait. At
+NOW+4 each rejected case emits once and fails the zero-send assertion; each
+corrected case returns STALE/NOT_SENT with zero emissions and no successful
+admission. Observers prove that the dispatch thread re-runs the original M3
+evaluator after expiry; an unrelated main-thread assessment is not enough.
+
+The new 20-case matrix covers A/B/D with 12 cases: two source dimensions x three
+seams (transport wait, committed PREPARED, final admission) x equality/after
+expiry. C has two explicit early-rejection/unreachability tests; E/H have two
+post-admission-expiry/unknown-recovery tests; F/G/H have four Stop-order/recovery
+tests. Recovery reproduces exact results, retains possibly-sent reservations,
+starts killed and never re-emits. Duplicate consumed permits reject.
+
+For C, accepted consent requires A <= E, expired evidence requires t >= E and
+valid consent requires t < A. Therefore valid consent with expired original
+evidence is unreachable under coherent clocks and the unchanged, bound plan.
+Tests reject overlong original consent and then accept consent at the corrected
+bound; no source refresh or authorization extension is used. Existing tests
+continue to cover every D2/D4 acquisition, covered-from, explicit expiry and
+shorter-policy bound. Detailed A-H matrix and per-original mapping are in
+`docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`.
+
+Actual verification:
+
+| Selection | Result |
+| --- | --- |
+| Final new matrix against exact rejected source | **18 failed, 2 passed**, 1.55s; all 12 pre-admission cases reached zero-send assertions and each observed one emission |
+| New matrix on corrected source, before adding admission-return observers | **20 passed**, 1.79s |
+| Final new matrix within affected regression after adding observers | **20 passed** |
+| Final affected regression including original 85 and previous 112 cases | **1,134 passed**, 18.80s; zero skipped, two existing dependency warnings |
+| Unchanged original independent script on unchanged corrected production | **47 passed, 2 failed**, 2.23s; four MEDIUM cases still pass, two HIGH approval-stage failures retained |
+| Ruff, format and diff checks | Passed |
+
+Rejected failures also include two old overlong approvals accepted, two stale
+post-admission observations confirmed, and two Stop-before-admission emissions.
+The two Stop-after-admission cases pass on both revisions. No failure was skipped
+or timeout increased. An initial new-test run was 18 passed / 2 failed because
+its observer passed an outward copied order to the canonical identity-only
+lookup. The observer now obtains the canonical order via the existing core
+lookup; production authorization checks remain unchanged. Logs preserve that run.
+
+The comparison uses `git archive --format=zip
+18f12f67bf032913cfd432f32b98857aa6fe56ba src`, extracted outside Git at
+`/private/tmp/alphaforge-m4-independent-audit/high-boundary-rejected-18f12f6`.
+Its lifecycle source bytes were compared directly with `git show` and have SHA256
+`6a74b0cd3a0113b78dedafd43a5e061939b3bf92b448fb69de6e0ad4fc19863b`.
+A separate copy of the original runner changes only its imported source root and
+adds the revision label. Original runner, sandbox, report and scripts are intact.
+Both executions use the same current test file, original fixtures, pinned SDK,
+FakeSocket and locked Python 3.12.16 / pytest 9.2.0 environment. The sandbox
+verifies network bind, credential-canary read and repository-write denial before
+project imports, with a second Python socket audit denial. No real Broker data,
+connections, order placement or spending occurred.
+
+Logs: `/private/tmp/alphaforge-m4-high-coverage/{rejected-final,regression-final,
+original-final}.log`; intermediate `corrected-initial.log`, `corrected-matrix.log`
+and `rejected-matrix.log` remain. Historical logs were not overwritten:
+
+```text
+original-before.log       437ebe4e41f3b545b69c941d3601417cd4c08ea9354e1ff2df7ca6d3e002f86c
+original-after-final.log  848bf6aa549211ccade1d6c05af51096b2f761ebd5f263b0ab519448511f5f08
+```
+
+Their directory is `/private/tmp/alphaforge-m4-remediation`. Original audit
+script/report/runner/sandbox hashes still match the preceding milestone.
+Reproduction from the feature worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-independent-audit/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m4-independent-audit/tmp \
+  .venv/bin/python -I /private/tmp/alphaforge-m4-independent-audit/run.py \
+  tests/test_ibkr_supervised_lifecycle_high_boundary.py
+```
+
+For rejected source, substitute the copied runner at
+`/private/tmp/alphaforge-m4-independent-audit/high-boundary-rejected-18f12f6/run.py`.
+For original history, substitute the test path with the untouched
+`/private/tmp/alphaforge-m4-independent-audit/test_independent_m4.py`. The final
+combined selection is the new test file plus the nine-file affected selection
+listed in the previous milestone. No unrelated full suite was rerun.
+
+Local coverage now demonstrates the originally vulnerable D2/D4 boundary is
+rejected before admission under legitimate inputs. This is not an independent
+closure or acceptance verdict. The original audit FAIL and real execution gaps
+remain; independent Astra High targeted re-audit is ready but outstanding.
+Final validation, admission and emission remain separate events, with the
+previously documented scheduling/TOCTOU and network non-atomicity limitations.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**. Exposure
+remains **PROPOSED / NOT ACCEPTED**. No push, PR, merge or permission activation.
+
+## Module 4 M4-A01/A02 targeted remediation (2026-11-15)
+
+Local implementation only, pending independent Astra High targeted re-audit.
+The original independent verdict remains **Security Acceptance: FAIL / PR
+DELIVERY: NO-GO** for rejected commit
+`18f12f67bf032913cfd432f32b98857aa6fe56ba`. No reviewer acceptance is claimed.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**; Supervised
+Exposure remains **PROPOSED / NOT ACCEPTED**. Zero spending, no real authorization,
+Broker connection, private Broker evidence, push, PR, merge, rebase or history rewrite.
+
+Before production edits, verified a clean worktree on
+`feature/ibkr-supervised-order-lifecycle-v1` at
+`/private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1`, exact rejected HEAD
+above, with direct parent and merge-base
+`1b247b2776ca70f776ab4579122034f2fbe04486` (the requested Base). Read the full original
+independent report/scripts, M3 evaluator and pinned dispatch implementation.
+Reproduced all six original counterexamples before changing production code.
+The local remediation commit follows the rejected commit without rewriting it.
+
+Only four files change: `src/alphaforge/ibkr/supervised_lifecycle.py`, new
+`tests/test_ibkr_supervised_lifecycle_remediation.py`,
+`docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`, and this progress record. The original
+85-case suite, M3 evaluator/contracts, shared Risk/Kill Switch/dispatch/storage,
+native IBKR evidence/recovery, dependencies and `uv.lock` remain unchanged.
+
+M4-A01: each original D2/D4 source contributes
+`min(provenance.started_at, covered_from) + min(policy.max_age, limits.max_state_age)`
+and its explicit provenance expiry. `covered_from` remains an age origin.
+The full unchanged M3 evaluator runs again after durable PREPARED declaration
+and at final pre-admission validation. A fresh clock pair after evaluation checks
+all aggregated original deadlines and exact M3 UTC/nanosecond agreement. Equality
+rejects; consent cannot extend the deadline. No source timestamp is refreshed.
+
+M4-A02: the M4-only adapter/core subclass reuses the existing `DispatchControl` G
+lock. Stop/revoke/invalidate/close fence G before waiting for the writer. Stop
+wins G: zero emissions. Admission wins G: at most one possible emission; later
+Stop cannot retract it or relabel it NOT_SENT. Actual ordering is durable
+START/PREPARED declaration -> final validation -> G admission -> Fake sent-list
+append -> optional BROKER/DONE. This does not add HTTP-v2's second decision
+commit. The new `offline-supervised-slot-admission-v1` journal profile records
+its additional clock/Stop/rearm trace through existing markers; complete replay
+uses recorded decisions, while interrupted declaration-only recovery remains
+conservative. Legacy profile journals retain their original replay semantics.
+No schema, economic ledger or real transport was added.
+
+A new expiry-after-admission test exposed an adjacent recovery defect: a live
+post-emission evidence-clock failure could otherwise persist an error with an
+attempted order but no replayable result. The M4 adapter now records canonical
+UNCERTAIN/POTENTIALLY_SENT, retains reservations, leaves Kill Switch on and blocks
+retry. Storage failures still fence; replay mismatches are not swallowed. This
+issue was corrected and covered by successful recovery tests, not left unresolved.
+
+Actual verification (all test runs use fictional evidence and pinned SDK/FakeSocket):
+
+| Selection | Result |
+| --- | --- |
+| Unmodified independent audit, rejected HEAD, before edits | **43 passed, 6 failed**, 2.02s; two HIGH stale sends and all four MEDIUM Stop races reproduced |
+| Unmodified independent audit, final correction | **47 passed, 2 failed**, 2.20s; four MEDIUM cases pass unchanged; two HIGH cases reject earlier at approval |
+| Final focused plus directly affected regressions | **1,114 passed**, 16.94s; zero skipped, two existing exchange_calendars/NumPy timedelta warnings |
+| Original Module 4 suite within that combined run | **85 passed**, unchanged |
+| New deterministic remediation suite within that combined run | **112 passed** |
+| Ruff check, Ruff format check, whitespace diff check | Passed; 266 Python files already formatted |
+
+The two unchanged HIGH scripts request NOW+12 consent despite the corrected
+NOW+3 financial deadline, so `approve` raises `fake_evidence_stale` before any
+send. They also assert the obsolete advertised-deadline inequality. Their
+pytest failures are **not counted as passes** or as executed post-fix wait
+assertions. Separate new tests assert early rejection and exercise D2/D4 waits
+with valid bounded consent. Original scripts/assertions/timeouts are unchanged.
+
+The 112 new cases include 56 D2/D4 timing cases (covered-from, acquisition,
+explicit expiry and shorter policy across seven stages), eight valid last-
+microsecond cases, two evaluator-duration cases, two early consent rejections,
+two post-admission expiry/recovery cases, three clock divergences, four changed
+scope cases, 28 Stop/arbitration/persistence interleavings with recovery and
+duplicate rejection, plus five crash/commit/unknown cases and two legacy replay
+cases. No negative case is skipped or timeout increased.
+
+Combined selection: `test_ibkr_supervised_lifecycle.py`,
+`test_ibkr_supervised_lifecycle_remediation.py`, `test_ibkr_financial_coverage.py`,
+`test_ibkr_financial_coverage_m301.py`, `test_ibkr_execution_admission.py`,
+`test_ibkr_supervised_exposure.py`, `test_fake_execution.py`,
+`test_durable_execution.py`, and `test_pinned_execution.py`. These cover relevant
+Risk reservations, Kill Switch, persistence/crashes and DispatchControl behavior.
+No unrelated full suite was rerun. Python 3.12.16 / pytest 9.2.0 used the existing
+locked environment; no dependency or lockfile edits.
+
+Each process used the original macOS sandbox profile, empty environment,
+isolated Python, disabled plugin autoload and socket audit denial. Before
+project imports the runner actually verified OS denial of network bind,
+credential-canary read and repository write. Test databases/logs stay outside
+Git. Original audit artifacts remain at
+`/private/tmp/alphaforge-m4-independent-audit`; unchanged SHA-256 values:
+
+```text
+test_independent_m4.py  13ca635fe8e40b0d036c48c7b0bd89b376161c9f7405173489fd993174afff4a
+REPORT.md              8660ba7538f81f1db534d234123c06e965f1c2b0cc46dd8f1eea8bab1acf1331
+run.py                 b55a9ce5be96f2f1fa71c9f699f03780f4d90576b5d310eb42ad50c03365fa47
+deny.sb                e015767fb633593da8cc85298fcf10e49e3e446fdd775d5feb1a7ddf8c1593fe
+```
+
+Reproduction command from the independent worktree (replace the final path with
+the combined selection above for affected regressions):
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-independent-audit/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m4-independent-audit/tmp \
+  .venv/bin/python -I /private/tmp/alphaforge-m4-independent-audit/run.py \
+  /private/tmp/alphaforge-m4-independent-audit/test_independent_m4.py
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+git diff --check
+```
+
+Logs are in `/private/tmp/alphaforge-m4-remediation`: `original-before.log`,
+`original-after-final.log`, and `regression.log`. Intermediate runs are retained:
+`original-after-initial.log` (132 passed, two early HIGH approval failures),
+`matrix-initial.log` (93 passed, nine failures: seven synthetic fixture contract
+inconsistencies corrected, two post-emission recovery failures fixed), and
+`matrix-second.log` (102 passed before ten additional boundary cases).
+
+Remaining limits: the final freshness sample, local G decision and sent-list
+append are distinct. Scheduler/clock progress after a valid admission cannot be
+retracted; no hard real-time or real Broker network atomicity is claimed.
+`FakeRequest.at` is the inherited authorization sample, not independent physical
+emission time. Interrupted commitments retain conservative reservations. All
+original real identity, consent, financial proof and settlement/recovery gaps
+remain. No other newly observed finding remains unresolved in local testing;
+independent targeted re-audit and security acceptance are still outstanding.
+
+## Module 4 offline supervised order lifecycle V1 (2026-11-15)
+
+Before implementation, GitHub main was verified at the requested Base
+`1b247b2776ca70f776ab4579122034f2fbe04486`; PR #64 was merged to that SHA.
+Post-merge push CI run `43808922212` completed successfully, including Tests and
+Ruff job `133105972005` and Frontend verification. A fresh independent branch
+`feature/ibkr-supervised-order-lifecycle-v1` and worktree
+`/private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1` were created at Base.
+The original main worktree and existing feature history were preserved.
+
+Inspection identified that M1/M2/M3 already provide pure raw-evidence consistency,
+and FakeExecutionAdapter/DurableExecutionCore already own Risk reservations,
+Kill Switch, exact fake permit lifecycle, canonical SQLite persistence and crash
+replay. Existing HTTP/owner coordination is profile-specific and BUY-only.
+This module composes the existing evaluators, PreparedOrder/OperatorApproval,
+FakePermit, one-time registry, fake owner/lease and canonical journal; it changes
+no existing financial, persistence, codec, native-evidence or execution module.
+
+The new `ibkr.supervised_lifecycle` privately owns one fresh canonical fake core
+and one exact order slot. It binds complete original synthetic evidence,
+account/session/owner/lease/policy/round/side, exact prepared order, operator and
+approval timing. The durable header records the plan fingerprint; the existing
+approval records the exact synthetic approval digest. It rejects mutation,
+missing/conflicting evidence, duplicate keys/approvals/sends and stale ownership.
+Original UTC and monotonic evidence deadlines survive final persistence/lock
+waits. Stop, revoke, close and explicit reconnect invalidation prevent future
+handoff without erasing a possibly sent attempt. No executable IBKR issuer,
+transport, network switch or automatic retry was introduced.
+
+The Fake UUID account and fictional Paper account label are explicitly mapped
+through the synthetic database/lease commitment; neither original validator was
+weakened. Restart uses unchanged deterministic recovery, clears permits, leaves
+Kill Switch ON and exposes only results/reservations through the new recovery
+surface. A partial/unknown/terminal fake outcome never releases reservations.
+One-share nonterminal partial fills are rejected; valid multi-share partial
+behavior is covered by the unchanged fake/durable regression tests.
+
+SELL uses its own synthetic ownership/account baseline and new consent. It does
+not inherit a BUY approval or infer settled shares from a fake fill. Sequential
+BUY-to-SELL settlement, global round uniqueness across databases and real
+reconciliation/recovery are intentionally unsupported. The detailed integration
+inventory, Real Paper Execution Gap Matrix and smallest future settlement/round
+ownership decision are in `docs/IBKR_SUPERVISED_ORDER_LIFECYCLE_V1.md`.
+Original private evidence remains operator-retained; persisted fingerprints do
+not reconstruct it or authenticate it. SQLite and remote sends are not atomic.
+
+Actual verification:
+
+| Selection | Result |
+| --- | --- |
+| Initial focused integration milestone | 57 passed, 2.12s |
+| Expanded focused checks before final deadline/close coverage | 82 passed, 2.83s |
+| Final implementation plus directly affected regressions | **1,584 passed**, 38.61s, 0 skipped; 2 existing dependency warnings |
+| Final 85-case module suite after strengthening binding mutations at dispatch | **85 passed**, 3.01s, 0 skipped/warnings |
+| Ruff lint / format and staged whitespace checks | Passed |
+
+The combined selection includes the new 85 cases plus
+`test_ibkr_{supervised_exposure,execution_admission,financial_coverage,
+financial_coverage_m301,paper_readiness}.py`, `test_fake_execution.py`,
+`test_durable_execution.py`, `test_coordination.py`,
+`test_coordination_refresh_close.py`, `test_owner_session.py` and
+`test_owner_session_safety.py`. The warnings are the existing
+exchange_calendars/NumPy timedelta deprecations. No unrelated full suite was run.
+Production code was unchanged between the combined regression and final focused
+run; only eight existing test cases were strengthened to exercise dispatch.
+
+Each test process ran under macOS sandbox-exec network and credential/private
+source read denial, empty environment, isolated Python, and disabled plugin
+autoload. Before project import, the runner actually verified loopback-bind
+PermissionError and a denied fictional sensitive-file canary, then installed a
+Python socket audit denial. Native readiness/configuration used the existing
+pinned SDK 1052.1, decoder, CallbackBridge and FakeSocket with fictional inputs.
+No Broker credentials, real account evidence, Broker connection or order was used.
+Ordinary pytest skips the opt-in SDK integration when its explicit fixtures are
+absent; such skips are not counted as passes. The actual runs above supplied them.
+
+`uv sync --locked --offline` succeeded using the existing local cache. The first
+attempt with a fresh temporary cache lacked pyarrow; the default-cache attempt
+needed sandbox permission for its cache lock. The initial nested sandbox-exec
+attempt was blocked by the outer sandbox; the successful runs used an approved
+invocation of the explicit OS denial profile. Initial fixture-development failures
+were resolved locally, including Fake UUID versus Paper-label mapping. No failed
+attempt is represented as successful verification.
+
+Reproduction artifacts are outside Git at `/private/tmp/alphaforge-m4-verification`:
+`offline.sb`, `run.py`, `regression.log`, `focused-final.log`, `collection.log`.
+Use this command from the independent worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m4-verification/offline.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  /private/tmp/alphaforge-ibkr-supervised-order-lifecycle-v1/.venv/bin/python -I \
+  /private/tmp/alphaforge-m4-verification/run.py tool \
+  tools/verify_ibkr_supervised_lifecycle.py --sdk-source \
+  '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+```
+
+Append test paths for the combined selection. Lint/format commands are
+`.venv/bin/ruff check .` and `.venv/bin/ruff format --check .`.
+Python 3.12.16, pytest 9.2.0, Ruff 0.17.4 and protobuf 7.36.2.
+The committed `uv.lock` is unchanged, SHA256
+`5dd1dfa936880b38d380af35b14f1f7e7c5657b055c868ea1a78398bdfc6da57`.
+
+Delivery scope is exactly five files: the new lifecycle module, its test suite,
+its opt-in verification tool, its architecture/gap document, and this progress
+entry. Local commit only; no push, PR or merge. Independent audit remains pending;
+no independent security or financial acceptance is claimed. D2/D4 positive
+funding admission remains unavailable, and Supervised Exposure remains
+PROPOSED / NOT ACCEPTED. Research capital USD 2,000 and development ceiling USD
+300 remain separate; spending authorized/performed is zero.
+
+**Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 3 M3-01 MEDIUM diagnostic-completeness remediation (2026-11-15)
 
 Verified the existing branch `feature/ibkr-financial-evidence-gate-v1` and clean
