@@ -1,5 +1,87 @@
 # Progress
 
+## Module 2 PRR-01 MEDIUM targeted report-contract remediation (2026-11-15)
+
+Verified the clean existing worktree
+`/private/tmp/alphaforge-paper-identity-readiness-v1` on
+`feature/ibkr-paper-identity-readiness-v1`. HEAD was exactly the rejected
+`cd89ff0b5292c1ced36ce8ce1839a523596139aa`, whose direct parent and merge-base
+were the requested Base `4d177afde740e99617cde72576eeec9f8a8da646`.
+This local remediation preserves that rejected commit and all prior audit/history
+entries; it does not rewrite history or claim independent acceptance.
+
+Before production edits, executed the original independently supplied reproduction
+unchanged: `report = ReadinessReport(()); print(report.to_json())` (with its
+original import). Confirmed PRR-01: environment, session, configuration, source
+and freshness incorrectly serialized as CONSISTENT_UNVERIFIED with no findings.
+Paper and runtime were UNKNOWN; authority flags were false. The same unchanged
+script after the fix reports all seven dimensions UNKNOWN, still with an empty
+findings array and all flags false. Original script, rejected source snapshot,
+source hash, exact before/after stdout, runner and OS denial profile are retained
+outside Git in `/private/tmp/alphaforge-prr01-remediation`. The original rejected
+Git source remains independently recoverable from the preserved parent.
+
+The correction is limited to `paper_readiness.py`'s report boundary and completed
+assessment summarization. Missing dimensions now remain UNKNOWN. Both public
+JSON and per-dimension reads revalidate exact report/finding schemas; malformed,
+mutated and subclassed report structures reject reads. Duplicate/conflicting
+dimension findings become INVALID, including aggregate runtime. A positive
+consistency result requires an explicit `required_checks_completed` finding;
+Paper/runtime cannot become positive even with that code. Invalid/blocked
+dimensions propagate into runtime for directly constructed reports too.
+
+Existing checks are unchanged. Only normal completion of all assessment branches
+can produce explicit positive findings where no conservative diagnostic exists;
+missing-evidence branches and exceptions do not fabricate success. Internal
+multi-diagnostic results are summarized by selecting one actual strongest finding
+per dimension with a stable tie-break, preserving conservative outcomes and
+legitimate evaluated consistency. Public summaries intentionally retain one
+representative diagnostic rather than every internal diagnostic. Caller-created
+completion claims remain unverified data, not authenticated evaluation receipts.
+
+Appended adversarial tests without changing any of the original 119 test cases.
+New coverage includes the exact empty reproduction, every single missing
+dimension, all 128 subsets of the seven dimensions, complete explicit results,
+duplicates/conflicts across all dimensions, malformed/mutated reports, explicit
+completion-code checks, UNKNOWN/BLOCKED/INVALID runtime propagation, redaction,
+and native successful/failed/interrupted assessment completion.
+
+Actual fresh verification, all under OS network/credential-access denial:
+
+| Selection | Result |
+| --- | --- |
+| Pinned SDK 1052.1 / FakeSocket readiness suite | **360 passed**, 1.36s (119 original + 241 new cases) |
+| Direct H1 configuration evidence regression | **73 passed**, 0.11s |
+| H1 readback regression, including H1-RB-01 protections | **101 passed**, 2.21s |
+| H1 Real Gate regression, including H1-RG-01 protections | **128 passed**, 2.61s |
+
+Total: **662 passed**, no skips or warnings. Before/after reproduction commands
+also exited successfully. Repository Ruff lint and format checks passed, as did
+whitespace diff checks. No unrelated complete suite or PaperCoordinator rerun was
+performed: its implementation and shared boundaries were not changed.
+
+Verification reused the prior isolated runner/profile and existing environment:
+Python 3.12.16, pytest 9.2.0, Ruff 0.17.4, protobuf 7.36.2 and the unchanged
+committed uv.lock. `sandbox-exec` used an empty environment, Python `-I`, disabled
+pytest plugin autoload, and no bytecode. Each process verified OS loopback-bind
+and fictional sensitive-file read denial before installing Python socket audit
+denial. SDK staging retained the original source/setup pins. All evidence was
+fictional; no real Broker or private Broker evidence was accessed. The retained
+`run.py` tool mode and `offline.sb` reproduce the original snippet and the four
+verification tools with the same SDK path/environment described in the preceding
+Module 2 entry. Logs are `before.log`, `after.log`, `readiness.log`,
+`h1-evidence.log`, `h1-readback.log`, and `h1-real-gate.log` in the new directory.
+
+A/B/C/D classification, Broker authentication isolation, H1 evidence validation,
+binding/freshness/provenance checks, restart/reconnect invalidation, five false
+authority flags, Risk, Kill Switch, Contract A/B and financial admission remain
+unchanged. No new networking, execution, approval or permit capability exists.
+Actual Paper identity, H1 operational evidence, D2/D4, liabilities, fees, external
+activity and execution recovery remain independent blockers. Independent Astra
+High targeted re-audit is **pending**. No push, PR, merge, TWS connection, settings
+change or order occurred. Stop after local remediation, verification and commit.
+**Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 2: Paper Identity & Runtime Readiness V1 (2026-11-15)
 
 Before implementation, the connected GitHub API resolved latest `main` to

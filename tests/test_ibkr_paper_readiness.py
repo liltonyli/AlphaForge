@@ -710,3 +710,188 @@ def test_schema_missing_does_not_accept_h1_false(native):
     configuration(native)
     native.schema = None
     assert assess(native).outcome_for(D.CONFIGURATION) is O.UNKNOWN
+
+
+CONSISTENCY_DIMENSIONS = (D.ENVIRONMENT, D.SESSION, D.CONFIGURATION, D.SOURCE, D.FRESHNESS)
+
+
+def explicit_report_findings():
+    """Fictional completed summaries, not authenticated assessment receipts."""
+    return tuple(
+        a.Finding(d, O.CONSISTENT_UNVERIFIED, a.Code.CHECKED)
+        if d in CONSISTENCY_DIMENSIONS
+        else a.Finding(d, O.UNKNOWN, a.Code.UNAUTHENTICATED)
+        for d in D
+    )
+
+
+def test_prr01_original_empty_report_reproduction():
+    report = a.ReadinessReport(())
+    public = json.loads(report.to_json())
+    assert public["findings"] == []  # Serialization does not invent evaluated findings.
+    assert public["outcomes"] == {d.value: O.UNKNOWN.value for d in D}
+    for d in D:
+        assert report.outcome_for(d) is O.UNKNOWN
+    isolated(report)
+
+
+@pytest.mark.parametrize("missing", list(D))
+def test_prr01_each_single_missing_dimension(missing):
+    report = a.ReadinessReport(
+        tuple(f for f in explicit_report_findings() if f.dimension is not missing)
+    )
+    public = json.loads(report.to_json())
+    assert report.outcome_for(missing) is O.UNKNOWN
+    assert public["outcomes"][missing.value] == O.UNKNOWN.value
+    assert missing.value not in {f["dimension"] for f in public["findings"]}
+    for d in CONSISTENCY_DIMENSIONS:
+        if d is not missing:
+            assert report.outcome_for(d) is O.CONSISTENT_UNVERIFIED
+    assert report.outcome_for(D.RUNTIME) is O.UNKNOWN
+    isolated(report)
+
+
+@pytest.mark.parametrize("mask", range(1 << len(D)))
+def test_prr01_every_partial_report_subset(mask):
+    findings = tuple(f for i, f in enumerate(explicit_report_findings()) if mask & (1 << i))
+    report = a.ReadinessReport(findings)
+    public = json.loads(report.to_json())
+    included = {f.dimension for f in findings}
+    assert len(public["findings"]) == len(findings)
+    for d in D:
+        expected = (
+            O.CONSISTENT_UNVERIFIED if d in included and d in CONSISTENCY_DIMENSIONS else O.UNKNOWN
+        )
+        assert report.outcome_for(d) is expected
+        assert public["outcomes"][d.value] == expected.value
+    isolated(report)
+
+
+@pytest.mark.parametrize("dimension", list(D))
+@pytest.mark.parametrize("outcome", list(O))
+def test_prr01_duplicate_dimension_findings_fail_closed(dimension, outcome):
+    finding = a.Finding(
+        dimension, outcome, a.Code.CHECKED if outcome is O.CONSISTENT_UNVERIFIED else a.Code.MISSING
+    )
+    report = a.ReadinessReport((finding, finding))
+    assert report.outcome_for(dimension) is O.INVALID
+    assert report.outcome_for(D.RUNTIME) is O.INVALID
+    public = json.loads(report.to_json())
+    assert public["outcomes"][dimension.value] == O.INVALID.value
+    isolated(report)
+
+
+@pytest.mark.parametrize("dimension", list(D))
+@pytest.mark.parametrize("other", [O.UNKNOWN, O.BLOCKED, O.INVALID])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_prr01_conflicting_dimension_findings_fail_closed(dimension, other, reverse):
+    findings = (
+        a.Finding(dimension, O.CONSISTENT_UNVERIFIED, a.Code.CHECKED),
+        a.Finding(dimension, other, a.Code.MISSING),
+    )
+    report = a.ReadinessReport(findings[::-1] if reverse else findings)
+    assert report.outcome_for(dimension) is O.INVALID
+    assert json.loads(report.to_json())["outcomes"][D.RUNTIME.value] == O.INVALID.value
+    isolated(report)
+
+
+@pytest.mark.parametrize("outcome", [O.UNKNOWN, O.BLOCKED, O.INVALID])
+@pytest.mark.parametrize("dimension", CONSISTENCY_DIMENSIONS)
+def test_prr01_conservative_results_propagate_to_runtime(dimension, outcome):
+    findings = tuple(
+        a.Finding(f.dimension, outcome, a.Code.MISSING) if f.dimension is dimension else f
+        for f in explicit_report_findings()
+    )
+    report = a.ReadinessReport(findings)
+    assert report.outcome_for(dimension) is outcome
+    assert report.outcome_for(D.RUNTIME) is outcome
+    public = json.loads(report.to_json())
+    assert public["outcomes"][dimension.value] == outcome.value
+    assert public["outcomes"][D.RUNTIME.value] == outcome.value
+    isolated(report)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "list",
+        "extra",
+        "missing",
+        "dimension",
+        "outcome",
+        "code",
+        "finding_extra",
+        "oversize",
+        "subclass",
+    ],
+)
+def test_prr01_invalid_or_mutated_reports_reject_all_readers(mutation):
+    report = a.ReadinessReport(explicit_report_findings())
+    finding = report.findings[0]
+    if mutation == "list":
+        object.__setattr__(report, "findings", list(report.findings))
+    elif mutation == "extra":
+        object.__setattr__(report, "private_path", "/fictional/secret")
+    elif mutation == "missing":
+        object.__delattr__(report, "findings")
+    elif mutation in {"dimension", "outcome", "code"}:
+        object.__setattr__(finding, mutation, "DU1234567")
+    elif mutation == "finding_extra":
+        object.__setattr__(finding, "source", "DU1234567")
+    elif mutation == "oversize":
+        object.__setattr__(report, "findings", (finding,) * 513)
+    else:
+
+        class OtherReport(a.ReadinessReport):
+            pass
+
+        report = OtherReport(report.findings)
+    for read in (report.to_json, *(lambda d=d: report.outcome_for(d) for d in D)):
+        with pytest.raises(ValueError) as error:
+            read()
+        assert "DU1234567" not in str(error.value)
+        assert "/fictional/secret" not in str(error.value)
+    for name in FLAGS:
+        assert getattr(report, name) is False
+
+
+@pytest.mark.parametrize("dimension", list(D))
+def test_prr01_success_requires_explicit_completion_code(dimension):
+    report = a.ReadinessReport((a.Finding(dimension, O.CONSISTENT_UNVERIFIED, a.Code.MISSING),))
+    assert report.outcome_for(dimension) is O.INVALID
+    assert report.outcome_for(D.RUNTIME) is O.INVALID
+    isolated(report)
+
+
+@pytest.mark.parametrize("dimension", [D.PAPER, D.RUNTIME])
+def test_prr01_positive_claim_cannot_establish_identity_or_runtime(dimension):
+    report = a.ReadinessReport((a.Finding(dimension, O.CONSISTENT_UNVERIFIED, a.Code.CHECKED),))
+    assert report.outcome_for(dimension) is O.INVALID
+    isolated(report)
+
+
+def test_prr01_native_assessment_records_actual_completed_checks(native):
+    configuration(native)
+    report = assess(native)
+    assert len(report.findings) == len(D)
+    assert {f.dimension for f in report.findings} == set(D)
+    for f in report.findings:
+        if f.dimension in CONSISTENCY_DIMENSIONS:
+            assert f.outcome is O.CONSISTENT_UNVERIFIED
+            assert f.code is a.Code.CHECKED
+    # A failed H1 check must produce a real conservative summary, not completion.
+    configuration(native, True)
+    denied = assess(native)
+    assert len({f.dimension for f in denied.findings}) == len(denied.findings)
+    assert denied.outcome_for(D.CONFIGURATION) is O.BLOCKED
+    assert denied.outcome_for(D.RUNTIME) is O.BLOCKED
+    assert all(
+        f.code is not a.Code.CHECKED for f in denied.findings if f.dimension is D.CONFIGURATION
+    )
+
+
+def test_prr01_interrupted_assessment_never_invents_completion(case):
+    case.bundle = replace(case.bundle, schema_version=999)
+    report = assess(case)
+    assert all(report.outcome_for(d) is O.INVALID for d in D)
+    assert all(f.code is not a.Code.CHECKED for f in report.findings)

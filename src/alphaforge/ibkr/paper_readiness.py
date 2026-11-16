@@ -46,6 +46,7 @@ class Dimension(StrEnum):
 
 
 class Code(StrEnum):
+    CHECKED = "required_checks_completed"
     MISSING = "missing_evidence"
     MALFORMED = "malformed_evidence"
     MISMATCH = "binding_mismatch"
@@ -202,14 +203,31 @@ class ReadinessReport:
     findings: tuple[Finding, ...]
 
     def outcome_for(self, dimension: Dimension) -> Outcome:
+        # Directly constructed and mutated reports use the same strict boundary.
+        validate_contract(self, ReadinessReport)
         check(type(dimension) is Dimension)
-        found = [f.outcome for f in self.findings if f.dimension is dimension]
-        for outcome in (Outcome.INVALID, Outcome.BLOCKED, Outcome.UNKNOWN):
-            if outcome in found:
-                return outcome
-        if dimension in (Dimension.PAPER, Dimension.RUNTIME):
-            return Outcome.UNKNOWN
-        return Outcome.CONSISTENT_UNVERIFIED
+        outcomes: dict[Dimension, Outcome] = {}
+        for subject in Dimension:
+            found = [f for f in self.findings if f.dimension is subject]
+            if not found:
+                outcomes[subject] = Outcome.UNKNOWN
+            elif len(found) != 1:
+                outcomes[subject] = Outcome.INVALID
+            else:
+                finding = found[0]
+                positive = finding.outcome is Outcome.CONSISTENT_UNVERIFIED
+                if positive != (finding.code is Code.CHECKED) or (
+                    positive and subject in (Dimension.PAPER, Dimension.RUNTIME)
+                ):
+                    outcomes[subject] = Outcome.INVALID
+                else:
+                    outcomes[subject] = finding.outcome
+        # A hand-built report cannot hide another dimension's failure in runtime.
+        if Outcome.INVALID in outcomes.values():
+            outcomes[Dimension.RUNTIME] = Outcome.INVALID
+        elif Outcome.BLOCKED in outcomes.values():
+            outcomes[Dimension.RUNTIME] = Outcome.BLOCKED
+        return outcomes[dimension]
 
     @property
     def funding_admitted(self) -> bool:
@@ -656,12 +674,34 @@ def assess_readiness(
                 }.get(finding.subject)
                 if target is not None:
                     add(target, outcome, Code.CONFIGURATION)
+        # Only this normal completion path has run all required checks, including
+        # the explicit missing-evidence branches above. Never pad partial reports
+        # in the report constructor/serializer or after an interrupted assessment.
+        for dimension in (
+            Dimension.ENVIRONMENT,
+            Dimension.SESSION,
+            Dimension.CONFIGURATION,
+            Dimension.SOURCE,
+            Dimension.FRESHNESS,
+        ):
+            if not any(f.dimension is dimension for f in findings):
+                add(dimension, Outcome.CONSISTENT_UNVERIFIED, Code.CHECKED)
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
         # Malformed structure can invalidate any interpretation; publish no raw exception.
         for dimension in Dimension:
             add(dimension, Outcome.INVALID, Code.MALFORMED)
     if any(f.outcome in (Outcome.INVALID, Outcome.BLOCKED) for f in findings):
         blocked(Dimension.RUNTIME, Code.REVOKED)
-    return ReadinessReport(
-        tuple(sorted(findings, key=lambda f: (f.dimension.value, f.outcome.value, f.code.value)))
-    )
+    # Internal checks may diagnose several problems in one dimension. Publish
+    # one actual finding, choosing the strongest conservative outcome and a stable
+    # diagnostic tie-break. This is not the public contract for duplicate inputs.
+    priority = {
+        outcome: rank
+        for rank, outcome in enumerate(
+            (Outcome.INVALID, Outcome.BLOCKED, Outcome.UNKNOWN, Outcome.CONSISTENT_UNVERIFIED)
+        )
+    }
+    summaries: dict[Dimension, Finding] = {}
+    for finding in sorted(findings, key=lambda f: (priority[f.outcome], f.code.value)):
+        summaries.setdefault(finding.dimension, finding)
+    return ReadinessReport(tuple(summaries[d] for d in Dimension if d in summaries))

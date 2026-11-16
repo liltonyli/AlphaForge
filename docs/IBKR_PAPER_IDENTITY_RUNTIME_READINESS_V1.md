@@ -111,12 +111,67 @@ provenance, evidence freshness and runtime operational readiness.
 | `BLOCKED` | Known mismatch, revocation, unsafe configuration, duplicate source, replay/staleness or unresolved activity. |
 | `INVALID` | Malformed or unsupported input structure prevents a trustworthy interpretation. |
 
-Precedence is INVALID, BLOCKED, UNKNOWN, CONSISTENT_UNVERIFIED. Malformed
-structure marks every dimension INVALID. A blocking/invalid finding prevents
+Internal assessment diagnostic precedence is INVALID, BLOCKED, UNKNOWN,
+CONSISTENT_UNVERIFIED. Malformed assessment input marks every dimension INVALID.
+A blocking/invalid finding prevents
 runtime readiness. In V1, Paper identity and operational readiness have permanent
 independent-authentication gaps: even a fully consistent synthetic bundle returns
 UNKNOWN for both. There is no READY outcome or aggregate Boolean success.
 `bool(report)` raises `TypeError`.
+
+### PRR-01 report-contract remediation
+
+The independently reported MEDIUM defect applies to rejected commit
+`cd89ff0b5292c1ced36ce8ce1839a523596139aa`: a directly constructed empty report
+incorrectly defaulted the five consistency dimensions to CONSISTENT_UNVERIFIED.
+The original supplied reproduction was run before production changes and again
+unchanged after remediation:
+
+```python
+from alphaforge.ibkr.paper_readiness import ReadinessReport
+
+report = ReadinessReport(())
+print(report.to_json())
+```
+
+| Public JSON dimension | Rejected candidate | Remediated contract |
+| --- | --- | --- |
+| environment_consistency | CONSISTENT_UNVERIFIED | UNKNOWN |
+| session_binding_completeness | CONSISTENT_UNVERIFIED | UNKNOWN |
+| configuration_consistency | CONSISTENT_UNVERIFIED | UNKNOWN |
+| source_provenance | CONSISTENT_UNVERIFIED | UNKNOWN |
+| evidence_freshness | CONSISTENT_UNVERIFIED | UNKNOWN |
+| paper_identity_confidence | UNKNOWN | UNKNOWN |
+| runtime_operational_readiness | UNKNOWN | UNKNOWN |
+
+The empty report's findings remain empty and all five authority flags remain
+false. Serialization does not invent findings. Partial reports likewise leave
+unevaluated dimensions UNKNOWN. Both `outcome_for()` and `to_json()` validate the
+exact report/finding types and fields on every read, including directly created,
+mutated and subclassed objects. Structurally invalid reports reject reading or
+serialization rather than leaking their contents.
+
+Public reports require one finding per evaluated dimension. Duplicate or
+conflicting dimension findings produce INVALID for that dimension and runtime;
+no last-entry-wins behavior exists. A positive consistency finding must have
+the explicit `required_checks_completed` code; inconsistent code/outcome pairs
+and positive Paper/runtime findings are INVALID. Runtime also propagates an
+INVALID or BLOCKED result from any other dimension for hand-built reports.
+
+The assessor emits completion findings only after reaching its normal end of
+all existing required checks, including missing-evidence checks, and only where
+there is no conservative diagnostic. Exceptions cannot reach that completion
+path. Internal checks can produce several diagnostics in a dimension; the public
+summary selects an actual strongest finding with a deterministic code tie-break,
+not a fabricated completion. The public report now carries one representative
+diagnostic per dimension, not every internal diagnostic. All existing conservative
+outcomes and legitimate fully checked consistency results are retained.
+
+These are data-contract checks, not authentication of the caller or evidence
+that arbitrary caller-constructed completion claims were actually evaluated.
+Reports remain unverified summaries with no authority. Rejected Git history,
+original reproduction, before/after logs and source hashes are preserved; see
+PROGRESS for actual verification and pending targeted independent re-audit.
 
 Only explicit present `maintainAndResubmitOrdersOnReconnect=false`, with valid
 raw evidence and the complete H1 verifier, may satisfy the scoped configuration
