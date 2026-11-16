@@ -1,5 +1,402 @@
 # Progress
 
+## Module 5 M5-RA-01 capture correspondence remediation (2026-11-16)
+
+Read the complete independent re-audit and its unchanged fixtures. It closed
+M5-AUD-01 but rejected remediation HEAD
+`e0866a630884b817d2844f6d36bd356effedc50b` for MEDIUM M5-RA-01: cached events and
+snapshot could agree while their attached captures did not support them.
+Before edits verified clean branch `feature/ibkr-native-fill-fee-reconciliation-v1`
+in `/private/tmp/alphaforge-ibkr-native-fill-fee-reconciliation-v1`, that exact HEAD,
+its parent `377f978d793fe0d2aa8acde8e17affeaeeda9b48`, and exact merge-base
+`e9d5ab60416d2422ce4711971e30db57dd5831c8`. All prior commits are preserved.
+
+Before production changes, all six original counterexamples failed as reported:
+no executions, missing fee, conflicting fee, corrupt capture bytes, capture
+problem, and wrong generation. Aggregate remained INDETERMINATE but EVIDENCE,
+FILLS and COMMISSIONS exposed unsupported CONSISTENT_UNVERIFIED findings in JSON.
+Their unchanged assertions now all pass with every dimension INVALID,
+report_valid=false, findings=[], and no financial/execution authority.
+
+Minimal production change is confined to native_reconciliation.py. The shared
+report boundary reuses replay_native_captures with the complete attached evidence
+and original limits/pinned wrapper context, then compares the entire derived
+Observation without replacing anything. A typed structural comparator preserves
+float/Decimal representations and legitimate NaN quarantine diagnostics. It adds
+no decoder, ledger, order state machine, source authentication or validity cache.
+Every public read revalidates, including after direct construction, replacement
+or object.__setattr__ mutation. Existing reconciliation arithmetic and all shared
+native, journal, M1-M4, Contract A/B, Risk, Kill Switch, idempotency and reservation
+code remain unchanged. Dependencies and uv.lock are unchanged.
+
+Changed files: src/alphaforge/ibkr/native_reconciliation.py;
+new tests/test_ibkr_native_capture_contract.py;
+docs/IBKR_NATIVE_FILL_FEE_RECONCILIATION_V1.md; docs/PROGRESS.md.
+No existing test file or independent fixture was edited.
+
+Actual verification: Python 3.12.16, pytest 9.2.0, existing manifest-verified SDK
+1052.1, protobuf 7.36.2, Ruff 0.17.4. All data is explicitly fictional.
+
+| Selection/check | Actual result |
+| --- | --- |
+| Six original M5-RA-01 cases before edits, SDK-free | **6 failed**, 58 deselected, 0.17s; exit 1 |
+| Same six after correction, SDK-free | **6 passed**, 58 deselected, 0.23s; exit 0 |
+| Original four M5-AUD-01 assertions after correction | **4 passed**, 68 deselected, 0.11s; exit 0 |
+| Final pinned SDK targeted/affected partition | **758 passed**, zero skips, 9.75s; exit 0 |
+| Final SDK-free observations/Bridge partition | **362 passed**, zero skips, 0.24s; exit 0 |
+| Combined final test items (standalone repeats excluded) | **1,120 passed**; no unrelated full suite |
+| Deliberate SDK-preload collision reproduction | **2 failed**, 0.09s; exit 1, separately classified |
+| Restricted Ruff tree lint | Exit 0, **six denied-traversal warnings**; not complete coverage |
+| Restricted Ruff tree format | **Exit 101**, panic `Expected a ruff source file`; not a pass |
+| Complete explicit 226-file Git Python manifest lint | Exit 0, no warnings |
+| Same manifest format check | Exit 0, **226 files already formatted** |
+| git diff --check | Exit 0 |
+| OS probes before project imports | localhost bind, fictional credential read, repository write each denied with PermissionError |
+
+The 758 partition consists of 75 new capture-contract items, 67 prior report-contract
+items, 65 unchanged original Module 5 items (including all six pinned Classic/
+Protobuf scenarios), all 72 first-audit items, all 64 re-audit items and 415 native
+execution/persistence/bootstrap/reconciliation items. The original four also occur
+in the prior report-contract file; reported totals count test items, not unique
+assertions. Legitimate full/partial fills, zero/missing/delayed/orphan fees, exact
+execId deduplication, conflicts, journal reopen/crash behavior and false authority
+flags pass. New tests cover changed captures/events/snapshots, absent/corrupt/
+duplicate/conflicting captures, source identity/generation, evidence loss,
+restart with mismatched input, custom limits and missing/wrong Protobuf context.
+
+Intermediate failures are retained, not omitted: the first 683-item run had
+**682 passed / 1 failed** because ordinary dataclass equality rejects independently
+replayed NaN in an otherwise legitimate quarantined commission. The typed bounded
+comparison fixed that compatibility issue without changing the fixture. The next
+758-item run had **757 passed / 1 failed** in a newly written Protobuf adversarial
+test: its supposed swapped events were actually identical to the original. The
+fixture now supplies a different partial execution and explicitly asserts event
+inequality; its INVALID assertion was not relaxed. Final results are above.
+
+Environment dispositions are independent of M5-RA-01. The two SDK-free tests
+explicitly assert ibapi is absent; intentionally preloading pinned SDK causes
+those assertions to fail. Both pass in the clean 362-item SDK-free partition.
+The six product counterexamples reproduce before and pass after without any SDK
+staging. No production change disguises the import collision.
+
+Exact Ruff invocations, from the feature worktree, under the saved OS profile:
+`.venv/bin/ruff check --no-cache .` => 0 with six warnings;
+`.venv/bin/ruff format --check --no-cache .` => 101.
+The read-only alternate supplies every sorted unique path from
+`git ls-files -co --exclude-standard '*.py'` as explicit arguments to
+`.venv/bin/ruff check --no-cache <226 paths>` and
+`.venv/bin/ruff format --check --no-cache <226 paths>` => 0/0. Its profile additionally
+allows reading dashboard/scripts/check_offline.py. No source exclusions, SDK or
+Ruff upgrade, production workaround or false claim that the crashing command passed.
+
+External reproducibility artifacts (not in Git):
+`/private/tmp/alphaforge-m5-ra01-remediation/` contains commands.json, scrubbed
+SDK/portable runners, deny.sb/tooling.sb, original-hashes.json, before/after six-case
+JSON diagnostics, every test log (including failed intermediate runs and SDK
+collision), full Python manifest and Ruff exact-command/subprocess-exit summaries.
+The independent fixtures retain their original source and assertions. An external
+autouse plugin redirects only their six hard-coded diagnostic JSON writes into
+this new artifact directory; the original audit directory is OS read-only. All
+26 original top-level audit files were hash-checked unchanged after verification.
+SHA-256 of test_targeted_m5.py:
+`5f72be19e99728ab413537343356ba6fa030edc6ccf9ee46447f972cb4d9e996`;
+test_independent_m5.py:
+`69072f8b8e637da9ce410306a56bb0a5e7fa6adfe07c67c2a2e93b7555059cd5`.
+
+Ready for independent Astra High re-audit, **not independently accepted**. This is
+bounded consistency of supplied evidence, not Broker authentication, historical
+completeness, settlement, final fees, financial booking, reservation release or
+permission. Coherently fabricated evidence or omissions from all supplied inputs
+remain outside this boundary. No performance claim. No push, PR, merge, rebase,
+Broker connection, account access, order or spend. Funding Admission **NO-GO**;
+Paper Execution **NO-GO**; Live Trading **NO-GO**.
+
+## Module 5 M5-AUD-01 targeted report-contract remediation (2026-11-16)
+
+The independent audit rejected `377f978d793fe0d2aa8acde8e17affeaeeda9b48` for
+MEDIUM M5-AUD-01: direct reports could publish unsupported positive dimension
+outcomes. The rejected commit and historical audit verdict are preserved.
+Verified before edits: clean `feature/ibkr-native-fill-fee-reconciliation-v1`
+worktree `/private/tmp/alphaforge-ibkr-native-fill-fee-reconciliation-v1`, exact
+HEAD above, direct parent and merge-base
+`e9d5ab60416d2422ce4711971e30db57dd5831c8`. No rebase, remote mutation or rewrite.
+
+Read the original audit report and all four original counterexamples in
+`/private/tmp/alphaforge-m5-independent-audit/test_independent_m5.py`.
+Before production edits, reran those unchanged assertions under OS denial:
+**4 failed, 68 deselected**, 0.12s. Two cases incorrectly accepted Code.FULL for
+IDENTITY/COMMISSIONS. Two incorrectly accepted COMMISSIONS/CHECKED with zero
+associations, missing_fees=None or 1, observed_fee_total=None and no native view.
+The public dimension was CONSISTENT_UNVERIFIED while aggregate was INDETERMINATE.
+
+The correction adds one bounded report-invariant boundary shared by construction,
+dimension access, aggregate access and JSON serialization. It validates the closed
+finding grammar, duplicate/contradictory completion findings, bounded exact numeric
+fields and native event/snapshot agreement using the existing reducer/source bounds.
+Positive dimensions require actual evidence, the right completion code and numeric
+support. FULL requires a private original_quantity copied from the registered
+PreparedOrder, exact observed quantity and zero arithmetic unobserved quantity.
+Successful commission association requires supported native execution/fee evidence,
+exact counts, no missing/orphan fees and a present matching observed subtotal.
+Unknown history, fee finality, inventory and permissions remain unknown/false.
+
+Malformed public grammar retains fixed invalid_data exceptions. Contradictory
+semantic content stays private for inspection, while every dimension and aggregate
+are INVALID; JSON exports report_valid=false and findings=[] rather than the
+contradictory positive findings. It never invents supporting findings. Valid normal
+reports have report_valid=true, which is internal agreement only, never trust or
+permission. Construction is checked; replacements and reads revalidate without a
+cached validity result. Empty/partial reports never gain missing successful checks.
+
+A necessary diagnostic propagation at the existing evaluator's suppression point
+also marks dependent FILLS/COMMISSIONS completion findings BLOCKED when their
+numeric support has been suppressed. This prevents normal conflict reports from
+retaining unsupported success labels; all reconciliation arithmetic, native
+execId deduplication, corrections, persistence and reservation behavior is unchanged.
+No decoder, ledger, state machine, transport, issuer or financial contract added.
+
+Only four files change: `src/alphaforge/ibkr/native_reconciliation.py`, new
+`tests/test_ibkr_native_report_contract.py`, the existing Module 5 contract document
+and this record. The original 65 Module 5 tests and every existing native/M1-M4/
+financial test are unchanged, as are shared production code, SDK, Risk, Kill Switch,
+Contract A/B, BUY/SELL separation, recovery fences, dependencies and uv.lock.
+
+Actual verification (fictional evidence, Python 3.12.16 / pytest 9.2.0 / pinned
+SDK 1052.1 and protobuf 7.36.2):
+
+| Selection/check | Actual result |
+| --- | --- |
+| Original four safety assertions before modification | **4 failed**, 68 deselected, 0.12s |
+| Original four unchanged assertions after remediation | **4 passed**, 68 deselected, 0.11s; also all pass in final original 72-case selection |
+| Initial normal Module 5 + original independent audit selection | **137 passed**, 3.47s |
+| Final SDK-enabled targeted/affected selection | **619 passed**, zero skips, 7.55s |
+| Final SDK-free observation/Bridge files | **362 passed**, zero skips, 0.24s |
+| Final combined selection | **981 test items passed**; no unrelated full suite |
+| Ruff 0.17.4 lint over complete 225-file Git Python manifest | **PASS**, exit 0, no warnings |
+| Ruff format check over same manifest | **PASS**, exit 0, 225 files already formatted |
+| Diff whitespace check | **PASS** |
+| OS probes before project imports | Network bind, fictional credential read and repository write each rejected with PermissionError |
+
+The 619 partition comprises 67 report-contract test items (including unchanged
+copies of the four original assertions), 65 unchanged Module 5 cases, all 72
+unchanged external audit cases, and 415 directly affected native execution,
+persistence, bootstrap and Paper reconciliation regressions. The six pinned
+SDK/FakeSocket Module 5 cases actually ran; no skips are counted as passes.
+Normal reports cover full/partial/multiple fills, supported zero, missing/orphan/
+conflicting/corrected fees, unknown history and incomplete BUY/SELL evidence.
+Public JSON, bounds, replacement/mutation and aggregate/dimension consistency are
+explicitly tested. The original independent file is not replaced by the copies;
+both run. Their four copied function/decorator ASTs match the originals exactly.
+
+An intermediate new-test run reported **196 passed / 1 failed**. The new privacy
+test searched for substring original_quantity, which also occurs in the legitimate
+fixed code original_quantity_observed. It now checks absence of the actual private
+JSON key and retains the identifier/path/content assertions. No product behavior
+changed to hide that test issue; `contracts.log` preserves it. The next selection
+passed 618 + 362. One final exact-clientId-type guard and float-clientId case
+produced the final 619 + 362 above.
+
+Separate environment/tool dispositions:
+
+| Issue | Classification | Reproduction and resolution |
+| --- | --- | --- |
+| Two no-SDK-import assertions with SDK preloaded | **B: test environment isolation conflict** | Same two assertions fail under run.py, 2 failures/0.09s. Full two files pass under run_portable.py without SDK staging. Product and assertions unchanged. |
+| Ruff restricted whole-tree format traversal | **C: tool execution failure**, triggered by denied directory traversal | Exact `ruff format --check --no-cache .` panics, exit 101, Expected a ruff source file. Corresponding lint exits 0 but has six denied-traversal warnings, so that run is not claimed as clean coverage. |
+| Complete explicit Ruff manifest initially blocked on dashboard Python file | **B: OS read allowlist omission** | Explicit lint exits 1/E902 for dashboard/scripts/check_offline.py. Tooling-only profile adds read permission for that one tracked source file. Complete explicit lint/format then both exit 0 without warnings. |
+
+Ruff source selection is `git ls-files -co --exclude-standard '*.py'`, sorted and
+deduplicated into python-files.json. The tooling profile retains network/credential
+and unnecessary-write denial; it only adds the dashboard source read above. No
+Ruff/dependency upgrade, product workaround or broader credential/write permission.
+Both original and remediation fictional credential canaries are explicitly denied.
+Original audit directory is read-only to the remediation sandbox.
+
+Artifact root: `/private/tmp/alphaforge-m5-aud01-remediation` (outside Git).
+Preserved logs: `original-before.log`, `original-after.log`, `initial-after.log`,
+`contracts.log`, `regression-final.log`, `portable-final.log`,
+`regression-verified.log`, `portable-verified.log`, `sdk-conflict-repro.log`,
+`ruff-before-{lint-tree,format-tree,format-explicit}.log`,
+`ruff-explicit-denied-dashboard.log`, `ruff-final-{lint,format}.log`.
+Complete four before/after public JSON documents are in `public-before.json` and
+`public-after.json`; the original minimum missing-fee example now has all dimension
+outcomes INVALID, aggregate INVALID, report_valid=false, findings=[], and all
+authority flags false. Original JSON and failed assertions are not overwritten.
+
+Reproduction from the feature worktree:
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-aud01-remediation/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-aud01-remediation/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-aud01-remediation/run.py current \
+  tests/test_ibkr_native_report_contract.py tests/test_ibkr_native_reconciliation.py \
+  /private/tmp/alphaforge-m5-independent-audit/test_independent_m5.py \
+  tests/test_ibkr_native_execution.py tests/test_ibkr_native_persistence.py \
+  tests/test_ibkr_bootstrap.py tests/test_reconciliation.py \
+  --basetemp=/private/tmp/alphaforge-m5-aud01-remediation/tmp/regression-verified
+```
+
+For the SDK-free 362 cases, use run_portable.py with test_ibkr_observations.py and
+test_ibkr_callback_bridge.py and a separate temporary directory. For the four
+unchanged counterexamples, select the original external test file with
+`-k 'wrong_positive or direct_report' -s`. For Ruff, run the retained
+`ruff_explicit.py`; it records exact argv/environment/exit codes and uses
+`tooling.sb`. The original rejected revision can be checked out separately without
+rewriting this branch; no audit artifact or assertion needs editing.
+
+All original retained audit artifact SHA-256 values remain unchanged; full manifest
+is `original-sha256.json`. In particular:
+
+```text
+test_independent_m5.py  69072f8b8e637da9ce410306a56bb0a5e7fa6adfe07c67c2a2e93b7555059cd5
+AUDIT_REPORT.md         726a820ec890824d8f138fc2185452b8ef05466dadd329d6a88eb1ce402f6183
+report-repro.log        46c0e9a89a065d3b382749e5d6f7de3db22b3cf1df7bce339042f277fe8625eb
+```
+
+Local remediation is ready for independent Astra High targeted re-audit; it is
+not independent acceptance. Coherently forged local evidence is not authenticated
+by report invariants; raw-source verification still belongs to Bridge/journal.
+Real identity, history completeness, fee finality/upper bounds, verified ownership,
+settlement/reservation release and real recovery remain unresolved. All financial
+and execution authority fields stay false. No Broker/TWS connection, credentials,
+orders, booking, settlement, release, SELL authorization, paid service, push, PR,
+merge, rebase or force-push. **Funding Admission: NO-GO. Paper Execution: NO-GO.
+Live Trading: NO-GO.**
+
+## Module 5 native fill and fee reconciliation V1 (2026-11-16)
+
+Implemented an offline, observation-only reconciliation projection on independent
+branch `feature/ibkr-native-fill-fee-reconciliation-v1`, worktree
+`/private/tmp/alphaforge-ibkr-native-fill-fee-reconciliation-v1`.
+Exact Base: `e9d5ab60416d2422ce4711971e30db57dd5831c8`.
+Before creating the worktree or implementing code, GitHub's main branch API
+confirmed that exact latest SHA, PR #65 was confirmed merged to it, and post-merge
+push [CI #119](https://github.com/liltonyli/AlphaForge/actions/runs/43825187765)
+was completed/success. Original main was clean. No conflicting local changes.
+
+The module reopens the existing NativeEvidenceJournal with its original
+registration and reuses native capture replay, canonical identity/execId
+semantics, provenance/coverage/expiry checks and immutable reservation claims.
+It adds precise Decimal quantity totals, partial/full observed quantity,
+cumulative interval overlap/gap diagnostics, exact commission association and
+observed fee subtotals. Missing commission remains None; supported explicit zero
+remains distinguishable. Fees are not exact booked amounts, fee finality or an
+all-fill upper bound. Contradictions and unsupported revisions suppress usable
+quantity/fee totals while preserving original source evidence.
+
+Original PreparedOrder/key, session, native identity and journal schema remain
+unchanged. No native status-to-fill conversion, second decoder/state machine,
+financial ledger, transport, issuer, booking or release is added. Native status
+quantities remain unsupported under the existing identity-only contract. New
+immutable/versioned reports expose fixed enum diagnostics only in public JSON.
+Missing findings remain indeterminate, all positive authority flags remain false,
+and reports cannot be used as OneTimePermit. Optional SELL claims reuse existing
+PositionOwnership and LocalReservations contracts; BUY fills never become owned
+or spendable shares. Fresh independent SELL consent and a separately accepted
+inventory/funding/fee/recovery contract remain mandatory external gaps.
+
+Changed files are the new production module, one new test file, the reconciliation
+contract document and this progress record. All pre-existing production code,
+financial/execution contracts, M1-M4, Risk, Kill Switch, storage schema and uv.lock
+are unchanged. The contract document includes the Remaining Native Settlement /
+Reservation Release Gap Matrix. No new SDK verifier was necessary: reuse the
+existing pinned SDK stage, FakeSocket and lifecycle verifier fixture runner.
+
+Actual verification on the final production/test source:
+
+| Check | Result |
+| --- | --- |
+| `uv sync --locked --offline` in the independent worktree | PASS; Python 3.12.16, 42 packages resolved, 41 installed; uv.lock unchanged |
+| Final SDK-enabled focused/affected partition | **2,111 passed**, zero skips, 32.71s, six existing exchange_calendars/NumPy deprecation warnings |
+| Final SDK-free observation/Bridge partition | **362 passed**, zero skips, 0.20s |
+| Combined unique final selection | **2,473 passed**, including **65 new Module 5 tests** and **2,408 existing regressions** |
+| Ruff lint / format | PASS; 270 Python files formatted |
+| Diff whitespace check | PASS |
+| OS isolation probes before imports | Network bind, fictional credential-canary read and repository write each raised PermissionError |
+
+The initial 49-case and expanded 62-case new-module runs both passed. The first
+combined regression attempt reported **2,471 passed / 2 failed**, six warnings,
+33.00s. The failures were the existing tests
+`test_determinism_does_not_inherit_decimal_context_or_use_sockets` and
+`test_no_socket_sdk_import_transmission_or_permission_elevation`: their explicit
+no-ibapi-import assertions conflicted with the SDK-preloading runner. No assertion
+was weakened or skipped. The final partitions use an otherwise identical runner
+without SDK loading for the complete two affected files, and the original SDK
+runner for the other 18 files. Both pass; the original failure log is retained.
+The final three new cases assert conflicting totals are unavailable.
+
+The 65 new tests cover exact native identity and request/generation failures,
+identical cross-reqId and post-restart duplicates, repeated receipt import,
+Decimal partial quantities and out-of-order evidence, overfills/cumulative
+overlap/gaps, early/late/orphan/missing/zero/conflicting/corrected fees, currency
+and contract failures, status-only completion, source loss/tampering/truncation,
+immutable registration/key/session, missing/stale history, interrupted append,
+real subprocess death before/during/after SQLite commit, unchanged unknown send
+claims, retained BUY/SELL reservations, premature-release registration changes,
+external activity/other reservations/insufficient ownership and rejected permit
+conversion. Six cases traverse official SDK 1052.1 Classic or Protobuf decoder,
+fragmented FakeSocket ingress, capture, journal import/reopen and reconciliation.
+
+Reproduction from this feature worktree (local harness/artifacts remain outside Git):
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-verification/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-verification/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-verification/run.py current \
+  tests/test_ibkr_native_reconciliation.py \
+  tests/test_ibkr_native_execution.py tests/test_ibkr_native_persistence.py \
+  tests/test_ibkr_bootstrap.py tests/test_ibkr_supervised_lifecycle.py \
+  tests/test_ibkr_supervised_lifecycle_remediation.py \
+  tests/test_ibkr_supervised_lifecycle_high_boundary.py \
+  tests/test_ibkr_financial_coverage.py tests/test_ibkr_financial_coverage_m301.py \
+  tests/test_ibkr_execution_admission.py tests/test_ibkr_paper_readiness.py \
+  tests/test_ibkr_supervised_exposure.py tests/test_fake_execution.py \
+  tests/test_durable_execution.py tests/test_pinned_execution.py \
+  tests/test_reconciliation.py tests/test_financial_trust.py tests/test_local_inventory.py \
+  --basetemp=/private/tmp/alphaforge-m5-verification/tmp/sdk-final
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-verification/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-verification/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-verification/run_portable.py current \
+  tests/test_ibkr_observations.py tests/test_ibkr_callback_bridge.py \
+  --basetemp=/private/tmp/alphaforge-m5-verification/tmp/portable
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+git diff --check
+```
+
+The harness is adapted from the prior M4 OS-denial runner with a new source root,
+artifact directory and module import check. Original audit files are untouched.
+The portable runner removes only SDK/FakeSocket stage and fixture injection.
+Both use macOS Seatbelt network denial, credential read denial, only necessary
+temporary write access, scrubbed environment, isolated Python, disabled pytest
+plugin autoload and a second Python socket audit hook. Actual SDK staging checks
+the unchanged 235-file manifest and pinned protobuf 7.36.2. Ordinary pytest skips
+the six opt-in SDK cases if fixtures are absent; this is not the verified final
+invocation. No unrelated full suite, network acquisition or real Broker action.
+
+Logs at `/private/tmp/alphaforge-m5-verification/`: `focused.log` (49),
+`focused2.log` (62), `regression.log` (initial mixed-harness failures),
+`sdk-final.log` (2,111), `portable-final.log` (362); `run.py`,
+`run_portable.py`, `deny.sb` and fictional temporary databases remain outside Git.
+Native evidence source bytes are retained by the existing journal. Normal
+projection tests compare original database bytes unchanged; crash cases allow
+SQLite's existing rollback handling without deleting or repairing sidecars.
+
+Remaining blockers: authenticated current Broker/Paper identity; independently
+complete execution, liability and external-activity history; supported price,
+correction and fee-finality semantics; all-fill fee upper bounds; verified owned
+and unreserved inventory; accepted settlement/booking/reservation-release and
+real recovery contracts; account-wide fencing/clone/rollback defenses; accepted
+financial policy and fresh independent SELL consent. SQLite is not atomic with
+Broker network activity. Supervised Exposure remains PROPOSED / NOT ACCEPTED.
+Local implementation is ready for independent Astra High audit, which is pending;
+no independent acceptance or investor approval is claimed. Only local commits
+are authorized; no push, PR creation or merge. Zero spending.
+
+**Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 4 final HIGH counterexample coverage (2026-11-15)
 
 Verified clean branch `feature/ibkr-supervised-order-lifecycle-v1` at exact
