@@ -1,13 +1,11 @@
 """Offline HTTP profile v2: versioned stop/handoff arbitration, canonical reservations."""
 
-from collections import deque
 from dataclasses import replace
-from datetime import datetime
 from threading import local
 
 from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.dispatch_control import DispatchControl
-from alphaforge.paper.durable_execution import COMMANDS, _response_value
+from alphaforge.paper.execution_trace import _FRAME, _decision, _fields, _group
 from alphaforge.paper.fake_execution import intent_digest
 from alphaforge.paper.fake_models import (
     DispatchOutcome,
@@ -16,128 +14,14 @@ from alphaforge.paper.fake_models import (
     Transmission,
     check,
 )
-from alphaforge.paper.fake_transport import FakeFailure
 from alphaforge.paper.http_coordination import (
     FakePaperHTTP,
     HTTPPaperCoordinator,
-    _exchange_value,
     _HTTPAdapter,
     _HTTPCore,
 )
 from alphaforge.paper.models import utc
-from alphaforge.paper.order_http_models import Operation
 from alphaforge.paper.storage import StorageError
-
-
-def _decision(value, order_id):
-    check(type(value) is tuple and len(value) == 4)
-    version, order, generation, admitted = value
-    check(type(version) is int and version == 1 and type(order) is str and order == order_id)
-    check(type(generation) is int and generation >= 0 and type(admitted) is bool)
-    return value
-
-
-_FRAME = frozenset({"state", "clocks", "stops"})
-_ARITY = {
-    "prepare": 3,
-    "authorize": 2,
-    "dispatch": 2,
-    "refresh": 2,
-    "kill": 1,
-    "revoke": 1,
-    "context": 2,
-    "account": 1,
-    "restart": 0,
-    "fence_owner": 0,
-}
-
-
-def _fields(value, names):
-    check(type(value) is dict and set(value) == names)
-
-
-def _trace(value, name, kind):
-    items = value[name]
-    check(type(items) is tuple and all(type(item) is kind for item in items))
-    if kind is datetime:
-        for at in items:
-            utc(at)
-
-
-class _PrefixComplete(BaseException):
-    """Private playback-only boundary: never a transport or journal outcome."""
-
-
-def _group(start, markers, ending, state_fields):
-    """Closed v2 grammar, checked BEFORE dropping/interpreting any marker.
-
-    This validates journal framing, not a second order/risk state machine. The
-    existing canonical replay still checks actual state, authorization and outcome.
-    RECOVERY is a different core's record and is never emitted by this profile.
-    """
-    _fields(start, {"command", "args"})
-    command, args = start["command"], start["args"]
-    check(type(command) is str and command in COMMANDS)
-    check(type(args) is tuple and len(args) == _ARITY[command])
-    if command == "dispatch":
-        check(type(args[0]) is str and type(args[1]) is int and args[1] > 0)
-    if command == "refresh":
-        check(type(args[0]) is str and (args[1] is None or type(args[1]) is datetime))
-        if args[1] is not None:
-            utc(args[1])
-    check(type(markers) in (list, tuple))
-    kinds = tuple(kind for kind, _ in markers)
-    allowed = {
-        "prepare": ((), ("PREPARED",)),
-        "dispatch": (
-            (),
-            ("PREPARED",),
-            ("PREPARED", "PREPARED"),
-            ("PREPARED", "PREPARED", "BROKER"),
-        ),
-        "refresh": ((), ("BROKER",)),
-    }.get(command, ((),))
-    check(kinds in allowed)
-    prior = None
-    for index, (kind, payload) in enumerate(markers):
-        decision = command == "dispatch" and index == 1
-        extra = {"decision"} if decision else ({"response", "at"} if kind == "BROKER" else set())
-        _fields(payload, _FRAME | extra)
-        _fields(payload["state"], state_fields)
-        _trace(payload, "clocks", datetime)
-        _trace(payload, "stops", bool)
-        check(payload["clocks"])
-        if decision:
-            record = _decision(payload["decision"], args[0])
-            check(record[3] or len(markers) == 2)  # Denial cannot have a broker response.
-        if kind == "BROKER":
-            check(type(payload["at"]) is datetime)
-            utc(payload["at"])
-            _response_value(payload["response"])
-            history = payload["state"]["http_history"]
-            check(type(history) is tuple and history)
-            expected = Operation.SUBMIT if command == "dispatch" else Operation.LOOKUP
-            check(_exchange_value(history[-1]).operation is expected)
-        if prior is not None:
-            for name in ("clocks", "stops"):
-                check(payload[name][: len(prior[name])] == prior[name])
-        prior = payload
-    if ending is not None:
-        kind, payload = ending
-        check(type(kind) is str and kind in ("DONE", "INTERRUPTED"))
-        names = {"state"} if kind == "INTERRUPTED" else _FRAME | {"outcome", "rearms"}
-        _fields(payload, names)
-        _fields(payload["state"], state_fields)
-        if kind == "DONE":
-            _trace(payload, "clocks", datetime)
-            _trace(payload, "stops", bool)
-            _trace(payload, "rearms", bool)
-            _fields(payload["outcome"], {"value", "error"})
-            error = payload["outcome"]["error"]
-            check(error is None or type(error) is FakeCode)
-            if prior is not None:
-                for name in ("clocks", "stops"):
-                    check(payload[name][: len(prior[name])] == prior[name])
 
 
 class _GuardedAdapter(_HTTPAdapter):
@@ -210,50 +94,6 @@ class _GuardedHTTPCore(_HTTPCore):
             if pending is not None:
                 return pending
         return None
-
-    def _barrier(self, kind, **fields):
-        super()._barrier(kind, **fields)
-        if getattr(self, "_verify_to_barrier", False) and not self._markers:
-            # Check at the exact recorded boundary, before exception cleanup can
-            # alter the disposable replica. Every sample must have been consumed.
-            check(not self._clock_queue and not self._stop_queue and not self._rearm_queue)
-            self._prefix_complete = True
-            raise _PrefixComplete()
-
-    def _verify_interrupted_prefix(self, start, markers):
-        """Run the actual command to its final committed barrier, in memory only.
-
-        Earlier groups have already passed this check in order. Reconstruct them
-        with the canonical replay, without recursively repeating their verifiers.
-        No live clock, control decision, caller transport, store or owner escapes.
-        """
-
-        def no_clock():
-            raise StorageError()
-
-        replica = type(self).__new__(type(self))
-        replica._initialize_memory(self._binding, no_clock)
-        replica._prefix_playback = True
-        replica._load_history(self._header, self._preceding_entries, self._snapshot())
-        replica._start_trace()
-        last = markers[-1][1]
-        replica._clock_queue = deque(last["clocks"])
-        replica._stop_queue = deque(last["stops"])
-        replica._rearm_queue = deque()
-        replica._markers = markers.copy()
-        broker = [p for k, p in markers if k == "BROKER"]
-        response = _response_value(broker[0]["response"]) if broker else FakeFailure.TIMEOUT
-        replica._adapter._transport = replica._playback_transport(response, broker)
-        replica._verify_to_barrier = True
-        replica._prefix_complete = False
-        try:
-            replica._run(start["command"], start["args"])
-        except _PrefixComplete:
-            check(replica._prefix_complete)
-            return
-        # Returning early, denying at an impossible Stop sample, or exhausting a
-        # queue before reaching the recorded barrier cannot validate that history.
-        check(False)
 
     def _dispatch_scope(self, args, *, declaration=True):
         check(type(args[0]) is str and type(args[1]) is int and args[1] > 0)

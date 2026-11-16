@@ -1,8 +1,10 @@
 # Offline crash recovery and execution reconciliation V1
 
-Status: local implementation, pending independent Astra High audit. No independent
-security acceptance, accepted financial policy, Phase 2 approval or real execution
-readiness is asserted. Funding Admission, Paper Execution and Live Trading are
+Status: M6-AUD-01 HIGH remediation, pending independent Astra High targeted re-audit.
+The independent audit rejected `5ea2618506bb5d72e936c6b4d719b270f9a8df44` with
+**Security Acceptance: FAIL / PR DELIVERY: NO-GO**. That verdict is preserved;
+developer corrections do not constitute independent acceptance. No accepted
+financial policy, Phase 2 approval or real execution readiness is asserted. Funding Admission, Paper Execution and Live Trading are
 **NO-GO**.
 
 ## Verified base and scope
@@ -42,10 +44,11 @@ an invalid checkpoint.
 
 The missing integration was an auditable cross-journal assessment with exact local
 order/owner correspondence, separate uncertainty dimensions and no cached public
-verdicts. The implementation is one new production module; existing production
-modules, decoder, state machine, schemas, replay semantics and financial contracts
-are unchanged. It does not upgrade M4 interrupted-prefix validation into HTTP-v2's
-stronger marker grammar, nor retroactively impose new semantics on legacy journals.
+verdicts. The initial candidate added one production module without changing shared replay.
+M6-AUD-01 below corrects that insufficient trust boundary in the existing durable
+core. It reuses HTTP-v2's framing and actual-prefix verification mechanism with
+each original profile's grammar; it does not impose HTTP-v2's second declaration
+on legacy/M4. Decoder, state machine, schemas and financial contracts are unchanged.
 
 ## API and evidence lifetime
 
@@ -75,8 +78,9 @@ Nonblocking contention fails closed. This gives cooperating local consistency,
 not an atomic two-database transaction or hostile-filesystem protection.
 
 The local replay is a disposable storeless `_SimulationCore`. The existing replay
-checks full committed history and checkpoint, then applies an incomplete tail in
-memory using its original semantics. It never returns that replica or its private
+checks full committed history and proves the actual incomplete execution prefix
+before accepting its checkpoint, then applies the tail in memory using its original
+conservative recovery semantics. It never returns that replica or its private
 historical handles. No `open`, `_operate`, `restart`, `refresh`, dispatch, approval
 or rearm operation is exposed by the recovery report.
 
@@ -211,5 +215,107 @@ file hashes, command selections, OS profile and logs are recorded in PROGRESS an
 - Fixed public diagnostics, directly constructed requests and permit misuse.
 - The distinction between interface fencing, committed Kill Switch and global fencing.
 
-No new independent Astra High review has been performed or accepted. No push, PR,
+No independent Astra High acceptance of this remediation has been received. No push, PR,
 merge, Broker connection, real issuer, spending or paid service is part of delivery.
+
+
+## M6-AUD-01: semantic proof before checkpoint trust
+
+The original independent fixture starts from a valid incomplete dispatch declaration,
+appends a second PREPARED with a valid hash chain and matching SQL checkpoint, and
+optionally changes killed or epoch in that second marker. The prior `_replay`
+assigned the last marker's state directly to `_persisted`, while
+`_apply_interrupted` restored only the first declaration and could ignore the
+second. Module 6 then read killed/epoch from the unproved checkpoint. This was a
+HIGH recovery-integrity defect despite permanently false execution flags.
+
+The earliest common semantic boundary is `DurableExecutionCore._replay`, called
+by `_load_history` before checkpoint acceptance, ordinary startup recovery writes,
+pinned writer promotion, storeless inventory inspection or M6 result publication.
+`StateStore.validate_rows` remains responsible for SQL shape, chain and materialized
+rows only; it cannot validate profile-specific command history. No SQL schema,
+codec, journal bytes or database baseline is rewritten by the fix.
+
+Existing HTTP-v2 helpers and prefix verifier now live in `paper/execution_trace.py`.
+`guarded_http` reuses them with its unchanged v2 grammar. The shared durable core
+selects the following original single-declaration profiles explicitly:
+
+| Profile | prepare START arity | Legal dispatch intermediate prefixes |
+| --- | --- | --- |
+| `offline-fake-execution-v1` | 2 | empty; PREPARED; PREPARED then BROKER |
+| `offline-supervised-slot-admission-v1` | 2 | empty; PREPARED; PREPARED then BROKER |
+| `offline-single-order-coordination-v1` | 3 | empty; PREPARED; PREPARED then BROKER |
+| `offline-single-order-http-v1` | 3 | empty; PREPARED; PREPARED then BROKER |
+| `offline-single-order-http-v2` | 3 | empty; declaration; declaration + decision; declaration + admitted decision + BROKER |
+
+For every profile, prepare allows at most one PREPARED, refresh at most one BROKER,
+and authorize/kill/revoke/context/account/restart/fence_owner allow no intermediate
+markers. START has exactly command/tuple args with the command's original arity.
+Dispatch order ID and concrete positive integer handle, and refresh identity/time,
+retain their exact grammar. The pending dispatch handle must identify the original
+order's existing private grant. No new grant is issued by this check.
+
+PREPARED has exactly state/clocks/stops, except v2's second marker additionally
+contains its original decision tuple. BROKER adds exactly response/at; HTTP
+records must correspond to SUBMIT or LOOKUP as appropriate. DONE has exactly
+state/clocks/stops/outcome/rearms; INTERRUPTED has only state. Canonical state
+field sets, tuple/datetime/bool trace types, UTC times, response encoding, cumulative
+trace prefixes, decision version/order/generation/types and denied-decision/BROKER
+relationships remain checked. RECOVERY, duplicate/reordered/extra markers or
+incompatible payloads are rejected, never dropped or normalized.
+
+Structural legality is necessary but insufficient. At a marker-bearing incomplete
+boundary a disposable storeless replica reconstructs the already verified preceding
+history and runs the **same canonical command and adapter** to the exact final
+committed barrier using only recorded clocks, Stop/admission samples and private
+playback. Each barrier must match its complete payload/state. All trace and marker
+queues must be consumed exactly there. Early return, impossible Stop branch, extra
+samples, missing samples or fabricated killed/epoch/revision fail verification.
+The existing private barrier-completion exception retains the actual persisted
+snapshot before exception cleanup can alter the disposable replica.
+
+Only that verified snapshot can establish `_persisted`; `_load_history` then
+compares it with the SQL checkpoint. A START-only tail has no recorded effects and
+uses the independently replayed preceding state. Already committed INTERRUPTED
+groups are checked before applying their original recovery semantics. Previously
+verified groups are reconstructed without recursively repeating their verifiers;
+framing checks remain active. No caller transport, fresh clock, live G decision,
+new owner or permit is used as historical evidence.
+
+Legacy fake/M4 idempotent prepare is a deliberate compatibility detail: it can
+emit a PREPARED acceptance with zero clock samples. This is allowed only by the
+single-declaration prepare grammar, and actual execution still has to reproduce
+it. The existing idempotency regression initially caught an overstrict extracted
+minimum-clock check; its assertion remains unchanged and now passes. HTTP-v2's
+existing trace grammar and admission-decision requirement are preserved.
+
+M6 now checks expected epoch/time and reports persisted Kill Switch from the
+semantically verified `_persisted` snapshot, **before** in-memory conservative
+interrupted recovery. The three distinct facts remain:
+
+1. Verified historical Kill Switch ON: supported by actual committed history.
+2. Assessment execution-fenced: this interface cannot execute, always true.
+3. Kill Switch persistence unverified: invalid/unavailable history, never ON.
+
+For readable history rejected at semantic or registration validation, every
+integrity/owner/Stop outcome is INVALID and the transmission accessor conservatively
+returns POTENTIALLY_SENT. That value means a send cannot be excluded, not that a
+valid local handoff was reconstructed. Invalid amounts remain uncertified (`None`);
+original reservations/liabilities remain unchanged in the forensic journal and
+release/booking/SELL flags stay false. Missing/unreadable evidence still supplies
+no recovered transmission value. No failed report is a retry or approval token.
+
+Original audit scripts/assertions and all three saved databases remain unchanged.
+New independent deterministic cases additionally challenge single-marker fabricated
+state, invalid ordering/types/arity/identity/trace consumption, semantically invalid
+checkpoints and earlier INTERRUPTED history, legal Stop/restart and idempotent
+prepare, plus v2 missing/duplicate/denied admission decisions. Every rejected
+synthetic file is checked for no application write, no caller transport request,
+no owner returned or restart/approval operation, and retained original liabilities.
+Actual counts, the retained compatibility failure, warning investigation, and final
+verification artifacts are recorded in PROGRESS.md.
+
+This correction proves program/history correspondence, not source authentication,
+complete remote history, account-wide fencing, coherent anti-rollback or remote
+exactly-once execution. Prefix reconstruction can add replay cost; no new bounds
+or performance guarantee is claimed. Independent targeted re-audit is required.

@@ -1,5 +1,94 @@
 # Progress
 
+## Module 6 M6-AUD-01 HIGH remediation (2026-11-16)
+
+Independent audit of `5ea2618506bb5d72e936c6b4d719b270f9a8df44` returned
+**Security Acceptance: FAIL / PR DELIVERY: NO-GO**, with HIGH M6-AUD-01.
+The original finding and failed candidate are preserved. Before modification,
+verified that exact clean HEAD, its parent/base
+`592ad985e05994b2ef5647658755659937fd7c1b`, ancestry, the existing Module 6 branch
+and worktree. No rebase, reset, remote write or new worktree was performed.
+
+Read the original independent manifest, final/initial adversarial logs, retained
+SQLite journals, `test_adversarial_m6.py`, `reproduce.sh`, runner and OS profile in
+`/private/tmp/alphaforge-m6-independent-audit`. No standalone AUDIT_REPORT.md is
+present there; the manifest contains the explicit HIGH finding and FAIL verdict.
+The auditor's original assertions and artifact bytes are unchanged. Retained
+original artifact hashes and complete raw SQL table dumps of all three synthetic
+counterexample journals in `/private/tmp/alphaforge-m6-aud01-remediation`.
+
+Ran the original `reproduce.sh` before code modification: **3 failed, 6 passed**,
+exit 1, 0.36s. Duplicate PREPARED with fabricated killed=True, fabricated epoch=42,
+and unchanged duplicate declaration each incorrectly yielded positive JOURNAL and
+OWNER findings; the killed variant additionally claimed committed Kill Switch ON.
+Public JSON and failure traces are preserved in `original-before.log`.
+
+The correction moves legality checks to shared durable replay, before incomplete
+marker state can establish a checkpoint. Extracted existing HTTP-v2 framing and
+storeless exact-prefix replay into `paper/execution_trace.py`, retaining v2's
+separate admission grammar while adding the actual single-declaration grammar for
+legacy fake, coordination-v1, HTTP-v1 and M4. No financial state machine or new
+order ledger is introduced. M6 reads only the semantically verified persisted
+snapshot for Stop/epoch findings. Readable rejected history remains INVALID with
+a conservative POTENTIALLY_SENT risk classification, not a recovered Broker fact;
+original liabilities are preserved on disk and invalid amounts are not certified.
+
+First post-correction run of the unchanged original script: **9 passed**, exit 0,
+0.35s (`original-after-initial.log`). Expanded compatibility run: **954 passed,
+1 failed**, 2 dependency warnings, 70.11s (`compatibility.log`). The failure exposed
+an existing legal idempotent-prepare acceptance barrier with an empty clock trace.
+Restored that profile-specific allowance; actual canonical execution must still
+reach the barrier and consume exactly its recorded trace. The original assertion
+was not changed. Subsequent focused verification: **65 passed**, zero skips,
+5.84s (64 new adversarial/compatibility items plus the unchanged failed regression).
+Final affected verification is complete; no independent re-audit acceptance is
+asserted. OS network, credential-canary and repository-write denial probes passed
+before every test run. Funding Admission, Paper Execution and Live Trading remain
+**NO-GO**.
+
+| Final selection/check | Actual result |
+| --- | --- |
+| Canonical durable/coordination/HTTP/pinned replay, owner, inventory, recovery GET, runtime lease, and 73 new integrity cases | **1,391 passed**, zero failed/skipped, 3 warnings, 122.30s |
+| M4 supervised lifecycle, M5 native persistence/reconciliation/report/capture/execution, and unchanged M6 A–N suite | **650 passed**, zero failed/skipped, 23.40s |
+| Unchanged original auditor script on final code | **9 passed**, zero failed/skipped, 0.34s |
+| Final selected tests, excluding focused repeats and diagnostic runs | **2,050 passed**, zero failed/skipped |
+| Original three counterexamples, separate public JSON capture | **3 passed**, 0.25s; JOURNAL/OWNER/FENCE all INVALID |
+| Separate dependency/fork warning investigation | **2 passed**, 1 warning, 0.02s |
+| Ruff `check --no-cache .` | Exit 0, All checks passed |
+| Ruff `format --check --no-cache .` | Exit 0, 278 files already formatted |
+| `git diff --check` | Exit 0 |
+
+All 51 original M6 tests, including the A–N crash matrix, passed unchanged in the
+650-item partition. The original audit's third case is an unchanged duplicate
+declaration (`duplicate_only`), not a fabricated third state field; new tests also
+cover invalid revision and owner-fenced state transitions. The three original
+fixtures retain POTENTIALLY_SENT without a positive integrity, owner or Stop claim.
+Their original and final full JSON and raw SQL snapshots are retained externally.
+
+The canonical warnings comprise two NumPy generic-timedelta deprecations from
+installed `exchange_calendars/utils/pandas_utils.py:60` and one Python threaded
+`os.fork()` warning from the intentional inherited-lease rejection test. A separate
+minimal `days_at_time()` probe reproduced the dependency warning with ordinary
+inputs; the fork test passed separately. No warning was suppressed and no dependency
+or lockfile changed. These warnings remain recorded environmental limitations.
+
+Evidence is in `/private/tmp/alphaforge-m6-aud01-remediation`: `canonical-final.log`,
+`native-final.log`, `original-before.log`, `original-after-final.log`,
+`original-after-json.log`, `counterexamples-before-after.json`, original/final SQL
+dumps, `warnings.log`, and the preserved initial compatibility failure. The final
+external `audit-manifest.json` records exact revisions, all selected test paths,
+reproduction commands, file/log hashes, runtime versions and the OS profile/runner.
+The original auditor artifact hashes are rechecked before handoff.
+
+Changes are confined to four production files (shared trace helper, durable replay,
+HTTP-v2 extraction and M6 assessment), one new test file and three contract/progress
+documents. A local child commit preserves the rejected HEAD. No push, PR, merge,
+Broker/account access, financial booking or spending occurred. This is developer
+remediation evidence ready for independent Astra High targeted re-audit; HIGH
+closure and Security Acceptance PASS require that independent review. Coherent
+rollback/clones, global fencing, remote exactly-once and full account history remain
+outside the local proof. Prefix reconstruction has no new performance guarantee.
+
 ## Module 6 offline crash recovery assessment (2026-11-16)
 
 Preconditions verified through GitHub: main exactly

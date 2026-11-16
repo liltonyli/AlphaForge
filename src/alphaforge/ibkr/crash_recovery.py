@@ -130,9 +130,12 @@ def _unknowns() -> tuple[Finding, ...]:
     )
 
 
-def _failed() -> _Assessment:
+def _failed(*, possible_send: bool = False) -> _Assessment:
     return _Assessment(
-        tuple(Finding(d, Outcome.INVALID, Code.REJECTED) for d in Dimension) + _unknowns()
+        tuple(Finding(d, Outcome.INVALID, Code.REJECTED) for d in Dimension) + _unknowns(),
+        # A readable but invalid journal cannot establish NOT_SENT. This is a
+        # conservative risk classification, never a recovered transmission fact.
+        Transmission.POTENTIALLY_SENT if possible_send else None,
     )
 
 
@@ -166,6 +169,7 @@ def _assess(context: RecoveryContext) -> _Assessment:
 def _assess_sources(context: RecoveryContext) -> _Assessment:
     """No exceptions containing private source text escape this boundary."""
     store = None
+    possible_send = False
     try:
         check(type(context) is RecoveryContext)
         check(type(context.schema_version) is int and context.schema_version == 1)
@@ -179,11 +183,10 @@ def _assess_sources(context: RecoveryContext) -> _Assessment:
         _private_path(context.local.path, context.private_root)
         store = StateStore(Path(context.local.path), create=False, timeout=0.1, execution=True)
         header, entries, checkpoint = store.read()
+        possible_send = True
         check(context.expected_profile in (JOURNAL_PROFILE, PROFILE))
         check(header["profile"] == context.expected_profile)
         check(header["policy"] == context.expected_policy_sha256)
-        check(checkpoint["epoch"] == context.expected_epoch)
-        check(checkpoint["last_at"] <= context.evaluated_at)
         if context.expected_local_tip is not None:
             check(store._head == context.expected_local_tip)
         # The existing canonical replay owns all financial and lifecycle semantics.
@@ -191,6 +194,11 @@ def _assess_sources(context: RecoveryContext) -> _Assessment:
         replica = _SimulationCore.__new__(_SimulationCore)
         replica._initialize_memory(context.local, lambda: context.evaluated_at)
         pending = replica._load_history(header, entries, checkpoint)
+        # _load_history now proves the actual incomplete prefix before accepting
+        # its checkpoint. Do not use post-recovery volatile state as a Stop receipt.
+        verified = replica._persisted
+        check(verified["epoch"] == context.expected_epoch)
+        check(verified["last_at"] <= context.evaluated_at)
         if pending is not None:
             replica._apply_interrupted(*pending)  # Memory only; no INTERRUPTED append.
         check(len(replica.orders) <= 1)
@@ -206,8 +214,8 @@ def _assess_sources(context: RecoveryContext) -> _Assessment:
                 ),
                 Finding(
                     Dimension.FENCE,
-                    Outcome.CONSISTENT_UNVERIFIED if checkpoint["killed"] else Outcome.BLOCKED,
-                    Code.KILLED if checkpoint["killed"] else Code.STOP_REQUIRED,
+                    Outcome.CONSISTENT_UNVERIFIED if verified["killed"] else Outcome.BLOCKED,
+                    Code.KILLED if verified["killed"] else Code.STOP_REQUIRED,
                 ),
             )
         )
@@ -298,7 +306,7 @@ def _assess_sources(context: RecoveryContext) -> _Assessment:
         _private_path(context.local.path, context.private_root)
         return _Assessment(tuple(findings), transmission, reservation, native)
     except Exception:
-        return _failed()
+        return _failed(possible_send=possible_send)
     finally:
         if store is not None:
             store.close()
