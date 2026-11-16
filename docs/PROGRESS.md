@@ -1,5 +1,139 @@
 # Progress
 
+## Module 5 native fill and fee reconciliation V1 (2026-11-16)
+
+Implemented an offline, observation-only reconciliation projection on independent
+branch `feature/ibkr-native-fill-fee-reconciliation-v1`, worktree
+`/private/tmp/alphaforge-ibkr-native-fill-fee-reconciliation-v1`.
+Exact Base: `e9d5ab60416d2422ce4711971e30db57dd5831c8`.
+Before creating the worktree or implementing code, GitHub's main branch API
+confirmed that exact latest SHA, PR #65 was confirmed merged to it, and post-merge
+push [CI #119](https://github.com/liltonyli/AlphaForge/actions/runs/43825187765)
+was completed/success. Original main was clean. No conflicting local changes.
+
+The module reopens the existing NativeEvidenceJournal with its original
+registration and reuses native capture replay, canonical identity/execId
+semantics, provenance/coverage/expiry checks and immutable reservation claims.
+It adds precise Decimal quantity totals, partial/full observed quantity,
+cumulative interval overlap/gap diagnostics, exact commission association and
+observed fee subtotals. Missing commission remains None; supported explicit zero
+remains distinguishable. Fees are not exact booked amounts, fee finality or an
+all-fill upper bound. Contradictions and unsupported revisions suppress usable
+quantity/fee totals while preserving original source evidence.
+
+Original PreparedOrder/key, session, native identity and journal schema remain
+unchanged. No native status-to-fill conversion, second decoder/state machine,
+financial ledger, transport, issuer, booking or release is added. Native status
+quantities remain unsupported under the existing identity-only contract. New
+immutable/versioned reports expose fixed enum diagnostics only in public JSON.
+Missing findings remain indeterminate, all positive authority flags remain false,
+and reports cannot be used as OneTimePermit. Optional SELL claims reuse existing
+PositionOwnership and LocalReservations contracts; BUY fills never become owned
+or spendable shares. Fresh independent SELL consent and a separately accepted
+inventory/funding/fee/recovery contract remain mandatory external gaps.
+
+Changed files are the new production module, one new test file, the reconciliation
+contract document and this progress record. All pre-existing production code,
+financial/execution contracts, M1-M4, Risk, Kill Switch, storage schema and uv.lock
+are unchanged. The contract document includes the Remaining Native Settlement /
+Reservation Release Gap Matrix. No new SDK verifier was necessary: reuse the
+existing pinned SDK stage, FakeSocket and lifecycle verifier fixture runner.
+
+Actual verification on the final production/test source:
+
+| Check | Result |
+| --- | --- |
+| `uv sync --locked --offline` in the independent worktree | PASS; Python 3.12.16, 42 packages resolved, 41 installed; uv.lock unchanged |
+| Final SDK-enabled focused/affected partition | **2,111 passed**, zero skips, 32.71s, six existing exchange_calendars/NumPy deprecation warnings |
+| Final SDK-free observation/Bridge partition | **362 passed**, zero skips, 0.20s |
+| Combined unique final selection | **2,473 passed**, including **65 new Module 5 tests** and **2,408 existing regressions** |
+| Ruff lint / format | PASS; 270 Python files formatted |
+| Diff whitespace check | PASS |
+| OS isolation probes before imports | Network bind, fictional credential-canary read and repository write each raised PermissionError |
+
+The initial 49-case and expanded 62-case new-module runs both passed. The first
+combined regression attempt reported **2,471 passed / 2 failed**, six warnings,
+33.00s. The failures were the existing tests
+`test_determinism_does_not_inherit_decimal_context_or_use_sockets` and
+`test_no_socket_sdk_import_transmission_or_permission_elevation`: their explicit
+no-ibapi-import assertions conflicted with the SDK-preloading runner. No assertion
+was weakened or skipped. The final partitions use an otherwise identical runner
+without SDK loading for the complete two affected files, and the original SDK
+runner for the other 18 files. Both pass; the original failure log is retained.
+The final three new cases assert conflicting totals are unavailable.
+
+The 65 new tests cover exact native identity and request/generation failures,
+identical cross-reqId and post-restart duplicates, repeated receipt import,
+Decimal partial quantities and out-of-order evidence, overfills/cumulative
+overlap/gaps, early/late/orphan/missing/zero/conflicting/corrected fees, currency
+and contract failures, status-only completion, source loss/tampering/truncation,
+immutable registration/key/session, missing/stale history, interrupted append,
+real subprocess death before/during/after SQLite commit, unchanged unknown send
+claims, retained BUY/SELL reservations, premature-release registration changes,
+external activity/other reservations/insufficient ownership and rejected permit
+conversion. Six cases traverse official SDK 1052.1 Classic or Protobuf decoder,
+fragmented FakeSocket ingress, capture, journal import/reopen and reconciliation.
+
+Reproduction from this feature worktree (local harness/artifacts remain outside Git):
+
+```sh
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-verification/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-verification/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-verification/run.py current \
+  tests/test_ibkr_native_reconciliation.py \
+  tests/test_ibkr_native_execution.py tests/test_ibkr_native_persistence.py \
+  tests/test_ibkr_bootstrap.py tests/test_ibkr_supervised_lifecycle.py \
+  tests/test_ibkr_supervised_lifecycle_remediation.py \
+  tests/test_ibkr_supervised_lifecycle_high_boundary.py \
+  tests/test_ibkr_financial_coverage.py tests/test_ibkr_financial_coverage_m301.py \
+  tests/test_ibkr_execution_admission.py tests/test_ibkr_paper_readiness.py \
+  tests/test_ibkr_supervised_exposure.py tests/test_fake_execution.py \
+  tests/test_durable_execution.py tests/test_pinned_execution.py \
+  tests/test_reconciliation.py tests/test_financial_trust.py tests/test_local_inventory.py \
+  --basetemp=/private/tmp/alphaforge-m5-verification/tmp/sdk-final
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m5-verification/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
+  TMPDIR=/private/tmp/alphaforge-m5-verification/tmp \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m5-verification/run_portable.py current \
+  tests/test_ibkr_observations.py tests/test_ibkr_callback_bridge.py \
+  --basetemp=/private/tmp/alphaforge-m5-verification/tmp/portable
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+git diff --check
+```
+
+The harness is adapted from the prior M4 OS-denial runner with a new source root,
+artifact directory and module import check. Original audit files are untouched.
+The portable runner removes only SDK/FakeSocket stage and fixture injection.
+Both use macOS Seatbelt network denial, credential read denial, only necessary
+temporary write access, scrubbed environment, isolated Python, disabled pytest
+plugin autoload and a second Python socket audit hook. Actual SDK staging checks
+the unchanged 235-file manifest and pinned protobuf 7.36.2. Ordinary pytest skips
+the six opt-in SDK cases if fixtures are absent; this is not the verified final
+invocation. No unrelated full suite, network acquisition or real Broker action.
+
+Logs at `/private/tmp/alphaforge-m5-verification/`: `focused.log` (49),
+`focused2.log` (62), `regression.log` (initial mixed-harness failures),
+`sdk-final.log` (2,111), `portable-final.log` (362); `run.py`,
+`run_portable.py`, `deny.sb` and fictional temporary databases remain outside Git.
+Native evidence source bytes are retained by the existing journal. Normal
+projection tests compare original database bytes unchanged; crash cases allow
+SQLite's existing rollback handling without deleting or repairing sidecars.
+
+Remaining blockers: authenticated current Broker/Paper identity; independently
+complete execution, liability and external-activity history; supported price,
+correction and fee-finality semantics; all-fill fee upper bounds; verified owned
+and unreserved inventory; accepted settlement/booking/reservation-release and
+real recovery contracts; account-wide fencing/clone/rollback defenses; accepted
+financial policy and fresh independent SELL consent. SQLite is not atomic with
+Broker network activity. Supervised Exposure remains PROPOSED / NOT ACCEPTED.
+Local implementation is ready for independent Astra High audit, which is pending;
+no independent acceptance or investor approval is claimed. Only local commits
+are authorized; no push, PR creation or merge. Zero spending.
+
+**Funding Admission: NO-GO. Paper Execution: NO-GO. Live Trading: NO-GO.**
+
 ## Module 4 final HIGH counterexample coverage (2026-11-15)
 
 Verified clean branch `feature/ibkr-supervised-order-lifecycle-v1` at exact
