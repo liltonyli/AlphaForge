@@ -54,6 +54,7 @@ def claims():
         True,
         "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
         now - timedelta(seconds=1),
+        "OPERATOR_ATTESTED_OFF",
     )
 
 
@@ -95,6 +96,8 @@ def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch
         ("paper_login", "UNKNOWN"),
         ("readonly_api", "UNKNOWN"),
         ("automatic_binding", "OPERATOR_ATTESTED_ON"),
+        ("resubmission", "OPERATOR_ATTESTED_ON"),
+        ("resubmission", "UNKNOWN"),
         ("client_id_checked", False),
         ("historical_state", "UNKNOWN"),
         ("tws_pid", 0),
@@ -168,7 +171,10 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
 
     monkeypatch.setattr(runtime_lease, "LEASE_ROOT", tmp_path / "leases")
     roots, peers, adapters, construction = [], [], [], []
-    state = SimpleNamespace(local_hook=None, start_hook=None, after_start=None)
+    state = SimpleNamespace(
+        local_hook=None, start_hook=None, after_start=None, terminal_hook=None, deployment_hook=None
+    )
+    monkeypatch.setattr(g, "_CONSUMED_DEPLOYMENTS", set())
     original_adapter = g._RealAdapter
 
     class Adapter(original_adapter):
@@ -221,6 +227,7 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
         limits=None,
         history=False,
         use_issuer=True,
+        approval_phrase=None,
     ):
         current = replace(claims, **(change or {}))
         root = tmp_path / f"approved-root-{len(roots)}"
@@ -231,6 +238,20 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
         if history:
             (root / "unknown-old-attempt").mkdir(mode=0o700)
         attempt = "a" * 32
+        deployment = g._AcceptedDeployment(
+            f"fictional-deployment-{len(roots)}",
+            "fictional-independent-reviewer",
+            issuer.digest(),
+            str(Path(g.__file__).resolve().parents[3]),
+            g._artifact_digest(),
+            g._claims_identity(current),
+            attempt,
+            datetime.now(UTC) - timedelta(seconds=1),
+            datetime.now(UTC) + timedelta(minutes=5),
+        )
+        monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", deployment)
+        if state.deployment_hook:
+            state.deployment_hook(issuer, deployment)
         evidence = PrivateEvidence(root, attempt)
         msg = ConfigResponse(reqId=41)
         if value is not None:
@@ -280,8 +301,12 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
 
         class Terminal:
             def read(self, prompt, *, secret, deadline_ns):
+                if state.terminal_hook:
+                    state.terminal_hook(secret, deadline_ns, adapters)
                 if secret:
                     return current.account if account is None else account
+                if approval_phrase is not None:
+                    return approval_phrase
                 return (
                     prompt.split("Type exactly:\n", 1)[1].split("\n", 1)[0] if approve else "DENY"
                 )
@@ -310,6 +335,7 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
             directory=root / attempt,
             issuer=issuer,
             construction_count=len(construction),
+            deployment=deployment,
         )
 
     yield SimpleNamespace(run=run, state=state, claims=claims, construction=construction, sdk=sdk)
@@ -460,9 +486,9 @@ def test_restart_after_approval_and_before_socket_is_terminal(real_run):
 
     real_run.state.local_hook = restarted
     r = real_run.run()
-    assert r.error is None and not r.public["acquisition_complete"]
+    # The fresh post-approval probe now rejects before creating any adapter/receipt.
+    assert r.error is not None and r.adapter is None
     assert not real_run.construction
-    assert r.adapter.test_receipt._used
 
 
 @pytest.mark.parametrize("version", [218, 225, 227])
@@ -894,7 +920,7 @@ def test_authorization_is_rechecked_after_os_probe_before_socket(real_run, monke
 
     def change(claims, observed):
         calls[0] += 1
-        if calls[0] == 2:
+        if calls[0] == 3:  # Initial review, final approval, then pre-socket probe.
             if revoke:
                 monkeypatch.setattr(g, "_APPROVED_ISSUER", None)
             else:
@@ -1282,3 +1308,636 @@ def test_h1_rg01_final_relation_sample_has_its_own_expiry(
             purpose_scope_sha256=dual_clock.scope.digest(),
         )
     assert calls == stopped_at
+
+
+@pytest.mark.parametrize("seconds", [11, 65, 119])
+def test_two_phase_review_does_not_consume_acquisition(real_run, monkeypatch, seconds):
+    actual_datetime = datetime
+    actual_monotonic = time.monotonic_ns
+    delta = timedelta(seconds=seconds)
+    # Deterministically begin review in the past and return to current real clocks
+    # on final approval; the SDK/bridge retain their ordinary acquisition clocks.
+    past = SimpleNamespace(
+        now=lambda tz: actual_datetime.now(tz) - delta,
+        fromisoformat=actual_datetime.fromisoformat,
+    )
+    monkeypatch.setattr(g, "datetime", past)
+    monkeypatch.setattr(sys.modules[__name__], "datetime", past)
+    monkeypatch.setattr(g, "monotonic_ns", lambda: actual_monotonic() - seconds * 10**9)
+    deadlines = []
+
+    def review(secret, deadline, adapters):
+        assert not adapters and not real_run.construction
+        lease = runtime_lease.LocalClientLease(real_run.claims.client_id)
+        lease.close()  # Review did not reserve or create a stale runtime lease.
+        deadlines.append(deadline)
+        if not secret:
+            monkeypatch.setattr(g, "datetime", actual_datetime)
+            monkeypatch.setattr(sys.modules[__name__], "datetime", actual_datetime)
+            monkeypatch.setattr(g, "monotonic_ns", actual_monotonic)
+
+    real_run.state.terminal_hook = review
+    r = real_run.run(
+        change={
+            "observed_at": real_run.claims.observed_at - delta,
+            "tws_started_at": real_run.claims.tws_started_at - delta,
+        }
+    )
+    assert r.error is None and r.public["acquisition_complete"]
+    assert deadlines[0] == deadlines[1]
+    intent = json.loads((r.directory / "intent.json").read_bytes())
+    approval = json.loads((r.directory / "approval.json").read_bytes())
+    scope = approval["acquisition_intent"]["scope"]
+    assert intent["expires_ns"] - intent["issued_ns"] == 120 * 10**9
+    assert scope["expires_ns"] - scope["issued_ns"] == 10 * 10**9
+    assert scope["issued_ns"] >= approval["approved_ns"] >= intent["issued_ns"] + seconds * 10**9
+    assert approval["review_intent"] == intent
+    assert scope["review_intent_sha256"] == g._digest(intent)
+    assert scope["deployment_sha256"] == r.deployment.digest()
+    assert scope["approval_id"] == intent["approval_id"]
+    assert (
+        approval["acquisition_intent"]["operator_claims_A"]["observed_at"]
+        == approval["approved_at"]
+    )
+    assert intent["operator_claims_A"]["observed_at"] < approval["approved_at"]
+    assert (
+        approval["acquisition_intent"]["local_observations_B"]["observed_at"]
+        >= approval["approved_at"]
+    )
+    assert all(r.public[name] is False for name in _FLAGS)
+
+
+@pytest.mark.parametrize(
+    "ns,utc_us",
+    [
+        (120_000_000_000, 120_000_000),
+        (120_000_000_001, 120_000_000),
+        (119_999_999_999, 120_000_000),
+        (-1, 0),
+        (0, -1),
+        (10_000_000_000, 10_250_001),
+        (10_250_001_000, 10_000_000),
+    ],
+)
+def test_review_clock_strict_expiry_and_drift(monkeypatch, ns, utc_us):
+    utc = datetime.now(UTC)
+    start = 1_000_000_000
+    monkeypatch.setattr(g, "monotonic_ns", lambda: start + ns)
+    monkeypatch.setattr(
+        g, "datetime", SimpleNamespace(now=lambda tz: utc + timedelta(microseconds=utc_us))
+    )
+    with pytest.raises(ObservationError, match="approval_missing_or_expired"):
+        g._review_clock(start, utc)
+
+
+@pytest.mark.parametrize("phase", ["account", "phrase", "fresh_probe"])
+def test_approval_expiry_never_constructs_adapter_or_reissues(real_run, monkeypatch, phase):
+    def expire():
+        monkeypatch.setattr(g, "monotonic_ns", lambda: time.monotonic_ns() + 120_000_000_000)
+
+    def terminal(secret, deadline, adapters):
+        assert not adapters
+        if (phase == "account" and secret) or (phase == "phrase" and not secret):
+            expire()
+
+    calls = []
+
+    def observe(claims, observed):
+        calls.append(observed)
+        if phase == "fresh_probe" and len(calls) == 2:
+            expire()
+        return observed
+
+    real_run.state.terminal_hook = terminal
+    real_run.state.local_hook = observe
+    r = real_run.run()
+    assert isinstance(r.error, ObservationError) and r.adapter is None
+    assert not real_run.construction and not r.peer.frames
+    assert r.deployment.deployment_id in g._CONSUMED_DEPLOYMENTS
+    assert not (r.directory / "approval.json").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absent",
+        "wrong_type",
+        "revoked",
+        "stale",
+        "future",
+        "artifact",
+        "root",
+        "issuer",
+        "claims",
+        "attempt",
+        "purpose",
+        "overlong",
+    ],
+)
+def test_deployment_rejection_precedes_operator_or_socket(real_run, monkeypatch, case):
+    def install(issuer, deployment):
+        changes = {
+            "revoked": {"revoked": True},
+            "stale": {
+                "accepted_at": datetime.now(UTC) - timedelta(minutes=2),
+                "expires_at": datetime.now(UTC) - timedelta(seconds=1),
+            },
+            "future": {"accepted_at": datetime.now(UTC) + timedelta(seconds=2)},
+            "artifact": {"artifact_sha256": "0" * 64},
+            "root": {"artifact_root": "/fictional/other-deployment"},
+            "issuer": {"issuer_sha256": "0" * 64},
+            "claims": {"claims_sha256": "0" * 64},
+            "attempt": {"attempt_id": "b" * 32},
+            "purpose": {"purpose": "handshake_only"},
+            "overlong": {"expires_at": deployment.accepted_at + timedelta(minutes=11)},
+        }
+        value = (
+            None
+            if case == "absent"
+            else object()
+            if case == "wrong_type"
+            else replace(deployment, **changes[case])
+        )
+        monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", value)
+
+    real_run.state.deployment_hook = install
+    real_run.state.terminal_hook = lambda *args: pytest.fail("Rejected deployment reached TTY")
+    r = real_run.run()
+    assert isinstance(r.error, (ValueError, TypeError)) and r.adapter is None
+    assert not real_run.construction
+
+
+@pytest.mark.parametrize("case", ["revoked", "replaced", "artifact"])
+def test_deployment_rechecked_after_approval(real_run, monkeypatch, case):
+    def change(adapter, approval, scope, lease):
+        if case == "artifact":
+            monkeypatch.setattr(g, "_artifact_digest", lambda: "0" * 64)
+        else:
+            deployment = g._ACCEPTED_DEPLOYMENT
+            changed = replace(
+                deployment,
+                **({"revoked": True} if case == "revoked" else {"reviewer": "another-reviewer"}),
+            )
+            monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", changed)
+        return approval, scope
+
+    real_run.state.start_hook = change
+    r = real_run.run()
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter.test_receipt._used and not real_run.construction
+
+
+def test_arbitrary_review_hash_without_accepted_deployment_cannot_enable_main(
+    claims, tmp_path, monkeypatch, capsys
+):
+    issuer = g._ReviewedIssuer("f" * 64, str(tmp_path))
+    monkeypatch.setattr(g, "_APPROVED_ISSUER", issuer)
+    monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", None)
+    for name in (
+        "OperatorTerminal",
+        "read_preflight",
+        "PrivateEvidence",
+        "stage_sdk",
+        "_socket_type",
+    ):
+        monkeypatch.setattr(g, name, lambda *args: pytest.fail("Unaccepted issuer accessed inputs"))
+    monkeypatch.setenv("ALPHAFORGE_ACCEPTED_DEPLOYMENT", json.dumps({"review_sha256": "f" * 64}))
+    assert g.main(["--accepted-deployment", "f" * 64]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    data = claims.content() | {"deployment": "approved", "issuer": "f" * 64}
+    with pytest.raises(ObservationError):
+        g._parse_claims(json.dumps(data).encode())
+
+
+def test_consumed_deployment_cannot_restart_even_without_receipt(real_run, monkeypatch):
+    first = real_run.run(approve=False)
+    assert first.adapter is None and first.error is not None
+
+    # A second root/issuer is not a waiver of an already consumed deployment ID.
+    def reused(issuer, deployment):
+        monkeypatch.setattr(
+            g,
+            "_ACCEPTED_DEPLOYMENT",
+            replace(deployment, deployment_id=first.deployment.deployment_id),
+        )
+
+    real_run.state.deployment_hook = reused
+    second = real_run.run()
+    assert isinstance(second.error, ObservationError)
+    assert "consumed" in str(second.error) and second.adapter is None
+    assert not real_run.construction
+
+
+def test_artifact_fingerprint_covers_gate_shared_code_launcher_and_lock(tmp_path, monkeypatch):
+    root = tmp_path / "fictional-artifact"
+    files = [
+        "src/alphaforge/ibkr/config_readback_gate.py",
+        "src/alphaforge/ibkr/wire.py",
+        "tools/ibkr_config_once.py",
+        "tools/ibkr_handshake_once.py",
+        "pyproject.toml",
+        "uv.lock",
+    ]
+    for name in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fictional source")
+    monkeypatch.setattr(g, "__file__", str(root / files[0]))
+    original = g._artifact_digest()
+    for name in files:
+        path = root / name
+        path.write_text("changed fictional source")
+        assert g._artifact_digest() != original
+        path.write_text("fictional source")
+    path = root / "src/extra.py"
+    path.write_text("unexpected import")
+    assert g._artifact_digest() != original
+    path.unlink()
+    path.symlink_to(root / "uv.lock")
+    with pytest.raises(ObservationError, match="artifact_path"):
+        g._artifact_digest()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("account", "DU7654321"),
+        ("client_id", 6),
+        ("session", "another-session"),
+        ("tws_pid", 424243),
+        ("port", 7496),
+        ("tws_build", "another-build"),
+    ],
+)
+def test_accepted_deployment_pins_original_connection_claims(real_run, monkeypatch, field, value):
+    def change(issuer, deployment):
+        identity = g._claims_identity(replace(real_run.claims, **{field: value}))
+        monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(deployment, claims_sha256=identity))
+
+    real_run.state.deployment_hook = change
+    r = real_run.run()
+    assert isinstance(r.error, ObservationError) and r.adapter is None
+    assert not real_run.construction
+
+
+def test_approval_phrase_and_persisted_attempt_cannot_be_replayed(real_run):
+    first = real_run.run()
+    assert first.error is None and first.public["acquisition_complete"]
+    intent = json.loads((first.directory / "intent.json").read_bytes())
+    phrase = (
+        f"REAFFIRM ALL CLAIMS AND APPROVE ONE REAL PAPER CONFIG READBACK {intent['attempt_id']} "
+        f"{g._digest(intent)}"
+    )
+    second = real_run.run(approval_phrase=phrase)
+    assert isinstance(second.error, ObservationError) and second.adapter is None
+    assert len(real_run.construction) == 1
+    # Restarting Python cannot reuse a surviving per-attempt directory.
+    with pytest.raises(FileExistsError):
+        PrivateEvidence(first.directory.parent, first.directory.name)
+
+
+def test_original_review_tamper_before_final_approval_blocks(real_run):
+    def tamper(name, value, write, evidence, directory):
+        result = write(name, value)
+        if name == "intent.json":
+            (directory / name).write_text("{}")
+        return result
+
+    r = real_run.run(write_hook=tamper)
+    assert isinstance(r.error, ObservationError) and r.adapter is None
+    assert not real_run.construction
+
+
+@pytest.fixture
+def network_checkpoint(real_run, monkeypatch):
+    """Arm after timeout/probe work, before the final check for a fake action."""
+    state = SimpleNamespace(pending=None, calls=[], probes=0, inject=None, injected=False)
+    verify_local = g._RealActivation.verify_local
+    verify_evidence = g._verify_persisted
+
+    def local(activation):
+        verify_local(activation)
+        state.probes += 1
+        if state.probes == 1:
+            state.pending = "construct"
+
+    def evidence(store, name, value):
+        result = verify_evidence(store, name, value)
+        if name == "intent.json" and state.inject and not state.injected:
+            state.inject()
+        return result
+
+    def start(adapter, approval, scope, lease):
+        state.adapter, state.scope, state.lease = adapter, scope, lease
+        construct = g._socket_type
+
+        def constructor(*args):
+            state.calls.append("construct")
+            state.pending = None
+            peer = construct(*args)
+            peer.short = 65536
+            timeout, connect, send = peer.settimeout, peer.connect, peer.send
+
+            def settimeout(value):
+                timeout(value)
+                if peer.endpoint is None:
+                    state.pending = "connect"
+                else:
+                    records = adapter._port.trace.records
+                    if records and records[-1].direction == "write_begin":
+                        state.pending = records[-1].operation
+
+            def connected(endpoint):
+                state.calls.append("connect")
+                state.pending = None
+                return connect(endpoint)
+
+            def sent(data):
+                state.calls.append(state.pending)
+                state.pending = None
+                return send(data)
+
+            peer.settimeout, peer.connect, peer.send = settimeout, connected, sent
+            return peer
+
+        monkeypatch.setattr(g, "_socket_type", constructor)
+        return approval, scope
+
+    monkeypatch.setattr(g._RealActivation, "verify_local", local)
+    monkeypatch.setattr(g, "_verify_persisted", evidence)
+    real_run.state.start_hook = start
+    return state
+
+
+@pytest.mark.parametrize(
+    "event", ["construct", "connect", "api_hello", "startApi", "reqConfigProtoBuf"]
+)
+@pytest.mark.parametrize("change", ["revoke", "expire"])
+def test_r1_aud01_evidence_race_never_executes_next_action(
+    real_run, network_checkpoint, monkeypatch, event, change
+):
+    state = network_checkpoint
+    if change == "expire":
+        real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+            g,
+            "_ACCEPTED_DEPLOYMENT",
+            replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+        )
+
+    def invalidate():
+        if state.pending != event:
+            return
+        state.injected = True
+        state.before = list(state.calls)
+        current = g._ACCEPTED_DEPLOYMENT
+        if change == "revoke":
+            with g._DEPLOYMENT_LOCK:
+                monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+        else:
+            assert state.scope.issued_at < current.expires_at < state.scope.expires_at
+            monkeypatch.setattr(g, "datetime", SimpleNamespace(now=lambda tz: current.expires_at))
+
+    state.inject = invalidate
+    r = real_run.run()
+    assert state.injected and state.calls == state.before
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter._activation._failed and r.adapter.test_receipt._used
+    assert all(r.public[name] is False for name in _FLAGS)
+    for _ in range(2):
+        with pytest.raises(ObservationError, match="authorization_terminal"):
+            r.adapter._activation.check_authorization()
+    with pytest.raises(ObservationError, match="reused"):
+        r.adapter.test_receipt._claim(
+            r.adapter._config,
+            r.adapter.generation,
+            time.monotonic_ns(),
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=r.adapter.test_scope.digest(),
+        )
+    assert state.calls == state.before
+
+
+@pytest.mark.parametrize(
+    "change", ["revoke", "deployment_expiry", "acquisition_expiry", "monotonic_expiry"]
+)
+def test_r1_aud01_final_lease_work_cannot_leave_stale_authorization(
+    real_run, network_checkpoint, monkeypatch, change
+):
+    state = network_checkpoint
+    original = readback._ConfigBoundary._check_binding
+    if change in {"revoke", "deployment_expiry"}:
+        real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+            g,
+            "_ACCEPTED_DEPLOYMENT",
+            replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+        )
+
+    def final_binding(boundary):
+        original(boundary)  # Includes the last lease filesystem checks.
+        if state.pending != "construct" or state.injected:
+            return
+        state.injected = True
+        current = g._ACCEPTED_DEPLOYMENT
+        if change == "revoke":
+            monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+        elif change == "monotonic_expiry":
+            monkeypatch.setattr(g, "monotonic_ns", lambda: state.scope.expires_ns)
+        else:
+            utc = current.expires_at if change == "deployment_expiry" else state.scope.expires_at
+            monkeypatch.setattr(g, "datetime", SimpleNamespace(now=lambda tz: utc))
+
+    monkeypatch.setattr(readback._ConfigBoundary, "_check_binding", final_binding)
+    r = real_run.run()
+    assert state.injected and not state.calls and not real_run.construction
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter._activation._failed
+
+    if change == "acquisition_expiry":
+        assert "config_utc_expired_or_clock" in r.public["problems"]
+    if change == "monotonic_expiry":
+        assert "handshake_approval_expired_or_clock" in r.public["problems"]
+
+
+@pytest.mark.parametrize("case", ["read_failure", "artifact_changed"])
+def test_r1_aud01_evidence_failure_or_artifact_change_stops_next_action(
+    real_run, network_checkpoint, monkeypatch, case
+):
+    state = network_checkpoint
+
+    def inject():
+        if state.pending != "reqConfigProtoBuf":
+            return
+        state.injected = True
+        state.before = list(state.calls)
+        if case == "read_failure":
+            raise OSError("Fictional evidence read failure")
+        monkeypatch.setattr(g, "_artifact_digest", lambda: "0" * 64)
+
+    state.inject = inject
+    r = real_run.run()
+    assert state.injected and state.calls == state.before
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert [code for code, _ in r.peer.frames] == ["hello", 271]
+
+
+def test_r1_aud01_cooperating_revocation_can_complete_during_evidence_read(
+    real_run, network_checkpoint
+):
+    from threading import Event, Thread
+
+    state = network_checkpoint
+    applied = Event()
+
+    def revoke():
+        with g._DEPLOYMENT_LOCK:
+            g._ACCEPTED_DEPLOYMENT = replace(g._ACCEPTED_DEPLOYMENT, revoked=True)
+            applied.set()
+
+    def inject():
+        if state.pending != "construct":
+            return
+        state.injected = True
+        worker = Thread(target=revoke)
+        worker.start()
+        worker.join(timeout=1)
+        assert not worker.is_alive() and applied.is_set()
+
+    state.inject = inject
+    r = real_run.run()
+    assert state.injected and applied.is_set() and not state.calls
+    assert r.error is None and not r.public["acquisition_complete"]
+
+
+def test_r1_aud01_local_revocation_serializes_with_in_progress_syscall(real_run, monkeypatch):
+    from threading import Event, Thread
+
+    entered, attempted, applied = Event(), Event(), Event()
+    results = []
+    workers = []
+    original_check = g._RealActivation.check_authorization
+
+    def revoke():
+        acquired = g._DEPLOYMENT_LOCK.acquire(blocking=False)
+        results.append(acquired)
+        if acquired:
+            g._DEPLOYMENT_LOCK.release()
+        attempted.set()
+        with g._DEPLOYMENT_LOCK:
+            g._ACCEPTED_DEPLOYMENT = replace(g._ACCEPTED_DEPLOYMENT, revoked=True)
+            applied.set()
+
+    def check(activation):
+        if entered.is_set():
+            assert applied.wait(1)  # Outside the guard: let queued revocation complete.
+        return original_check(activation)
+
+    def start(adapter, approval, scope, lease):
+        constructor = g._socket_type
+
+        def construct(*args):
+            peer = constructor(*args)
+            connect = peer.connect
+
+            def connected(endpoint):
+                entered.set()
+                worker = Thread(target=revoke)
+                workers.append(worker)
+                worker.start()
+                assert attempted.wait(1)
+                assert results == [False] and not applied.is_set()
+                return connect(endpoint)  # Already executing; no cancellation claim.
+
+            peer.connect = connected
+            return peer
+
+        monkeypatch.setattr(g, "_socket_type", construct)
+        return approval, scope
+
+    monkeypatch.setattr(g._RealActivation, "check_authorization", check)
+    real_run.state.start_hook = start
+    r = real_run.run()
+    for worker in workers:
+        worker.join(timeout=1)
+        assert not worker.is_alive()
+    assert entered.is_set() and applied.is_set() and results == [False]
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.peer.endpoint == ("127.0.0.1", 7497) and not r.peer.frames
+    assert r.public["transport_closed"] and r.public["lease_released"]
+
+
+@pytest.mark.parametrize("change", ["revoke", "expire"])
+@pytest.mark.parametrize("close_failure", [False, True])
+def test_r1_aud01_partial_send_preserves_uncertainty_and_stops_continuation(
+    real_run, monkeypatch, change, close_failure
+):
+    calls = []
+    real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+        g,
+        "_ACCEPTED_DEPLOYMENT",
+        replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+    )
+
+    def start(adapter):
+        peer = real_run.construction[-1]
+        send = peer.send
+
+        def partial(data):
+            calls.append(len(data))
+            written = send(data[:2])  # Bytes may already have left before invalidation.
+            current = g._ACCEPTED_DEPLOYMENT
+            if change == "revoke":
+                with g._DEPLOYMENT_LOCK:
+                    monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+            else:
+                monkeypatch.setattr(
+                    g, "datetime", SimpleNamespace(now=lambda tz: current.expires_at)
+                )
+            return written
+
+        peer.send = partial
+
+    real_run.state.after_start = start
+    r = real_run.run(close_failure=close_failure)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert len(calls) == 1 and len(r.peer.received) == 2
+    assert [code for code, _ in r.peer.frames] == ["hello", 271]
+    receipt = r.adapter._port.connection.writes["reqConfigProtoBuf"]
+    assert receipt.completed_record is None
+    assert r.public["transport_closed"] is not close_failure
+    assert r.public["lease_released"] is not close_failure
+    assert (r.adapter in _RETAINED) is close_failure
+
+
+def test_r1_aud01_busy_revoker_denies_without_wait_or_retry(real_run, network_checkpoint):
+    from threading import Event, Thread
+
+    state = network_checkpoint
+    held, release = Event(), Event()
+    workers = []
+
+    def hold():
+        with g._DEPLOYMENT_LOCK:
+            held.set()
+            release.wait(2)
+
+    def inject():
+        if state.pending != "construct":
+            return
+        state.injected = True
+        worker = Thread(target=hold)
+        workers.append(worker)
+        worker.start()
+        assert held.wait(1)
+
+    state.inject = inject
+    try:
+        r = real_run.run()
+        assert state.injected and held.is_set() and not release.is_set()
+        assert r.error is None and not r.public["acquisition_complete"]
+        assert "real_config_deployment_busy" in r.public["problems"]
+        assert not state.calls and not real_run.construction
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=1)
+            assert not worker.is_alive()

@@ -97,6 +97,12 @@ class _Activation:
         approval/binding/dual-clock guard. This hook grants no new permissions.
         """
 
+    @contextmanager
+    def authorized_io(self) -> Iterator[None]:
+        """Legacy authorization is unchanged; real R1 adds local serialization."""
+        self.check_authorization()
+        yield
+
     def open_socket(self):
         with self._lock:
             require(self._claimed, "wire_activation_not_claimed")
@@ -321,8 +327,8 @@ class FramedConnection:
         try:
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
-            self.owner.activation.check_authorization()
-            self._socket.connect((self.host, self.port))
+            with self.owner.activation.authorized_io():
+                self._socket.connect((self.host, self.port))
             require(self._lifecycle("connect_returned"), "wire_lifecycle_evidence_failed")
             self._remaining()
             self._connected = True
@@ -368,8 +374,8 @@ class FramedConnection:
             try:
                 while written < len(packet):
                     self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
-                    self.owner.activation.check_authorization()
-                    n = self._socket.send(packet[written:])
+                    with self.owner.activation.authorized_io():
+                        n = self._socket.send(packet[written:])
                     require(
                         type(n) is int and 0 < n <= len(packet) - written,
                         "wire_short_write_failure",

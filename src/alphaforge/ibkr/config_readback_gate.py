@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -91,9 +93,85 @@ class _ReviewedIssuer:
         return _digest(asdict(self))
 
 
-# Intentionally absent. No public setter, CLI flag, environment switch or approval
-# phrase installs an issuer. A future reviewed code/deployment change is required.
+@dataclass(frozen=True, repr=False)
+class _AcceptedDeployment:
+    """Trusted deployment record, installed ONLY by a separately reviewed bootstrap.
+
+    This record is not self-authenticating. No parser or public installer exists.
+    The bootstrap must authenticate independent acceptance before importing code.
+    """
+
+    deployment_id: str
+    reviewer: str
+    issuer_sha256: str
+    artifact_root: str
+    artifact_sha256: str
+    claims_sha256: str
+    attempt_id: str
+    accepted_at: datetime
+    expires_at: datetime
+    purpose: str = PURPOSE
+    revoked: bool = False
+
+    def content(self) -> dict:
+        validate_contract(self, _AcceptedDeployment)
+        for value in (self.issuer_sha256, self.artifact_sha256, self.claims_sha256):
+            _hash(value)
+        for value in (self.deployment_id, self.reviewer):
+            text(value, 128)
+        require(
+            len(self.attempt_id) == 32
+            and all(c in "0123456789abcdef" for c in self.attempt_id)
+            and self.purpose == PURPOSE
+            and Path(self.artifact_root).is_absolute()
+            and self.accepted_at.tzinfo is UTC
+            and self.expires_at.tzinfo is UTC
+            and timedelta(0) < self.expires_at - self.accepted_at <= timedelta(minutes=10),
+            "real_config_deployment_contract",
+        )
+        return asdict(self) | {
+            "accepted_at": self.accepted_at.isoformat(),
+            "expires_at": self.expires_at.isoformat(),
+        }
+
+    def digest(self) -> str:
+        return _digest(self.content())
+
+
+# Both trust anchors remain absent. Only a future independently accepted private
+# bootstrap may install them together; no CLI, file, environment or TTY installer.
 _APPROVED_ISSUER: _ReviewedIssuer | None = None
+_ACCEPTED_DEPLOYMENT: _AcceptedDeployment | None = None
+_CONSUMED_DEPLOYMENTS: set[str] = set()
+_DEPLOYMENT_LOCK = RLock()
+_APPROVAL_NS = 120_000_000_000
+
+
+def _artifact_digest() -> str:
+    """Exact source-tree deployment, including old launchers and dependency pins.
+
+    Deployment must be immutable from before import until process exit. Disk
+    hashing is correspondence, not authentication or a hostile-Python sandbox.
+    """
+    root = Path(__file__).resolve().parents[3]
+    paths = sorted(
+        [
+            *root.joinpath("src").rglob("*.py"),
+            *root.joinpath("tools").rglob("*.py"),
+            root / "pyproject.toml",
+            root / "uv.lock",
+        ]
+    )
+    require(0 < len(paths) <= 1024, "real_config_artifact_count")
+    manifest, total = {}, 0
+    for path in paths:
+        require(path == path.resolve(strict=True), "real_config_artifact_path")
+        with path.open("rb") as source:
+            data = source.read(2_097_153)
+        total += len(data)
+        require(len(data) <= 2_097_152 and total <= 16_777_216, "real_config_artifact_bound")
+        manifest[path.relative_to(root).as_posix()] = hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
 def _reviewed(issuer: _ReviewedIssuer | None) -> _ReviewedIssuer:
@@ -101,8 +179,37 @@ def _reviewed(issuer: _ReviewedIssuer | None) -> _ReviewedIssuer:
         type(issuer) is _ReviewedIssuer and issuer is _APPROVED_ISSUER,
         "real_config_review_not_installed",
     )
-    issuer.digest()
+    deployment = _ACCEPTED_DEPLOYMENT
+    require(type(deployment) is _AcceptedDeployment, "real_config_deployment_not_installed")
+    deployment.digest()
+    require(
+        not deployment.revoked
+        and deployment.issuer_sha256 == issuer.digest()
+        and Path(issuer.evidence_root) == Path(issuer.evidence_root).resolve(strict=True)
+        and deployment.artifact_root == str(Path(__file__).resolve().parents[3])
+        and deployment.artifact_sha256 == _artifact_digest()
+        and _ACCEPTED_DEPLOYMENT is deployment
+        and _APPROVED_ISSUER is issuer
+        and deployment.accepted_at <= datetime.now(UTC) < deployment.expires_at,
+        "real_config_deployment_not_accepted",
+    )
     return issuer
+
+
+def _claims_identity(claims: "_Claims") -> str:
+    return _digest({k: v for k, v in claims.content().items() if k != "observed_at"})
+
+
+def _review_clock(start: int, utc: datetime) -> tuple[int, datetime]:
+    now = datetime.now(UTC)
+    final_ns = monotonic_ns()
+    require(
+        start <= final_ns < start + _APPROVAL_NS
+        and utc <= now < utc + timedelta(seconds=120)
+        and abs((now - utc).total_seconds() - (final_ns - start) / 1e9) <= 0.25,
+        "real_config_operator_approval_missing_or_expired",
+    )
+    return final_ns, now
 
 
 @dataclass(frozen=True, repr=False)
@@ -133,6 +240,7 @@ class _Claims:
     client_id_checked: bool
     historical_state: str
     observed_at: datetime
+    resubmission: str
 
     def content(self) -> dict:
         validate_contract(self, _Claims)
@@ -187,6 +295,7 @@ class _Claims:
             self.paper_login == "OPERATOR_ATTESTED_PAPER"
             and self.readonly_api == "OPERATOR_ATTESTED_ON"
             and self.automatic_binding == "OPERATOR_ATTESTED_OFF"
+            and self.resubmission == "OPERATOR_ATTESTED_OFF"
             and self.client_id_checked is True
             and self.historical_state == "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
             "real_config_unknown_or_conflicting_claims",
@@ -338,12 +447,20 @@ class _RealScope(ReadbackScope):
     review_sha256: str
     runner_pid: int
     runner_uid: int
+    deployment_sha256: str
+    review_intent_sha256: str
 
     def content(self) -> dict:
         validate_contract(self, _RealScope)
         # Preserve the existing version-1 offline scope encoding unchanged.
         core = ReadbackScope(**{f.name: getattr(self, f.name) for f in fields(ReadbackScope)})
-        for value in (self.preflight_sha256, self.local_observation_sha256, self.review_sha256):
+        for value in (
+            self.preflight_sha256,
+            self.local_observation_sha256,
+            self.review_sha256,
+            self.deployment_sha256,
+            self.review_intent_sha256,
+        ):
             _hash(value)
         require(
             type(self.runner_pid) is int
@@ -353,12 +470,14 @@ class _RealScope(ReadbackScope):
             "real_config_runner_changed",
         )
         return core.content() | {
-            "real_scope_version": 1,
+            "real_scope_version": 2,
             "preflight_sha256": self.preflight_sha256,
             "local_observation_sha256": self.local_observation_sha256,
             "review_sha256": self.review_sha256,
             "runner_pid": self.runner_pid,
             "runner_uid": self.runner_uid,
+            "deployment_sha256": self.deployment_sha256,
+            "review_intent_sha256": self.review_intent_sha256,
         }
 
 
@@ -401,6 +520,7 @@ class _RealActivation(_Activation):
         )
         require(type(evidence) is PrivateEvidence, "real_config_evidence_handoff")
         self.issuer, self.claims, self.baseline, self.scope = issuer, claims, baseline, scope
+        self._deployment = _ACCEPTED_DEPLOYMENT
         self.evidence = evidence
         self.approval_record = json.loads(json.dumps(approval_record))
         self._scope, self._purpose, self._generation = _scope(config), PURPOSE, scope.generation
@@ -430,21 +550,102 @@ class _RealActivation(_Activation):
         self._boundary = boundary
         self.check_authorization()
 
+    def _authorization_failed(self, exc: BaseException) -> None:
+        self._failed = True  # Clock recovery never rearms a rejected handoff.
+        if self._boundary is not None:
+            self._boundary.fail("real_config_authorization_rejected")
+            # Only fixed local findings enter public/persisted diagnostics.
+            if type(exc) is ObservationError and str(exc) in {
+                "config_utc_expired_or_clock",
+                "config_clock_divergence",
+                "handshake_approval_expired_or_clock",
+                "real_config_deployment_not_accepted",
+                "real_config_deployment_changed",
+                "real_config_deployment_busy",
+            }:
+                self._boundary.fail(str(exc))
+
     def check_authorization(self) -> None:
         try:
             self._check_authorization()
         except BaseException as exc:
-            self._failed = True  # Clock recovery never rearms a rejected handoff.
-            if self._boundary is not None:
-                self._boundary.fail("real_config_authorization_rejected")
-                # Only fixed local findings enter public/persisted diagnostics.
-                if type(exc) is ObservationError and str(exc) in {
-                    "config_utc_expired_or_clock",
-                    "config_clock_divergence",
-                    "handshake_approval_expired_or_clock",
-                }:
-                    self._boundary.fail(str(exc))
+            self._authorization_failed(exc)
             raise
+
+    @contextmanager
+    def authorized_io(self) -> Iterator[None]:
+        # Evidence/artifact/lease I/O stays outside the deployment mutex. A
+        # cooperating revoker can establish revocation while those reads block.
+        self.check_authorization()
+        # Never wait behind a stalled revoker or silently consume extra time.
+        if not _DEPLOYMENT_LOCK.acquire(blocking=False):
+            exc = ObservationError("real_config_deployment_busy")
+            self._authorization_failed(exc)
+            raise exc
+        try:
+            try:
+                self._final_authorization()
+            except BaseException as exc:
+                self._authorization_failed(exc)
+                raise
+            # The trusted bootstrap MUST use this same lock for local revocation.
+            # No external-source/socket atomicity or future-clock guarantee.
+            yield
+        finally:
+            _DEPLOYMENT_LOCK.release()
+
+    def _final_authorization(self) -> None:
+        """No filesystem/probe/lease I/O after this final in-memory decision.
+
+        Recheck after the full binding check (which itself reads the lease), and
+        again under the existing deployment lock immediately around each action.
+        Immutable deployment/code and cooperative revocation remain prerequisites.
+        """
+        deployment = self._deployment
+        require(
+            not self._failed
+            and self._boundary is not None
+            and not self._boundary.violated
+            and not self._boundary.closing
+            and not self._boundary.closed
+            and self._boundary.activation is self
+            and self._boundary.scope is self.scope
+            and self._boundary.approval is self._approval
+            and self._boundary.lease is self._lease
+            and self._approval._used
+            and self._lease._fd is not None
+            and self._lease.epoch == self.scope.binding.lease_epoch
+            and self.scope.digest() == self._approval._purpose_scope_sha256,
+            "real_config_authorization_terminal",
+        )
+        require(
+            deployment is _ACCEPTED_DEPLOYMENT
+            and self.issuer is _APPROVED_ISSUER
+            and deployment.digest() == self.scope.deployment_sha256
+            and deployment.issuer_sha256 == self.issuer.digest() == self.scope.review_sha256
+            and deployment.purpose == self._purpose == self.scope.purpose == PURPOSE,
+            "real_config_deployment_changed",
+        )
+        now, now_ns = datetime.now(UTC), monotonic_ns()
+        require(
+            deployment is _ACCEPTED_DEPLOYMENT
+            and self.issuer is _APPROVED_ISSUER
+            and not deployment.revoked
+            and deployment.accepted_at <= now < deployment.expires_at,
+            "real_config_deployment_not_accepted",
+        )
+        require(self.scope.issued_at <= now < self.scope.expires_at, "config_utc_expired_or_clock")
+        require(
+            self.scope.issued_ns <= now_ns < self.scope.expires_ns,
+            "handshake_approval_expired_or_clock",
+        )
+        require(
+            abs(
+                (now - self.scope.issued_at).total_seconds() - (now_ns - self.scope.issued_ns) / 1e9
+            )
+            <= 0.25,
+            "config_clock_divergence",
+        )
 
     def _check_authorization(self) -> None:
         require(
@@ -456,6 +657,12 @@ class _RealActivation(_Activation):
             "real_config_authorization_terminal",
         )
         _reviewed(self.issuer)
+        require(
+            self.scope.deployment_sha256 == _ACCEPTED_DEPLOYMENT.digest()
+            and self.scope.attempt_id == _ACCEPTED_DEPLOYMENT.attempt_id
+            and _claims_identity(self.claims) == _ACCEPTED_DEPLOYMENT.claims_sha256,
+            "real_config_deployment_changed",
+        )
         _clean_root(
             self.issuer, Path(self.scope.evidence_directory), self.evidence, self.scope.attempt_id
         )
@@ -483,16 +690,32 @@ class _RealActivation(_Activation):
             and self._approval._preflight.evidence_sha256 == self._operator_evidence_sha256,
             "real_config_authorization_scope",
         )
-        _verify_persisted(
-            self.evidence, "intent.json", _intent(self.scope, self.claims, self.baseline)
+        require(
+            self.approval_record["acquisition_intent"]
+            == _intent(self.scope, self.claims, self.baseline),
+            "real_config_acquisition_intent_changed",
         )
         _verify_persisted(self.evidence, "approval.json", self.approval_record)
-        self.claims.validate(datetime.now(UTC))
+        review = self.approval_record["review_intent"]
+        require(
+            _digest(review) == self.scope.review_intent_sha256, "real_config_review_intent_changed"
+        )
+        _verify_persisted(self.evidence, "intent.json", review)
+        claim_now = datetime.now(UTC)
+        require(
+            self.scope.issued_at <= claim_now < self.scope.expires_at, "config_utc_expired_or_clock"
+        )
+        self.claims.validate(claim_now)
         self._approval._check(self._lease, monotonic_ns())
+        # Artifact correspondence must also survive the preceding evidence work.
+        _reviewed(self.issuer)
         # Reuse the COMPLETE binding/dual-clock guard with fresh samples, after
         # evidence/OS work and before construction, connect or each socket send.
         # Its strict UTC/monotonic expiry is never extended by the 250 ms skew.
         self._boundary._check_binding()
+        # Its final lease check can block: deployment and acquisition lifetime
+        # must both still hold after it returns, not merely before evidence I/O.
+        self._final_authorization()
 
     def verify_local(self) -> None:
         _reviewed(self.issuer)
@@ -511,8 +734,8 @@ class _RealActivation(_Activation):
             self._opened = True  # Every failure consumes the sole construction attempt.
         self.check_authorization()
         self.verify_local()
-        self.check_authorization()  # Recheck expiry/revocation AFTER bounded OS probes.
-        return _socket_type(socket.AF_INET, socket.SOCK_STREAM)
+        with self.authorized_io():  # Fresh full check after probes, then locked final check.
+            return _socket_type(socket.AF_INET, socket.SOCK_STREAM)
 
 
 class _RealApproval(_HandshakeApproval):
@@ -658,17 +881,84 @@ def _run_real_gate(
     claims = _parse_claims(data)
     config = claims.validate(datetime.now(UTC))
     _clean_root(issuer, directory, evidence, attempt)
+    deployment = _ACCEPTED_DEPLOYMENT
+    require(
+        attempt == deployment.attempt_id and _claims_identity(claims) == deployment.claims_sha256,
+        "real_config_deployment_claims",
+    )
+    with _DEPLOYMENT_LOCK:
+        require(
+            deployment.deployment_id not in _CONSUMED_DEPLOYMENTS, "real_config_deployment_consumed"
+        )
+        _CONSUMED_DEPLOYMENTS.add(deployment.deployment_id)
+    # No Adapter/Bridge or client lease exists while the operator reviews.
+    review_start, review_utc = monotonic_ns(), datetime.now(UTC)
+    initial = _observe_local(claims, review_start + _APPROVAL_NS)
+    initial.validate(claims)
+    review = {
+        "phase": "operator_review_v1",
+        "attempt_id": attempt,
+        "approval_id": uuid.uuid4().hex,
+        "deployment_sha256": deployment.digest(),
+        "accepted_deployment": deployment.content(),
+        "reviewed_issuer": asdict(issuer),
+        "sdk_source_sha256": SOURCE_HASH,
+        "sdk_setup_sha256": SETUP_HASH,
+        "operator_claims_A": claims.content(),
+        "local_observations_B": initial.content(),
+        "evidence_directory": str(directory.resolve()),
+        "issued_ns": review_start,
+        "expires_ns": review_start + _APPROVAL_NS,
+        "issued_at": review_utc.isoformat(),
+        "expires_at": (review_utc + timedelta(seconds=120)).isoformat(),
+    }
+    _write_verified(evidence, "intent.json", review)
+    _review_clock(review_start, review_utc)
+    account = terminal.read(
+        "Confirm exact Paper account (hidden, no credentials): ",
+        secret=True,
+        deadline_ns=review_start + _APPROVAL_NS,
+    )
+    _review_clock(review_start, review_utc)
+    phrase = (
+        f"REAFFIRM ALL CLAIMS AND APPROVE ONE REAL PAPER CONFIG READBACK {attempt} "
+        f"{_digest(review)}"
+    )
+    answer = terminal.read(
+        "Review intent.json and recheck every exact session/settings claim now. "
+        "Unknown or changed prerequisites require refusal. No trading authority.\nType exactly:\n"
+        + phrase
+        + "\n> ",
+        secret=False,
+        deadline_ns=review_start + _APPROVAL_NS,
+    )
+    approved_ns, approved_at = _review_clock(review_start, review_utc)
+    require(
+        account == config.account and answer == phrase,
+        "real_config_operator_approval_missing_or_expired",
+    )
+    # Explicit final re-attestation is retained alongside the ORIGINAL claims.
+    claims = replace(claims, observed_at=approved_at)
+    claims.validate(approved_at)
+    _verify_persisted(evidence, "intent.json", review)
+    baseline = _observe_local(claims, review_start + _APPROVAL_NS)
+    baseline.validate(claims)
+    require(baseline.identity() == initial.identity(), "real_config_process_restarted_or_changed")
+    _reviewed(issuer)
+    require(_ACCEPTED_DEPLOYMENT is deployment, "real_config_deployment_changed")
+    _clean_root(issuer, directory, evidence, attempt)
+    _review_clock(review_start, review_utc)
+    # Acquisition begins only after approval and fresh checks. Construction counts
+    # against this one scope; no deadline or bridge is reset after construction.
+    start, utc = _review_clock(review_start, review_utc)
     adapter = _RealAdapter(config, sdk=sdk)
     lease = LocalClientLease(config.client_id)
     try:
-        start, utc = monotonic_ns(), datetime.now(UTC)
-        baseline = _observe_local(claims, start + config.limits.timeout_ns)
-        baseline.validate(claims)
         scope = _RealScope(
             1,
             PURPOSE,
             attempt,
-            uuid.uuid4().hex,
+            review["approval_id"],
             _scope(config),
             e.Binding(
                 config.account,
@@ -701,34 +991,22 @@ def _run_real_gate(
             issuer.digest(),
             os.getpid(),
             os.getuid(),
+            deployment.digest(),
+            _digest(review),
         )
         scope.validate(adapter, lease)
-        _write_verified(evidence, "intent.json", _intent(scope, claims, baseline))
         try:
-            account = terminal.read(
-                "Confirm exact Paper account (hidden, no credentials): ",
-                secret=True,
-                deadline_ns=scope.expires_ns,
-            )
-            phrase = f"APPROVE ONE REAL PAPER CONFIG READBACK {attempt} {scope.digest()}"
-            answer = terminal.read(
-                "ONE REAL READ-ONLY CONFIG REQUEST; review intent.json. "
-                "No trading authority.\nType exactly:\n" + phrase + "\n> ",
-                secret=False,
-                deadline_ns=scope.expires_ns,
-            )
-            require(
-                account == config.account
-                and answer == phrase
-                and monotonic_ns() < scope.expires_ns,
-                "real_config_operator_approval_missing_or_expired",
-            )
+            baseline.validate(claims)
             claims.validate(datetime.now(UTC))
             lease.check()
             approval_record = {
+                "acquisition_intent": _intent(scope, claims, baseline),
                 "scope_sha256": scope.digest(),
                 "approval_id": scope.approval_id,
-                "approved_at": datetime.now(UTC).isoformat(),
+                "approved_at": approved_at.isoformat(),
+                "approved_ns": approved_ns,
+                "review_intent": review,
+                "reaffirmed_claims_sha256": _digest(claims.content()),
                 "expires_ns": scope.expires_ns,
                 "generation": scope.generation,
                 "lease_epoch": lease.epoch,
@@ -804,7 +1082,8 @@ def main(argv: list[str] | None = None) -> int:
         require(sys.flags.isolated == 1 and sys.platform == "darwin", "isolated_mac_required")
         terminal = OperatorTerminal()
         data = read_preflight(args.preflight)
-        attempt = uuid.uuid4().hex
+        require(args.evidence_dir == Path(issuer.evidence_root), "real_config_evidence_root")
+        attempt = _ACCEPTED_DEPLOYMENT.attempt_id
         evidence = PrivateEvidence(args.evidence_dir, attempt)
         with stage_sdk(args.sdk_source) as sdk:
             result = _run_real_gate(
