@@ -274,43 +274,83 @@ pre-import deployment. It cannot atomically exclude a privileged external file
 change or attest loaded code/dependency binaries. Local lock serialization does
 not authenticate an external authority or create an account-wide Broker fence.
 
-## R1-OPS-01 MEDIUM: legacy operational paths remain outside R1
+## R1-OPS-01 MEDIUM: legacy production socket deactivation
 
-This inherited finding remains **OPEN / external deployment blocker**. Disabling
-R1 does not disable networking throughout this repository. The unchanged public
-`tools/ibkr_handshake_once.py` -> `activation_gate.main` and
-`tools/ibkr_scoped_once.py` -> `scoped_acquisition.main` have their own operational
-operator gates. They can issue `_Activation(test_factory=None)` and construct a
-real socket independently of both R1 globals after their own TTY/preflight/SDK
-checks. They cannot consume R1 approval or issue the R1 config request.
+The local R1-OPS-01 correction removes the legacy real socket constructor from
+`wire_transport._Activation.open_socket`. Independent audit and verification
+results are recorded in the latest `PROGRESS.md` milestone. This closes only the
+supported legacy production socket boundary; it grants no deployment permission.
 
-Independent controls, rerun with only FakeSocket and OS network denial, retain:
+### Complete legacy entrypoint inventory
 
-- Handshake: 127.0.0.1:7497, API hello and Classic startApi 71; OBSERVED.
-- Snapshot: the same endpoint, hello/71, account-summary 62, positions 61 and
-  all-open-orders 16, with subscription cleanup 63/64; SCOPED_SNAPSHOT_COMPLETE.
-  These are read-only queries/subscription cancellations, not cancelOrder.
-- Both report execution_authorized=false with both R1 globals absent. This is
-  real-capable code demonstrated through synthetic transport, not a TWS test.
+| Entry / callable | Route to the disabled boundary |
+| --- | --- |
+| `tools/ibkr_handshake_once.py` (script or imported `main`) | `activation_gate.main` -> `_launch_gate(runner=_run_gate)` -> `_run_gate` -> handshake approval / `PaperHandshakeOnlyAdapter._start_with_approval` -> `_Activation.open_socket` |
+| `python -m alphaforge.ibkr.activation_gate` | Its `__main__` calls the same `main`; importing and calling `main` or `_run_gate` reaches the same boundary. |
+| `tools/ibkr_scoped_once.py` (script or imported `main`) | `scoped_acquisition.main` -> `_launch_gate(runner=_run_from_preflight)` -> `_run_from_preflight` -> `_run_scoped_gate` -> scoped approval / `PaperScopedReadOnlyAdapter._start_with_approval` -> `_Activation.open_socket` |
+| Imported `scoped_acquisition.main`, `_run_from_preflight`, `_run_scoped_gate` | Same activation regardless of launcher filename; the scoped module itself has no `__main__` dispatch. |
+| Shared `_launch_gate` with either legacy runner | Same consumed activation; no alternative launch on failure. |
+| Direct `_Activation(_SEAL, ..., test_factory=None)` and direct wire-adapter handoff | Even a valid evidence hash, matching scope, successful `claim`, and handshake generation cannot bypass the shared rejection. `PaperReadOnlyWireAdapter._start_with_activation` and the internal framed connection reach this same boundary. |
 
-A first-real-R1 deployment must technically restrict network-capable launch to
-one independently accepted immutable bootstrap, deny old-launcher/fallback and
-arbitrary-interpreter entry under that network permission, and separately govern
-other processes/clients. Deleting launcher filenames or merely writing a runbook
-is insufficient: their importable modules and a generic interpreter remain paths.
-The accepted supervisor/OS process policy must make the allowed-entry-point and
-network-permission association enforceable and independently test it. No such
-supervisor policy is installed or certified by this patch.
+Before correction both legacy profiles could construct a real socket independently
+of R1's absent issuer/deployment after their own TTY/SDK/preflight checks. The
+operator gates and evidence/cleanup lifecycle remain intact: they can still prompt
+and persist approval, but production activation now terminates as INCOMPLETE
+before socket construction, connect or any send. Public launchers return failure.
+A future UX change could reject earlier; it is not needed for this boundary fix.
 
-If that external restriction cannot be established, a separate explicitly reviewed
-legacy deactivation is necessary before real deployment. The smallest code option
-is to reject production `_Activation.open_socket` with `_factory is None` for
-legacy handshake/snapshot purposes; real R1 has its distinct override. Its review
-must cover both legacy public launchers, their native SDK verifiers, wire/activation/
-scoped/handshake/lease/cleanup regressions and controlled-factory isolation. That
-would intentionally change legacy operational authorization, so it is identified
-here rather than silently implemented in this HIGH repair. The narrow shared
-context hook in this patch does not claim to close the MEDIUM.
+The existing claim/scope and one-attempt checks execute first. `_opened` is set
+before the new `require(callable(self._factory),
+"legacy_real_activation_disabled")`; rejection consumes the sole attempt. A
+subsequent call rejects reuse even if a factory is replaced. There is no retry,
+reconnect, fallback launcher or permission upgrade. The existing config-purpose
+`config_real_activation_disabled` guard remains. Non-callable factory values also
+fail closed. The legacy branch contains no OS socket constructor.
+
+Explicit controlled factories remain supported by `_controlled_activation`,
+`activation_gate._run_gate(..., _test_socket_factory=...)`, and
+`run_scoped_offline(..., socket_factory=...)`. Factory results still reject socket
+instances. These are trusted test seams, not a sandbox for arbitrary Python:
+a callable could perform side effects before returning or wrap a socket. All
+verification therefore requires effective OS network denial, Python socket/DNS
+audit denial and fictional fixtures. No CLI factory flag or enabling environment
+variable exists. Two remediation-verifier cases now use `run_scoped_offline`
+explicitly rather than replacing the production socket constructor; their evidence
+kind is correctly `controlled_fake_wire`, with existing wire/cleanup assertions.
+
+R1 `config_readback_gate._RealActivation` separately overrides both construction
+and `open_socket`; its authorization/locking/clock/lease/OS checks are unchanged.
+`tools/ibkr_config_once.py` -> `config_readback_gate.main` remains default-disabled
+by `_APPROVED_ISSUER=None` and `_ACCEPTED_DEPLOYMENT=None`. Neither trusted issuer
+nor deployment bootstrap is installed or modified. Memory-only SDK/runtime paths
+and public `connect`/`start_offline` denials provide no alternative authorization.
+
+### Operational limitations and remaining prerequisites
+
+This change disables supported legacy production handoffs, not arbitrary Python,
+third-party SDK use, another interpreter/process, or an accepted future R1 gate.
+A first-real-R1 deployment still requires independently authenticated immutable
+bootstrap acceptance, enforceable OS/supervisor entrypoint and network association,
+control of other clients, operator permission for the single connection, and
+independent Broker identity/read-only facts. No such deployment is accepted here.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**. No orders,
+order cancellations, configuration writes, funding or execution permission is
+introduced. Controlled snapshot cleanup 63/64 remains read-only subscription
+cleanup, not `cancelOrder`; approved fake frames remain hello/71/62/63/61/64/16.
+
+Reproduce the new native regressions with the existing pinned local SDK, isolated
+Python and the verified OS-denial profile (never launch this command unsandboxed):
+
+```text
+/usr/bin/sandbox-exec -f <verified-deny-profile> /usr/bin/env -i \
+  PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 <locked-venv>/bin/python -I \
+  tools/verify_ibkr_legacy_deactivation.py --sdk-source <pinned-source>
+```
+
+This verifier installs Python socket audit denial; the operator must supply the
+OS policy externally. Exact local commands, profile, logs and synthetic canaries
+are retained in `/private/tmp/alphaforge-r1-ops01-verification`. These are local
+review artifacts, not Broker evidence or a deployment approval.
 
 Four trust layers remain separate: (1) software binding and race validation,
 (2) authenticated independent deployment/bootstrap acceptance, (3) operator
