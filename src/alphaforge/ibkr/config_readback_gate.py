@@ -55,7 +55,7 @@ from alphaforge.paper.financial_admission import AdmissionCode as C
 from alphaforge.paper.financial_admission import AdmissionOutcome as O
 from alphaforge.paper.financial_admission import validate_contract
 
-POLICY = "operator_attested_h1_readback_v1"
+POLICY = "single_user_paper_readonly_v1"
 _REAL_SEAL = object()
 _socket_type = (
     socket.socket
@@ -112,6 +112,7 @@ class _AcceptedDeployment:
     expires_at: datetime
     purpose: str = PURPOSE
     revoked: bool = False
+    policy: str = POLICY
 
     def content(self) -> dict:
         validate_contract(self, _AcceptedDeployment)
@@ -123,6 +124,7 @@ class _AcceptedDeployment:
             len(self.attempt_id) == 32
             and all(c in "0123456789abcdef" for c in self.attempt_id)
             and self.purpose == PURPOSE
+            and self.policy == POLICY
             and Path(self.artifact_root).is_absolute()
             and self.accepted_at.tzinfo is UTC
             and self.expires_at.tzinfo is UTC
@@ -139,7 +141,7 @@ class _AcceptedDeployment:
 
 
 # Both trust anchors remain absent. Only a future independently accepted private
-# bootstrap may install them together; no CLI, file, environment or TTY installer.
+# bootstrap may install them together. CLI/env/TTY alone confer no review authority.
 _APPROVED_ISSUER: _ReviewedIssuer | None = None
 _ACCEPTED_DEPLOYMENT: _AcceptedDeployment | None = None
 _CONSUMED_DEPLOYMENTS: set[str] = set()
@@ -223,7 +225,7 @@ class _Claims:
     account: str
     client_id: int
     request_id: int
-    server_version: int
+    server_version: int | None
     sdk_version: str
     timeout_ns: int
     tws_pid: int
@@ -241,6 +243,8 @@ class _Claims:
     historical_state: str
     observed_at: datetime
     resubmission: str
+    localhost_only: str = "UNKNOWN"
+    download_open_orders: str = "UNKNOWN"
 
     def content(self) -> dict:
         validate_contract(self, _Claims)
@@ -267,7 +271,12 @@ class _Claims:
             "real_config_purpose_policy",
         )
         require(
-            self.sdk_version == "1052.1" and 219 <= self.server_version <= 226,
+            self.sdk_version == "1052.1"
+            and (
+                self.server_version is None
+                or type(self.server_version) is int
+                and 219 <= self.server_version <= 226
+            ),
             "real_config_sdk_server",
         )
         require(
@@ -296,6 +305,8 @@ class _Claims:
             and self.readonly_api == "OPERATOR_ATTESTED_ON"
             and self.automatic_binding == "OPERATOR_ATTESTED_OFF"
             and self.resubmission == "OPERATOR_ATTESTED_OFF"
+            and self.localhost_only == "OPERATOR_ATTESTED_ON"
+            and self.download_open_orders == "OPERATOR_ATTESTED_OFF"
             and self.client_id_checked is True
             and self.historical_state == "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
             "real_config_unknown_or_conflicting_claims",
@@ -351,11 +362,20 @@ class _LocalObservation:
     started_at: datetime
     endpoint: str
     observed_at: datetime
+    listener_address: str = "127.0.0.1:7497"
+    listener_family: str = "IPv4"
+    network_isolation: str = "NOT_ESTABLISHED_SINGLE_USER_POLICY"
 
     def content(self) -> dict:
         validate_contract(self, _LocalObservation)
         text(self.executable, 512)
         text(self.endpoint, 64)
+        text(self.listener_address, 64)
+        require(self.listener_family in {"IPv4", "IPv6"}, "real_config_listener_family")
+        require(
+            self.network_isolation == "NOT_ESTABLISHED_SINGLE_USER_POLICY",
+            "real_config_no_os_isolation_claim",
+        )
         require(
             self.observed_at.tzinfo is UTC and self.started_at.tzinfo is UTC, "real_config_os_utc"
         )
@@ -423,19 +443,42 @@ def _observe_local(claims: _Claims, deadline_ns: int) -> _LocalObservation:
             str(claims.tws_pid),
             "-iTCP:7497",
             "-sTCP:LISTEN",
-            "-FpnTf",
+            "-FpnTft",
         ),
         deadline_ns,
     ).splitlines()
     require(
         [line for line in lines if line.startswith("p")] == [f"p{pid}"]
-        and [line for line in lines if line.startswith("n")] == ["n127.0.0.1:7497"]
+        and len([line for line in lines if line.startswith("n")]) == 1
+        and len([line for line in lines if line.startswith("t")]) == 1
         and [line for line in lines if line.startswith("TST=")] == ["TST=LISTEN"]
         and len([line for line in lines if line.startswith("f")]) == 1
-        and all(line.startswith(("p", "n", "T", "f")) for line in lines),
+        and all(line.startswith(("p", "n", "T", "f", "t")) for line in lines),
         "real_config_listener_binding",
     )
-    result = _LocalObservation(pid, uid, process[7], started, "127.0.0.1:7497", datetime.now(UTC))
+    address = next(line[1:] for line in lines if line.startswith("n"))
+    family = next(line[1:] for line in lines if line.startswith("t"))
+    require(
+        (family, address) in {("IPv4", "127.0.0.1:7497"), ("IPv4", "*:7497"), ("IPv6", "*:7497")},
+        "real_config_listener_binding",
+    )
+    # Versioned single-user policy: an observed bind is not an ingress verdict.
+    # Both literal and wildcard listeners require current local-only attestation.
+    # Production callers still pass the independent issuer/deployment checks.
+    require(
+        claims.policy == POLICY and claims.localhost_only == "OPERATOR_ATTESTED_ON",
+        "real_config_listener_policy",
+    )
+    result = _LocalObservation(
+        pid,
+        uid,
+        process[7],
+        started,
+        "127.0.0.1:7497",
+        datetime.now(UTC),
+        address,
+        family,
+    )
     result.validate(claims)
     return result
 
@@ -449,6 +492,9 @@ class _RealScope(ReadbackScope):
     runner_uid: int
     deployment_sha256: str
     review_intent_sha256: str
+
+    def _valid_version_policy(self) -> bool:
+        return self.server_version is None or super()._valid_version_policy()
 
     def content(self) -> dict:
         validate_contract(self, _RealScope)
@@ -470,7 +516,10 @@ class _RealScope(ReadbackScope):
             "real_config_runner_changed",
         )
         return core.content() | {
-            "real_scope_version": 2,
+            "real_scope_version": 4,
+            "trust_policy": POLICY,
+            "os_network_exclusivity": "NOT_CLAIMED",
+            "accepted_server_versions": [219, 226],
             "preflight_sha256": self.preflight_sha256,
             "local_observation_sha256": self.local_observation_sha256,
             "review_sha256": self.review_sha256,
@@ -529,6 +578,7 @@ class _RealActivation(_Activation):
         self._lock = RLock()
         self._approval = self._lease = None
         self._boundary: _RealBoundary | None = None
+        self._negotiated_binding: tuple[str, str, int, int] | None = None
         self._failed = False
 
     @property
@@ -602,6 +652,17 @@ class _RealActivation(_Activation):
         Immutable deployment/code and cooperative revocation remain prerequisites.
         """
         deployment = self._deployment
+        if self._negotiated_binding is not None:
+            require(
+                self._negotiated_binding
+                == (
+                    self.scope.digest(),
+                    self._lease.epoch,
+                    self.scope.generation,
+                    self._boundary.negotiated_version,
+                ),
+                "real_config_negotiation_changed",
+            )
         require(
             not self._failed
             and self._boundary is not None
@@ -751,6 +812,25 @@ class _RealBoundary(_ConfigBoundary):
         )
         self.activation.bind(self.approval, self.lease, self)
 
+    def validated_server_version(self) -> int:
+        """Bind the native hello once, without mutating the approved scope or its clocks."""
+        version = self.negotiated_version
+        require(
+            type(version) is int
+            and 219 <= version <= 226
+            and (self.scope.server_version is None or version == self.scope.server_version),
+            "config_negotiated_version",
+        )
+        binding = (self.scope.digest(), self.lease.epoch, self.scope.generation, version)
+        if self.activation._negotiated_binding is None:
+            require(self._active == "startApi", "real_config_negotiation_order")
+            self.activation._negotiated_binding = binding
+        require(
+            self.activation._negotiated_binding == binding,
+            "real_config_negotiation_changed",
+        )
+        return version
+
     def _check(self) -> None:
         require(
             type(self.activation) is _RealActivation and not self.activation.controlled_test,
@@ -773,6 +853,18 @@ class _RealAdapter(PaperConfigReadbackAdapter):
     _scope_type = _RealScope
     _source_kind = e.SourceKind.BROKER_OBSERVED
     _source_reference = "unverified-real-config-wire"
+
+    def _version_evidence(self) -> dict:
+        binding = getattr(self._activation, "_negotiated_binding", None)
+        return super()._version_evidence() | {
+            "accepted_server_versions": [219, 226],
+            "binding": dict(
+                zip(("scope_sha256", "lease_epoch", "generation", "version"), binding, strict=True)
+            )
+            if binding is not None
+            else None,
+            "provenance": "REAL_WIRE_UNAUTHENTICATED",
+        }
 
     def _activate_approved(self, activation: _RealActivation) -> None:
         require(

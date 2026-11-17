@@ -41,7 +41,12 @@ def main() -> int:
 
         return int(
             pytest.main(
-                ["-q", "-x", str(root / "tests/test_ibkr_config_real_gate.py")],
+                [
+                    "-q",
+                    "-x",
+                    str(root / "tests/test_ibkr_config_real_gate.py"),
+                    str(root / "tests/test_ibkr_first_connect_unblock.py"),
+                ],
                 plugins=[SDKFixtures()],
             )
         )

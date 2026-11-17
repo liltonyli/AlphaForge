@@ -55,6 +55,8 @@ def claims():
         "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
         now - timedelta(seconds=1),
         "OPERATOR_ATTESTED_OFF",
+        "OPERATOR_ATTESTED_ON",
+        "OPERATOR_ATTESTED_OFF",
     )
 
 
@@ -84,6 +86,9 @@ def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch
     "field,value",
     [
         ("purpose", "snapshot"),
+        ("policy", "operator_attested_h1_readback_v1"),
+        ("localhost_only", "UNKNOWN"),
+        ("download_open_orders", "OPERATOR_ATTESTED_ON"),
         ("account", ""),
         ("client_id", 0),
         ("client_id", True),
@@ -137,18 +142,20 @@ def test_fictional_os_probe_parsing_and_listener_binding(claims, monkeypatch):
                     "\\n", "\n"
                 )
             )
-        return f"p{claims.tws_pid}\nf17\nn127.0.0.1:7497\nTST=LISTEN\n"
+        return f"p{claims.tws_pid}\nf17\ntIPv4\nn127.0.0.1:7497\nTST=LISTEN\n"
 
     monkeypatch.setattr(g, "_command", command)
     monkeypatch.setattr(g.sys, "platform", "darwin")
     result = g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
     assert result.pid == claims.tws_pid and result.executable == claims.tws_executable
-    assert commands[1][-1] == "-FpnTf"
+    assert commands[1][-1] == "-FpnTft"
     original = command
     monkeypatch.setattr(
         g,
         "_command",
-        lambda argv, deadline: original(argv, deadline).replace("n127.0.0.1:7497", "n*:7497"),
+        lambda argv, deadline: original(argv, deadline).replace(
+            "n127.0.0.1:7497", "n192.0.2.1:7497"
+        ),
     )
     with pytest.raises(ObservationError, match="listener"):
         g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
@@ -228,6 +235,7 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
         history=False,
         use_issuer=True,
         approval_phrase=None,
+        peer_hook=None,
     ):
         current = replace(claims, **(change or {}))
         root = tmp_path / f"approved-root-{len(roots)}"
@@ -269,6 +277,8 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
             return b"".join(sdk.comm.make_msg_proto(310, p) for p in raw)
 
         peer = FakeSocket(version, reply=reply)
+        if peer_hook is not None:
+            peer_hook(peer)
         peer.fail_close = close_failure
         peers.append(peer)
 
