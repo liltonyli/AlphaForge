@@ -55,7 +55,8 @@ from alphaforge.paper.financial_admission import AdmissionCode as C
 from alphaforge.paper.financial_admission import AdmissionOutcome as O
 from alphaforge.paper.financial_admission import validate_contract
 
-POLICY = "single_user_paper_readonly_v1"
+POLICY = "single_user_paper_readonly_v2"
+ORDER_BINDING_POLICY = "NONZERO_CLIENT_NO_BINDING_REQUESTS_V1"
 _REAL_SEAL = object()
 _socket_type = (
     socket.socket
@@ -113,6 +114,7 @@ class _AcceptedDeployment:
     purpose: str = PURPOSE
     revoked: bool = False
     policy: str = POLICY
+    order_binding_policy: str = ORDER_BINDING_POLICY
 
     def content(self) -> dict:
         validate_contract(self, _AcceptedDeployment)
@@ -125,6 +127,7 @@ class _AcceptedDeployment:
             and all(c in "0123456789abcdef" for c in self.attempt_id)
             and self.purpose == PURPOSE
             and self.policy == POLICY
+            and self.order_binding_policy == ORDER_BINDING_POLICY
             and Path(self.artifact_root).is_absolute()
             and self.accepted_at.tzinfo is UTC
             and self.expires_at.tzinfo is UTC
@@ -238,13 +241,14 @@ class _Claims:
     session_generation: int
     paper_login: str
     readonly_api: str
-    automatic_binding: str
+    order_binding_policy: str
     client_id_checked: bool
     historical_state: str
     observed_at: datetime
     resubmission: str
     localhost_only: str = "UNKNOWN"
     download_open_orders: str = "UNKNOWN"
+    global_binding_state: str = "UNKNOWN"
 
     def content(self) -> dict:
         validate_contract(self, _Claims)
@@ -267,7 +271,7 @@ class _Claims:
     def validate(self, now: datetime) -> CollectorConfig:
         self.content()
         require(
-            self.schema_version == 1 and self.purpose == PURPOSE and self.policy == POLICY,
+            self.schema_version == 2 and self.purpose == PURPOSE and self.policy == POLICY,
             "real_config_purpose_policy",
         )
         require(
@@ -303,7 +307,8 @@ class _Claims:
         require(
             self.paper_login == "OPERATOR_ATTESTED_PAPER"
             and self.readonly_api == "OPERATOR_ATTESTED_ON"
-            and self.automatic_binding == "OPERATOR_ATTESTED_OFF"
+            and self.order_binding_policy == ORDER_BINDING_POLICY
+            and self.global_binding_state == "UNKNOWN"
             and self.resubmission == "OPERATOR_ATTESTED_OFF"
             and self.localhost_only == "OPERATOR_ATTESTED_ON"
             and self.download_open_orders == "OPERATOR_ATTESTED_OFF"
@@ -321,6 +326,10 @@ class _Claims:
         )
 
     def preflight(self, config: CollectorConfig) -> OperatorPreflight:
+        # The legacy internal boolean describes this connection's disabled binding
+        # capability, enforced by the positive client ID and native request allowlist.
+        # It is NOT evidence of global/other-client binding OFF. The versioned
+        # claims and approval scope retain that state as UNKNOWN.
         return OperatorPreflight(
             _scope(config),
             _digest(self.content()),
@@ -516,8 +525,10 @@ class _RealScope(ReadbackScope):
             "real_config_runner_changed",
         )
         return core.content() | {
-            "real_scope_version": 4,
+            "real_scope_version": 5,
             "trust_policy": POLICY,
+            "order_binding_policy": ORDER_BINDING_POLICY,
+            "global_binding_state": "UNKNOWN",
             "os_network_exclusivity": "NOT_CLAIMED",
             "accepted_server_versions": [219, 226],
             "preflight_sha256": self.preflight_sha256,

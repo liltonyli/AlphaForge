@@ -1,5 +1,200 @@
 # Progress
 
+## V2 local Git delivery preparation (2026-11-17)
+
+Owner authorized one local commit only. Verified exactly seven delivery files:
+the six source/test/runbook files are byte-identical to the independent targeted
+acceptance snapshot; this progress file is a separate historical milestone summary
+explicitly outside that software snapshot. All 137 source artifact hashes still
+match the accepted aggregate. No accepted code or runbook was edited for delivery.
+Added-content checks found no private account identifier or credential pattern;
+only the seven explicit source/test/document paths are to be staged. Original
+V1/V2 private manifests, independent decisions and verification logs remain outside
+Git, with no runtime artifact or private record added. Existing test results are
+retained; no tests or independent audits were repeated. A single PR delivery is
+locally prepared, pending separate push/PR authorization and future CI. No remote
+write, V1 installation operation or Broker access is part of this milestone.
+
+## R1 connection-local order-binding contract V2 (2026-11-17)
+
+Implemented the owner's expressly authorized minimum contract correction on
+local branch `fix/r1-connection-binding-contract-v2`, based on merged main
+`8b7212a7744da8686f9d6ed41b35e65de660e0d2`. Preserved all preceding uncommitted
+installation/preflight entries. No push, merge, production installation or new
+module. The intended guarantee is that this R1 connection cannot initiate order
+binding; the prior global automatic-binding OFF assertion had no independent UI
+proof and is not manufactured.
+
+Only two production files change: the real config gate and fixed bootstrap.
+Policy V2, claims schema 2 and real scope 5 bind
+`NONZERO_CLIENT_NO_BINDING_REQUESTS_V1` into claims, accepted deployment and
+approval evidence, while `global_binding_state` is explicitly UNKNOWN. Existing
+positive client-ID validation and strict native request/byte allowlists enforce
+the connection-local property. V1 claims/issuer/deployment/release/attempt policies
+reject; V2 has its own fixed installation path. The internal legacy preflight
+boolean is documented as this connection's disabled binding capability, never
+global OFF proof. Account identity, known-client check, original historical fences,
+one-shot approval, cleanup/retention, Risk/Kill Switch and financial gates remain.
+
+Two existing test files gain policy-version/mutation/old-record rejection,
+native binding-method denial and UNKNOWN-preserving evidence cases. Actual final
+affected verification: **432 passed, 0 failed/skipped, 39.63 seconds**, covering
+test_ibkr_config_real_gate.py, test_ibkr_first_connect_unblock.py,
+test_ibkr_config_readback.py and test_ibkr_config_evidence.py. Synthetic claims,
+pinned SDK/FakeSocket, verified full OS network denial, Python socket denial,
+credential-canary denial and source-write denial were used. Initial pre-collection
+getcwd denial was fixed by permitting the literal working-directory read only.
+First actual run: 431 passed/1 failed; the new old-shape test expected an internal
+error instead of the unchanged sanitized parser error. Corrected only that
+assertion and preserved both logs. Ruff lint/format passed for the four changed
+Python files; git diff --check passed. No full-suite or remote CI claim.
+
+V2 source artifact SHA-256:
+`55c7eb7670b620c4982c6fc7f00e1cb69f049bd0d526069cba9cc78bfeb4a26f`.
+All installed V1 receipt-pinned files were rehashed unchanged. Its image and
+acceptance hashes are not applicable to V2; no new image/manifest, accepted-release,
+review, attempt or real preflight was installed or generated. The old image is
+not automatically disabled by workspace edits and must not be used as a V2
+fallback. See IBKR_SINGLE_USER_READONLY_V2.md for the minimum replacement path.
+
+One targeted independent Astra review of the changed policy concluded **software
+Security Acceptance PASS**, with no new blocking finding. The reviewer separately
+executed **27 passed, 231 deselected, 6.00 seconds** under the same OS/Python network
+denial. The reviewer checked, but did not independently rerun, the full 432-case
+affected selection. The decision binds the six final source/test/runbook hashes
+and source artifact above, not an unbuilt V2 image or installed deployment.
+Report SHA-256:
+`9f75531dfff8b1659ee86fa49545a996ae6f3a336aff9c844bbf01a12dc3037f`.
+Private report, logs, source hashes and handoff:
+`/private/tmp/alphaforge-binding-v2-5ZWYe6kO/`.
+First connection remains NO-GO pending a matching image and acceptance binding,
+custodian-authorized replacement installation, fresh real claims and separate
+one-time network permission. Funding Admission, Paper Execution and Live Trading
+remain NO-GO. No real TWS connection, Broker settings change or order occurred.
+
+## Reopened TWS local metadata confirmation (2026-11-17)
+
+Owner supplied current Paper UI confirmation and TWS PID/listener observations.
+Read-only OS recheck at 2026-11-17T09:47:18Z confirmed PID 5514, UID 501,
+start time Tue Nov 17 01:41:45 2026 local, and executable
+`/Users/tonyli/Applications/Trader Workstation/Trader Workstation.app/Contents/MacOS/JavaApplicationStub`.
+The same PID owns the IPv6 wildcard `*:7497` LISTEN socket. The earlier absent
+process/listener blocker is resolved for this snapshot; identity must be refreshed
+before any short-lived authorization. This is no proof of IPv4 socket reachability
+or network exclusivity; no connection probe occurred.
+
+No established TCP 7497 connection or known API-client process was observed in the
+targeted local inventory. No client-101 lease exists; the retained client-71.lock
+has no observed open holder. Client 101 is a nonzero candidate with no observed
+current local conflict, pending owner confirmation/reservation of known clients.
+Remote availability and other-client history remain unverified. Installed
+Bootstrap/release/review/manifest pins and permissions pass; image remains
+read-only, private/evidence empty, and attempt absent.
+
+Automatic-binding attestation remains UNKNOWN under the unchanged accepted
+contract. The existing allowlist excludes reqOpenOrders/reqAutoOpenOrders but
+does not prove whole-session binding OFF; no claim was weakened or filled.
+Remaining blockers are known-client reservation/history confirmation and
+resolution of that attestation's accepted scope/evidence, followed by separate
+explicit first-connection authorization. No Bootstrap, attempt/preflight,
+Broker socket, settings change, orders, tests or independent re-audit.
+PRECONNECT PREFLIGHT remains BLOCKED; funding/execution/live remain NO-GO.
+
+## Final preflight operator follow-up (2026-11-17)
+
+Operator currently attests Paper session, TWS 10.50.1h, port 7497, Read-Only API
+and localhost-only ON, reconnect resubmission and download-open-orders OFF, and
+Master Client ID blank. These are UI observations, not native API authentication.
+Operator reports no prior real AlphaForge connection/order/binding attempt, but
+other-client inventory/history and automatic-binding OFF remain UNKNOWN.
+
+Read-only OS recheck at 2026-11-17T09:36:46Z still found no local TWS/IB Gateway
+process or TCP 7497 listener/connection. This conflicts with the reported active
+UI and must be reconciled to the same machine/session before activation. No
+client-101 lease exists; client-71.lock has no observed open holder. Neither
+remote client availability nor a complete application/client-ID inventory is
+established; 101 remains PROPOSED / UNVERIFIED.
+
+Existing configuration-readback dispatch permits startApi and reqConfigProtoBuf
+only, plus transport cleanup; operation and outgoing-message checks exclude
+reqOpenOrders and reqAutoOpenOrders. Positive client IDs are enforced. This
+supports no binding request by this accepted entrypoint, not global binding OFF.
+The unchanged accepted claim still requires OPERATOR_ATTESTED_OFF and the original
+review explicitly leaves automatic-binding UNKNOWN to be resolved. Official TWS
+UI documentation describes negative IDs as numbering behavior, not a global
+automatic-binding OFF switch. No such UI switch was identified; no instruction
+to toggle negative IDs or send an API request was given. The scope clarification
+already described in the readiness runbook remains required if attempt-local
+non-binding is to satisfy that claim. PRECONNECT PREFLIGHT remains BLOCKED.
+No tests, new audit, production change, attempt/preflight or Broker access.
+
+## First real connection final preflight (2026-11-17)
+
+**PRECONNECT PREFLIGHT: BLOCKED.** Read-only OS snapshot at approximately
+2026-11-17T09:32:03Z found no TWS/Trader Workstation/IB Gateway process, no prior
+TWS PID 96404, and no TCP 7497 listener or established connection. No Broker
+socket was opened. Current operator confirmation of Paper login, build and API
+settings was requested but not received during this check; earlier observations
+were not reused as current claims. Automatic binding OFF and no unresolved prior
+attempt remain UNKNOWN under the unchanged accepted policy. The negative-order-ID
+setting is not accepted as evidence of binding OFF.
+
+Installed receipt and seven pinned files remain unchanged. All 5,502 mounted
+image entries match the manifest; read-only filesystem, canonical controlling
+paths, ownership and private/trusted-file permissions pass. Private/evidence
+directories remain empty and no attempt or real preflight exists. No client-101
+lease file exists. Existing client-71.lock has no observed open holder; its
+existence is not interpreted as proof of resolved history. Client 101 is only a
+conditional proposal pending operator inventory/reservation and non-Master-ID
+confirmation; no remote availability or global client exclusivity is claimed.
+
+Existing STOP procedure remains available: signal only a future verified
+Bootstrap PID/start identity with SIGTERM, retain all evidence, verify physical
+close/reader stop/lease release, and do not retry, signal TWS or delete leases.
+Exact server version is not required before the authorized handshake; accepted
+219–226 enforcement remains in that attempt. No source change, tests, audit,
+Bootstrap/image-runtime execution, settings change or Broker operation occurred.
+Connection-authorization prerequisites are not yet satisfied. Funding Admission,
+Paper Execution and Live Trading remain NO-GO.
+
+## Single-user read-only file installation (2026-11-17)
+
+**INSTALL PASS**, completed at 2026-11-17T09:26:39.733810Z. The project owner,
+acting as Deployment Custodian, explicitly authenticated the existing independent
+Astra High Security Acceptance PASS and authorized exact local file installation,
+acceptance-record registration, read-only mounting and post-install verification.
+This registers the existing decision; it does not issue a new independent review
+or certify a real Broker connection. No source changes, re-audit or image rebuild.
+
+Installed the accepted bootstrap, original review text, accepted-release record,
+image manifest and durable DMG copy under the fixed current-user
+`~/Library/Application Support/AlphaForge/R1-SingleUser-V1` directory. The original
+review text was preserved byte-for-byte. The retained acceptance summary binds
+audited commit `0d48a514b1fb3f209b11615b2a7861f1672970b0`; the prior preparation
+verified the production artifact matches merged main
+`8b7212a7744da8686f9d6ed41b35e65de660e0d2`.
+
+Actual installation verification matched all 5,502 mounted manifest entries,
+137 source artifact files, Python executable and 235 SDK source files plus setup.
+UDRO format, exact image source/mountpoint and filesystem read-only state passed.
+Trusted installed files are owner-held 0400 regular single-link files; private
+directories are 0700, and controlling ancestors passed canonical-path, ownership
+and non-group/other-writable checks. The mounted image remains read-only.
+`private/` and `evidence/` are empty; no attempt or real preflight was created.
+Neither Bootstrap nor the image interpreter/SDK was executed. No TWS connection,
+Broker read, settings change, order or cancellation occurred.
+
+Private verification receipt: fixed installation `custody/install-verification.json`.
+Administrative verification and mount logs are retained at
+`/private/tmp/alphaforge-install-approved-8XpQkb7Y`. Rollback is normal detachment
+of this exact mount followed by preservation of the installation and records;
+no forced detach, evidence deletion or automatic retry is authorized.
+
+First real read-only connection remains NO-GO pending fresh real preflight,
+client-ID/process/session/settings/history checks, separate explicit connection
+authorization, a unique short-lived attempt and the original TTY approval.
+Funding Admission, Paper Execution and Live Trading remain NO-GO.
+
 ## PR #70 Linux synthetic-fixture correction (2026-11-17)
 
 Read actual CI #128 logs: three listener cases and two simulated Bootstrap

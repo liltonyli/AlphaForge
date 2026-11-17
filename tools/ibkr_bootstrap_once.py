@@ -17,11 +17,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-POLICY = "single_user_paper_readonly_v1"
+POLICY = "single_user_paper_readonly_v2"
 # System account database, never caller-controlled HOME or an argv/env override.
 INSTALL = (
     Path(pwd.getpwuid(os.getuid()).pw_dir)
-    / "Library/Application Support/AlphaForge/R1-SingleUser-V1"
+    / "Library/Application Support/AlphaForge/R1-SingleUser-V2"
 )
 IMAGE = INSTALL / "image"
 RELEASE_FIELDS = {
