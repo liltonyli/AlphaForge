@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -518,6 +520,7 @@ class _RealActivation(_Activation):
         )
         require(type(evidence) is PrivateEvidence, "real_config_evidence_handoff")
         self.issuer, self.claims, self.baseline, self.scope = issuer, claims, baseline, scope
+        self._deployment = _ACCEPTED_DEPLOYMENT
         self.evidence = evidence
         self.approval_record = json.loads(json.dumps(approval_record))
         self._scope, self._purpose, self._generation = _scope(config), PURPOSE, scope.generation
@@ -547,21 +550,102 @@ class _RealActivation(_Activation):
         self._boundary = boundary
         self.check_authorization()
 
+    def _authorization_failed(self, exc: BaseException) -> None:
+        self._failed = True  # Clock recovery never rearms a rejected handoff.
+        if self._boundary is not None:
+            self._boundary.fail("real_config_authorization_rejected")
+            # Only fixed local findings enter public/persisted diagnostics.
+            if type(exc) is ObservationError and str(exc) in {
+                "config_utc_expired_or_clock",
+                "config_clock_divergence",
+                "handshake_approval_expired_or_clock",
+                "real_config_deployment_not_accepted",
+                "real_config_deployment_changed",
+                "real_config_deployment_busy",
+            }:
+                self._boundary.fail(str(exc))
+
     def check_authorization(self) -> None:
         try:
             self._check_authorization()
         except BaseException as exc:
-            self._failed = True  # Clock recovery never rearms a rejected handoff.
-            if self._boundary is not None:
-                self._boundary.fail("real_config_authorization_rejected")
-                # Only fixed local findings enter public/persisted diagnostics.
-                if type(exc) is ObservationError and str(exc) in {
-                    "config_utc_expired_or_clock",
-                    "config_clock_divergence",
-                    "handshake_approval_expired_or_clock",
-                }:
-                    self._boundary.fail(str(exc))
+            self._authorization_failed(exc)
             raise
+
+    @contextmanager
+    def authorized_io(self) -> Iterator[None]:
+        # Evidence/artifact/lease I/O stays outside the deployment mutex. A
+        # cooperating revoker can establish revocation while those reads block.
+        self.check_authorization()
+        # Never wait behind a stalled revoker or silently consume extra time.
+        if not _DEPLOYMENT_LOCK.acquire(blocking=False):
+            exc = ObservationError("real_config_deployment_busy")
+            self._authorization_failed(exc)
+            raise exc
+        try:
+            try:
+                self._final_authorization()
+            except BaseException as exc:
+                self._authorization_failed(exc)
+                raise
+            # The trusted bootstrap MUST use this same lock for local revocation.
+            # No external-source/socket atomicity or future-clock guarantee.
+            yield
+        finally:
+            _DEPLOYMENT_LOCK.release()
+
+    def _final_authorization(self) -> None:
+        """No filesystem/probe/lease I/O after this final in-memory decision.
+
+        Recheck after the full binding check (which itself reads the lease), and
+        again under the existing deployment lock immediately around each action.
+        Immutable deployment/code and cooperative revocation remain prerequisites.
+        """
+        deployment = self._deployment
+        require(
+            not self._failed
+            and self._boundary is not None
+            and not self._boundary.violated
+            and not self._boundary.closing
+            and not self._boundary.closed
+            and self._boundary.activation is self
+            and self._boundary.scope is self.scope
+            and self._boundary.approval is self._approval
+            and self._boundary.lease is self._lease
+            and self._approval._used
+            and self._lease._fd is not None
+            and self._lease.epoch == self.scope.binding.lease_epoch
+            and self.scope.digest() == self._approval._purpose_scope_sha256,
+            "real_config_authorization_terminal",
+        )
+        require(
+            deployment is _ACCEPTED_DEPLOYMENT
+            and self.issuer is _APPROVED_ISSUER
+            and deployment.digest() == self.scope.deployment_sha256
+            and deployment.issuer_sha256 == self.issuer.digest() == self.scope.review_sha256
+            and deployment.purpose == self._purpose == self.scope.purpose == PURPOSE,
+            "real_config_deployment_changed",
+        )
+        now, now_ns = datetime.now(UTC), monotonic_ns()
+        require(
+            deployment is _ACCEPTED_DEPLOYMENT
+            and self.issuer is _APPROVED_ISSUER
+            and not deployment.revoked
+            and deployment.accepted_at <= now < deployment.expires_at,
+            "real_config_deployment_not_accepted",
+        )
+        require(self.scope.issued_at <= now < self.scope.expires_at, "config_utc_expired_or_clock")
+        require(
+            self.scope.issued_ns <= now_ns < self.scope.expires_ns,
+            "handshake_approval_expired_or_clock",
+        )
+        require(
+            abs(
+                (now - self.scope.issued_at).total_seconds() - (now_ns - self.scope.issued_ns) / 1e9
+            )
+            <= 0.25,
+            "config_clock_divergence",
+        )
 
     def _check_authorization(self) -> None:
         require(
@@ -623,10 +707,15 @@ class _RealActivation(_Activation):
         )
         self.claims.validate(claim_now)
         self._approval._check(self._lease, monotonic_ns())
+        # Artifact correspondence must also survive the preceding evidence work.
+        _reviewed(self.issuer)
         # Reuse the COMPLETE binding/dual-clock guard with fresh samples, after
         # evidence/OS work and before construction, connect or each socket send.
         # Its strict UTC/monotonic expiry is never extended by the 250 ms skew.
         self._boundary._check_binding()
+        # Its final lease check can block: deployment and acquisition lifetime
+        # must both still hold after it returns, not merely before evidence I/O.
+        self._final_authorization()
 
     def verify_local(self) -> None:
         _reviewed(self.issuer)
@@ -645,8 +734,8 @@ class _RealActivation(_Activation):
             self._opened = True  # Every failure consumes the sole construction attempt.
         self.check_authorization()
         self.verify_local()
-        self.check_authorization()  # Recheck expiry/revocation AFTER bounded OS probes.
-        return _socket_type(socket.AF_INET, socket.SOCK_STREAM)
+        with self.authorized_io():  # Fresh full check after probes, then locked final check.
+            return _socket_type(socket.AF_INET, socket.SOCK_STREAM)
 
 
 class _RealApproval(_HandshakeApproval):

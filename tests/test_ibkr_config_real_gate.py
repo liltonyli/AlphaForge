@@ -1606,3 +1606,338 @@ def test_original_review_tamper_before_final_approval_blocks(real_run):
     r = real_run.run(write_hook=tamper)
     assert isinstance(r.error, ObservationError) and r.adapter is None
     assert not real_run.construction
+
+
+@pytest.fixture
+def network_checkpoint(real_run, monkeypatch):
+    """Arm after timeout/probe work, before the final check for a fake action."""
+    state = SimpleNamespace(pending=None, calls=[], probes=0, inject=None, injected=False)
+    verify_local = g._RealActivation.verify_local
+    verify_evidence = g._verify_persisted
+
+    def local(activation):
+        verify_local(activation)
+        state.probes += 1
+        if state.probes == 1:
+            state.pending = "construct"
+
+    def evidence(store, name, value):
+        result = verify_evidence(store, name, value)
+        if name == "intent.json" and state.inject and not state.injected:
+            state.inject()
+        return result
+
+    def start(adapter, approval, scope, lease):
+        state.adapter, state.scope, state.lease = adapter, scope, lease
+        construct = g._socket_type
+
+        def constructor(*args):
+            state.calls.append("construct")
+            state.pending = None
+            peer = construct(*args)
+            peer.short = 65536
+            timeout, connect, send = peer.settimeout, peer.connect, peer.send
+
+            def settimeout(value):
+                timeout(value)
+                if peer.endpoint is None:
+                    state.pending = "connect"
+                else:
+                    records = adapter._port.trace.records
+                    if records and records[-1].direction == "write_begin":
+                        state.pending = records[-1].operation
+
+            def connected(endpoint):
+                state.calls.append("connect")
+                state.pending = None
+                return connect(endpoint)
+
+            def sent(data):
+                state.calls.append(state.pending)
+                state.pending = None
+                return send(data)
+
+            peer.settimeout, peer.connect, peer.send = settimeout, connected, sent
+            return peer
+
+        monkeypatch.setattr(g, "_socket_type", constructor)
+        return approval, scope
+
+    monkeypatch.setattr(g._RealActivation, "verify_local", local)
+    monkeypatch.setattr(g, "_verify_persisted", evidence)
+    real_run.state.start_hook = start
+    return state
+
+
+@pytest.mark.parametrize(
+    "event", ["construct", "connect", "api_hello", "startApi", "reqConfigProtoBuf"]
+)
+@pytest.mark.parametrize("change", ["revoke", "expire"])
+def test_r1_aud01_evidence_race_never_executes_next_action(
+    real_run, network_checkpoint, monkeypatch, event, change
+):
+    state = network_checkpoint
+    if change == "expire":
+        real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+            g,
+            "_ACCEPTED_DEPLOYMENT",
+            replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+        )
+
+    def invalidate():
+        if state.pending != event:
+            return
+        state.injected = True
+        state.before = list(state.calls)
+        current = g._ACCEPTED_DEPLOYMENT
+        if change == "revoke":
+            with g._DEPLOYMENT_LOCK:
+                monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+        else:
+            assert state.scope.issued_at < current.expires_at < state.scope.expires_at
+            monkeypatch.setattr(g, "datetime", SimpleNamespace(now=lambda tz: current.expires_at))
+
+    state.inject = invalidate
+    r = real_run.run()
+    assert state.injected and state.calls == state.before
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter._activation._failed and r.adapter.test_receipt._used
+    assert all(r.public[name] is False for name in _FLAGS)
+    for _ in range(2):
+        with pytest.raises(ObservationError, match="authorization_terminal"):
+            r.adapter._activation.check_authorization()
+    with pytest.raises(ObservationError, match="reused"):
+        r.adapter.test_receipt._claim(
+            r.adapter._config,
+            r.adapter.generation,
+            time.monotonic_ns(),
+            purpose=g.PURPOSE,
+            purpose_scope_sha256=r.adapter.test_scope.digest(),
+        )
+    assert state.calls == state.before
+
+
+@pytest.mark.parametrize(
+    "change", ["revoke", "deployment_expiry", "acquisition_expiry", "monotonic_expiry"]
+)
+def test_r1_aud01_final_lease_work_cannot_leave_stale_authorization(
+    real_run, network_checkpoint, monkeypatch, change
+):
+    state = network_checkpoint
+    original = readback._ConfigBoundary._check_binding
+    if change in {"revoke", "deployment_expiry"}:
+        real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+            g,
+            "_ACCEPTED_DEPLOYMENT",
+            replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+        )
+
+    def final_binding(boundary):
+        original(boundary)  # Includes the last lease filesystem checks.
+        if state.pending != "construct" or state.injected:
+            return
+        state.injected = True
+        current = g._ACCEPTED_DEPLOYMENT
+        if change == "revoke":
+            monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+        elif change == "monotonic_expiry":
+            monkeypatch.setattr(g, "monotonic_ns", lambda: state.scope.expires_ns)
+        else:
+            utc = current.expires_at if change == "deployment_expiry" else state.scope.expires_at
+            monkeypatch.setattr(g, "datetime", SimpleNamespace(now=lambda tz: utc))
+
+    monkeypatch.setattr(readback._ConfigBoundary, "_check_binding", final_binding)
+    r = real_run.run()
+    assert state.injected and not state.calls and not real_run.construction
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.adapter._activation._failed
+
+    if change == "acquisition_expiry":
+        assert "config_utc_expired_or_clock" in r.public["problems"]
+    if change == "monotonic_expiry":
+        assert "handshake_approval_expired_or_clock" in r.public["problems"]
+
+
+@pytest.mark.parametrize("case", ["read_failure", "artifact_changed"])
+def test_r1_aud01_evidence_failure_or_artifact_change_stops_next_action(
+    real_run, network_checkpoint, monkeypatch, case
+):
+    state = network_checkpoint
+
+    def inject():
+        if state.pending != "reqConfigProtoBuf":
+            return
+        state.injected = True
+        state.before = list(state.calls)
+        if case == "read_failure":
+            raise OSError("Fictional evidence read failure")
+        monkeypatch.setattr(g, "_artifact_digest", lambda: "0" * 64)
+
+    state.inject = inject
+    r = real_run.run()
+    assert state.injected and state.calls == state.before
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert [code for code, _ in r.peer.frames] == ["hello", 271]
+
+
+def test_r1_aud01_cooperating_revocation_can_complete_during_evidence_read(
+    real_run, network_checkpoint
+):
+    from threading import Event, Thread
+
+    state = network_checkpoint
+    applied = Event()
+
+    def revoke():
+        with g._DEPLOYMENT_LOCK:
+            g._ACCEPTED_DEPLOYMENT = replace(g._ACCEPTED_DEPLOYMENT, revoked=True)
+            applied.set()
+
+    def inject():
+        if state.pending != "construct":
+            return
+        state.injected = True
+        worker = Thread(target=revoke)
+        worker.start()
+        worker.join(timeout=1)
+        assert not worker.is_alive() and applied.is_set()
+
+    state.inject = inject
+    r = real_run.run()
+    assert state.injected and applied.is_set() and not state.calls
+    assert r.error is None and not r.public["acquisition_complete"]
+
+
+def test_r1_aud01_local_revocation_serializes_with_in_progress_syscall(real_run, monkeypatch):
+    from threading import Event, Thread
+
+    entered, attempted, applied = Event(), Event(), Event()
+    results = []
+    workers = []
+    original_check = g._RealActivation.check_authorization
+
+    def revoke():
+        acquired = g._DEPLOYMENT_LOCK.acquire(blocking=False)
+        results.append(acquired)
+        if acquired:
+            g._DEPLOYMENT_LOCK.release()
+        attempted.set()
+        with g._DEPLOYMENT_LOCK:
+            g._ACCEPTED_DEPLOYMENT = replace(g._ACCEPTED_DEPLOYMENT, revoked=True)
+            applied.set()
+
+    def check(activation):
+        if entered.is_set():
+            assert applied.wait(1)  # Outside the guard: let queued revocation complete.
+        return original_check(activation)
+
+    def start(adapter, approval, scope, lease):
+        constructor = g._socket_type
+
+        def construct(*args):
+            peer = constructor(*args)
+            connect = peer.connect
+
+            def connected(endpoint):
+                entered.set()
+                worker = Thread(target=revoke)
+                workers.append(worker)
+                worker.start()
+                assert attempted.wait(1)
+                assert results == [False] and not applied.is_set()
+                return connect(endpoint)  # Already executing; no cancellation claim.
+
+            peer.connect = connected
+            return peer
+
+        monkeypatch.setattr(g, "_socket_type", construct)
+        return approval, scope
+
+    monkeypatch.setattr(g._RealActivation, "check_authorization", check)
+    real_run.state.start_hook = start
+    r = real_run.run()
+    for worker in workers:
+        worker.join(timeout=1)
+        assert not worker.is_alive()
+    assert entered.is_set() and applied.is_set() and results == [False]
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert r.peer.endpoint == ("127.0.0.1", 7497) and not r.peer.frames
+    assert r.public["transport_closed"] and r.public["lease_released"]
+
+
+@pytest.mark.parametrize("change", ["revoke", "expire"])
+@pytest.mark.parametrize("close_failure", [False, True])
+def test_r1_aud01_partial_send_preserves_uncertainty_and_stops_continuation(
+    real_run, monkeypatch, change, close_failure
+):
+    calls = []
+    real_run.state.deployment_hook = lambda issuer, deployment: monkeypatch.setattr(
+        g,
+        "_ACCEPTED_DEPLOYMENT",
+        replace(deployment, expires_at=datetime.now(UTC) + timedelta(seconds=1)),
+    )
+
+    def start(adapter):
+        peer = real_run.construction[-1]
+        send = peer.send
+
+        def partial(data):
+            calls.append(len(data))
+            written = send(data[:2])  # Bytes may already have left before invalidation.
+            current = g._ACCEPTED_DEPLOYMENT
+            if change == "revoke":
+                with g._DEPLOYMENT_LOCK:
+                    monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", replace(current, revoked=True))
+            else:
+                monkeypatch.setattr(
+                    g, "datetime", SimpleNamespace(now=lambda tz: current.expires_at)
+                )
+            return written
+
+        peer.send = partial
+
+    real_run.state.after_start = start
+    r = real_run.run(close_failure=close_failure)
+    assert r.error is None and not r.public["acquisition_complete"]
+    assert len(calls) == 1 and len(r.peer.received) == 2
+    assert [code for code, _ in r.peer.frames] == ["hello", 271]
+    receipt = r.adapter._port.connection.writes["reqConfigProtoBuf"]
+    assert receipt.completed_record is None
+    assert r.public["transport_closed"] is not close_failure
+    assert r.public["lease_released"] is not close_failure
+    assert (r.adapter in _RETAINED) is close_failure
+
+
+def test_r1_aud01_busy_revoker_denies_without_wait_or_retry(real_run, network_checkpoint):
+    from threading import Event, Thread
+
+    state = network_checkpoint
+    held, release = Event(), Event()
+    workers = []
+
+    def hold():
+        with g._DEPLOYMENT_LOCK:
+            held.set()
+            release.wait(2)
+
+    def inject():
+        if state.pending != "construct":
+            return
+        state.injected = True
+        worker = Thread(target=hold)
+        workers.append(worker)
+        worker.start()
+        assert held.wait(1)
+
+    state.inject = inject
+    try:
+        r = real_run.run()
+        assert state.injected and held.is_set() and not release.is_set()
+        assert r.error is None and not r.public["acquisition_complete"]
+        assert "real_config_deployment_busy" in r.public["problems"]
+        assert not state.calls and not real_run.construction
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=1)
+            assert not worker.is_alive()

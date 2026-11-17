@@ -343,6 +343,13 @@ does not extend either expiry or permit UTC before issuance. Current receipt,
 boundary, scope and lease identities must match, with no latched boundary failure.
 The same real-activation guard runs immediately before `socket.connect` and each
 `socket.send`, including API hello, bootstrap, config and short-write continuation.
+R1-AUD-01 additionally revalidates deployment/artifact correspondence after evidence
+reads and both deployment/acquisition lifetimes after the final lease work. The
+R1-specific `authorized_io` context repeats the no-filesystem final check under
+the existing deployment lock around each actual constructor/connect/send. Local
+revokers must use the same lock; contention fails closed without waiting. See the
+R1 document for exact ordering, syscall/partial-write limits and the still-open
+legacy launcher operational restriction.
 Legacy Handshake/Snapshot/controlled profiles retain their existing guards and
 permissions; the shared transport's additional activation hook grants no authority.
 Authorization failure latches the handoff and records fixed diagnostic codes;

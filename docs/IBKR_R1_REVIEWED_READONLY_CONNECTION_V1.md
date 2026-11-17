@@ -1,6 +1,9 @@
 # R1 reviewed read-only connection preparation
 
-Status: local implementation, pending independent Astra High audit. Neither a
+Status: R1-AUD-01 HIGH remediation, pending independent Astra High targeted re-audit.
+The independent audit rejected `b2679a38ea1f621a0bf348bc20e4d0128c1dcd1c`:
+Security Acceptance FAIL, PR DELIVERY NO-GO. This history is preserved; developer
+remediation is not independent acceptance. Neither a
 reviewed issuer nor an accepted deployment is installed. No real connection is
 authorized by this patch. Funding Admission, Paper Execution and Live Trading
 remain **NO-GO**. This is Phase 1, zero-spend offline development.
@@ -25,7 +28,9 @@ M5 reconciliation and M6 recovery contracts. Their diagnostic results cannot
 supply authentication, funding, execution, SELL, inventory credit, reservation
 release or recovery authority. Existing Socket, official SDK staging, bootstrap,
 callback correspondence, lease and original evidence publication are reused.
-Only the existing real gate, its direct tests and documentation change.
+The original R1 changed only the existing real gate, its direct tests and
+documentation. R1-AUD-01 additionally requires the narrow shared transport
+authorization context described below; no legacy authorization policy changes.
 
 ## Deployment acceptance boundary
 
@@ -93,6 +98,12 @@ made.
 
 Removing either installed binding, marking the accepted record revoked, changing
 its contents or allowing it to expire rejects subsequent authorization checks.
+Cooperating local installation/revocation must acquire the gate's existing
+`_DEPLOYMENT_LOCK` and replace or clear the immutable binding while holding it.
+The lock may protect only the short local state update: the revoker must not wait
+for a socket, adapter, lease or callback while holding it. The R1 action guard
+acquires it nonblocking and fails terminally on contention; it never waits,
+retries or extends an acquisition deadline. See the ordering and limitations below.
 Revocation must reach the current process; changing a separate document alone is
 not a revocation signal. No public runtime revocation API is added. The custodian
 must retain evidence and stop the process if live revocation cannot be delivered.
@@ -136,9 +147,11 @@ independent decision and preserved history; this patch provides no waiver.
 Both phases use strict UTC and monotonic bounds and at most 250 ms elapsed-clock
 agreement. This tolerance does not extend either deadline. A new scope cannot be
 issued after review expiry, and approval cannot extend a consumed scope. H1-RG-01
-retains the final strictly valid monotonic relation sample immediately before
-socket construction/connect/every send, including short-write continuation.
-Authorization failure is terminal; clock recovery does not rearm it.
+retains its strictly valid monotonic relation sample and complete binding guard.
+R1-AUD-01 adds a final no-filesystem deployment/acquisition check after that guard's
+lease reads, then repeats the final decision under the deployment lock around
+construction/connect/every send, including short-write continuation. Authorization
+failure is terminal; clock recovery does not rearm it.
 
 Connect remains at most two seconds, reader join at most 200 ms and physical
 cleanup allowance 250 ms. Each local command remains bounded by one second and
@@ -196,3 +209,113 @@ separation, H1-RB-01 loss handling and H1-RG-01 final-sample protection. The art
 is ready for review only after local verification; real activation remains blocked
 by independent acceptance, post-merge CI evidence, private bootstrap acceptance,
 current real prerequisites and separate authorization.
+
+
+## R1-AUD-01 HIGH: final authorization after evidence and lease work
+
+The rejected implementation validated deployment identity/revocation/expiry at
+the beginning of `_check_authorization`, then read the evidence directory and
+approval/intent files. Its final H1-RG-01 guard checked the acquisition lifetime,
+not the independent deployment lifetime. An expired/revoked deployment could
+therefore still construct, connect or send while the acquisition receipt remained
+valid. Subsequent failure/cleanup did not recall that action.
+
+The original independent scripts, report, logs and synthetic regular evidence
+files are preserved byte-for-byte under
+`/private/tmp/alphaforge-r1-aud01-remediation/original/`; original FIFO/symlink
+metadata is recorded without reading FIFOs. Originals remain untouched in
+`/private/tmp/alphaforge-r1-independent-audit`. On the rejected HEAD, all ten
+original assertions failed: expiry and revocation at construction, connect, API
+hello, startApi and config request. The unchanged assertions pass after the fix.
+Final verification counts and failure history are recorded in PROGRESS.md.
+
+The existing real activation now applies this ordering at every protected action:
+
+1. Preserve initial issuer/artifact/scope, terminal-state and evidence-root checks.
+   Revalidate original approval/intent bytes, scope digest, operator receipt,
+   account/session/clientId/generation and claims. Construction retains the fresh
+   local process probe and consumed one-construction marker.
+2. Validate fresh claims and the lease/receipt, then re-run `_reviewed` AFTER
+   evidence work to verify the accepted artifact and installed binding again.
+3. Run the unchanged complete `_ConfigBoundary._check_binding`, including all
+   lease filesystem checks and H1-RG-01's strict final relation sample.
+4. Run `_final_authorization`: no filesystem, process probe or lease I/O. Require
+   the original installed deployment object and issuer, unchanged scope-bound
+   deployment/issuer digests and purpose, exact scope/approval/lease associations,
+   consumed receipt, terminal-state guards and fresh strict deployment UTC plus
+   acquisition UTC/monotonic intervals and <=250 ms clock agreement.
+5. `authorized_io` acquires the existing deployment lock **nonblocking**, repeats
+   step 4 with fresh samples, and holds the lock across exactly the constructor,
+   connect or individual send call. Release in `finally`, even on a syscall error.
+   The full evidence/artifact/lease I/O occurs outside this lock, so a cooperating
+   revoker can establish revocation while those reads are in progress. Failure or
+   contention latches authorization rejection, grants no retry and leaves normal
+   physical cleanup and existing failure fencing in charge.
+
+The minimal shared dependency is `wire_transport._Activation.authorized_io` and
+the two connect/send call sites. Those sites own the actual syscalls and previously
+separated the authorization return from the action without any revocation lock.
+The base context calls the SAME original `check_authorization` hook once and adds
+no legacy policy, permission or lock. Only the real R1 override holds the existing
+R1 deployment lock. Socket implementation, SDK encoder/decoder, request allowlist,
+write evidence/ordering, native callbacks and cleanup bounds are unchanged.
+
+| Timing situation | Guarantee and limitation |
+| --- | --- |
+| A: installed invalidation/expiry is established during evidence/artifact/lease work, before the final action decision | Reject the next action; all ten original probes and final-binding probes cover this. Exact scope/receipt checks remain in force. |
+| A: cooperating local revoker applies the change before the action obtains the deployment lock | The final locked check observes the changed/absent/revoked binding and rejects. If the revoker still holds the lock, fail closed without waiting. |
+| B: action already holds the lock and enters the syscall while a cooperating revoker requests the lock | The current operation precedes establishment of that local revocation. The revoker applies it after release; later actions must fail. Request time is not falsely called applied-revocation time. |
+| B: wall-clock expiry after the last sample, including the scheduling gap or during a blocking syscall | No future-clock/OS atomicity claim. Already-started work may finish or be uncertain; subsequent authorization must fail. Tests never infer no transmission from a later failure. |
+| B: external authority changes without delivering it through the accepted local mechanism, or trusted Python ignores the lock | Not atomically enforced by this gate. No cross-process/distributed revocation guarantee; accepted bootstrap and delivery/stop procedure remain prerequisites. |
+| C: a prefix was transmitted before invalidation | Preserve partial-write/unknown-remote-effect evidence; no next write, reconnect, renewed approval or retry. Failed physical/reader/lease cleanup retains the existing fence. |
+
+Artifact hashing establishes source correspondence under the required immutable
+pre-import deployment. It cannot atomically exclude a privileged external file
+change or attest loaded code/dependency binaries. Local lock serialization does
+not authenticate an external authority or create an account-wide Broker fence.
+
+## R1-OPS-01 MEDIUM: legacy operational paths remain outside R1
+
+This inherited finding remains **OPEN / external deployment blocker**. Disabling
+R1 does not disable networking throughout this repository. The unchanged public
+`tools/ibkr_handshake_once.py` -> `activation_gate.main` and
+`tools/ibkr_scoped_once.py` -> `scoped_acquisition.main` have their own operational
+operator gates. They can issue `_Activation(test_factory=None)` and construct a
+real socket independently of both R1 globals after their own TTY/preflight/SDK
+checks. They cannot consume R1 approval or issue the R1 config request.
+
+Independent controls, rerun with only FakeSocket and OS network denial, retain:
+
+- Handshake: 127.0.0.1:7497, API hello and Classic startApi 71; OBSERVED.
+- Snapshot: the same endpoint, hello/71, account-summary 62, positions 61 and
+  all-open-orders 16, with subscription cleanup 63/64; SCOPED_SNAPSHOT_COMPLETE.
+  These are read-only queries/subscription cancellations, not cancelOrder.
+- Both report execution_authorized=false with both R1 globals absent. This is
+  real-capable code demonstrated through synthetic transport, not a TWS test.
+
+A first-real-R1 deployment must technically restrict network-capable launch to
+one independently accepted immutable bootstrap, deny old-launcher/fallback and
+arbitrary-interpreter entry under that network permission, and separately govern
+other processes/clients. Deleting launcher filenames or merely writing a runbook
+is insufficient: their importable modules and a generic interpreter remain paths.
+The accepted supervisor/OS process policy must make the allowed-entry-point and
+network-permission association enforceable and independently test it. No such
+supervisor policy is installed or certified by this patch.
+
+If that external restriction cannot be established, a separate explicitly reviewed
+legacy deactivation is necessary before real deployment. The smallest code option
+is to reject production `_Activation.open_socket` with `_factory is None` for
+legacy handshake/snapshot purposes; real R1 has its distinct override. Its review
+must cover both legacy public launchers, their native SDK verifiers, wire/activation/
+scoped/handshake/lease/cleanup regressions and controlled-factory isolation. That
+would intentionally change legacy operational authorization, so it is identified
+here rather than silently implemented in this HIGH repair. The narrow shared
+context hook in this patch does not claim to close the MEDIUM.
+
+Four trust layers remain separate: (1) software binding and race validation,
+(2) authenticated independent deployment/bootstrap acceptance, (3) operator
+permission for one actual TWS connection, and (4) independent Broker identity
+facts. Synthetic tests establish only software behavior for layer 1. Reviewer
+names, hashes, local records and the mutex establish none of layers 2–4. Both
+real trust anchors remain None, no self-approval is installed, and all operational,
+funding/execution/Live gates remain NO-GO pending their separate prerequisites.

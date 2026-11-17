@@ -1,5 +1,126 @@
 # Progress
 
+## R1-AUD-01 HIGH targeted remediation (2026-11-16)
+
+Independent audit rejected `b2679a38ea1f621a0bf348bc20e4d0128c1dcd1c` with
+**Security Acceptance FAIL / PR DELIVERY NO-GO**. R1-AUD-01 HIGH remains pending
+independent targeted re-audit; developer fixes do not close an independent finding.
+Base remains `0c92e3aea520b591f75f0758a39d4dfd800c760f`. Before modification,
+verified exact rejected HEAD, parent/Base, clean existing worktree and branch
+`fix/ibkr-reviewed-readonly-connection-gate-v1`. No new branch, reset, rebase,
+force push, remote write or change to main was performed.
+
+Read the original independent REPORT.md, manifest, scripts and logs in
+`/private/tmp/alphaforge-r1-independent-audit`. Preserved and hash-verified all
+3,235 regular files in `/private/tmp/alphaforge-r1-aud01-remediation/original/`,
+including original failed reproductions and synthetic evidence; recorded 448
+special entries as metadata without reading FIFOs. The initial general archive
+copy stopped on FIFO fixtures (exit 1), and a premature pre-test invocation exited
+65 before its profile existed; neither was a test run. Corrected preservation to
+regular-byte copies plus special-file metadata. No original auditor assertion,
+script, log or fixture was modified.
+
+On the unchanged rejected HEAD, the original ten auditor cases produced **10
+failed**, exit 1, 6.02s (`before.log`). All five target checkpoints were reached
+for both expiry and revocation. The forbidden actions were constructor, connect,
+hello send, startApi send and config send respectively; config cases retained
+complete fake frames [hello,271,308]. Later acquisition failure did not recall
+these actions. Expiry cases use actual wall-clock passage, not simulated expiry.
+
+Root cause: `_check_authorization` checked deployment authority before directory
+and evidence validation. Its final H1-RG-01 binding check enforced the acquisition
+receipt, not deployment validity. Revocation/expiry during slow work therefore
+left a stale authorization for the next action. The targeted fix preserves the
+issuer, two-phase timing, SDK/native/Socket/H1/evidence architecture and adds:
+
+- A second exact artifact/deployment check after evidence work, followed by the
+  existing complete lease/receipt/H1-RG-01 binding check.
+- A final no-filesystem check of original installed issuer/deployment identity,
+  immutable scope/digests/purpose, consumed receipt, lease association/terminal
+  state, deployment UTC expiry and acquisition UTC/monotonic expiry/drift.
+- `authorized_io`: full evidence work stays outside the existing deployment lock;
+  nonblocking lock acquisition then repeats the final memory/time check and holds
+  that lock across one constructor/connect/send. Contention fails terminally,
+  without waiting or retry. Local installation/revocation must use the same lock.
+- The same failure latch and fixed diagnostics on both check paths. No expiration
+  extension, receipt replay, automatic continuation, reconnect or new permission.
+
+The only shared production extension is the six-line base `authorized_io` context
+and the two actual connect/send call sites in wire_transport. That location owns
+the real syscalls and is required to serialize local revocation with an operation.
+The base context invokes the same original authorization hook once and retains
+legacy policy; only real R1 takes the deployment lock. This dependency and its
+regression scope were identified before modifying shared code. No new transport,
+issuer, approval route, evidence store, financial ledger or execution authority.
+
+First post-fix unchanged auditor run: **10 passed**, exit 0, 6.22s. Existing
+R1/H1 plus original H1-RG-01 probes: **279 passed**, exit 0, 23.47s. First new
+focused selection: **21 passed**, 169 deselected, exit 0, 3.94s. Added nonblocking
+contention and independent final-lease monotonic-expiry coverage; the UTC-expiry
+case now explicitly isolates acquisition expiry from deployment expiry. Final
+product suite contains 23 new cases plus all 169 existing cases, unchanged in
+their assertions. Initial Ruff line-length findings in two new test lines were
+resolved by formatting. No post-fix product or original counterexample failure
+was observed.
+
+| Final selection / check | Actual result |
+| --- | --- |
+| Original ten HIGH counterexamples, four unchanged independent controls, H1 readback | **115 passed**, 0 failed/skipped, exit 0, 8.90s; all ten invalidation probes show zero unauthorized actions |
+| Unchanged `tools/verify_ibkr_config_real_gate.py`, final code/tests | **192 passed**, 0 failed/skipped, exit 0, 24.70s |
+| Remaining IBKR/H1/M1–M6, wire/ordering/authorization/lease, financial/pinned/replay and original H1-RG-01 regressions | **2,716 passed**, 4 SDK-free deselections, 0 failed/skipped, 5 warnings, exit 0, 42.79s |
+| The four SDK-free boundary cases in a separate fresh process | **4 passed**, 0 failed/skipped, exit 0, 0.14s |
+| Final distinct selected tests, excluding preliminary repeats | **3,027 passed**, 0 failed/skipped |
+| `uv sync --locked --offline`, existing cache | Exit 0, 42 resolved / 41 installed packages checked; no download or lockfile change |
+| Ruff lint, format and Git diff checks | Passed; 279 Python files formatted |
+
+Python 3.12.16, pytest 9.2.0, Ruff 0.17.4, protobuf 7.36.2 and original pinned
+SDK 1052.1 were used. macOS Seatbelt runs required authorized escalation to install
+the restrictive nested profile. Every custom runner verified effective OS denial
+of network bind, fictional credential-canary read and repository write, then
+installed Python socket/DNS audit denial. The repository SDK verifier used the
+same OS profile. Only fictional OS/TTY/credential/account fixtures and FakeSocket
+were used; no real TWS/process/settings/Broker credentials were accessed.
+
+The five retained warnings are one intentional threaded-fork lease-test
+deprecation and four existing NumPy generic-timedelta dependency deprecations.
+No warning was suppressed and no dependency changed. No full-repository pytest,
+remote CI success or actual operational acceptance is claimed.
+
+Race semantics are explicit. Applied local revocation or expiry found during
+validation rejects the next action. A cooperating revoker can apply while slow
+reads occur; it cannot apply between the locked final decision and that syscall.
+A pending revocation request is not misreported as already applied. Expiry after
+the last clock sample, in-flight syscalls, partial sends, external undelivered
+revocation and privileged changes outside the lock cannot be made cross-process
+atomic here. Preserve unknown/partial effects and stop subsequent actions; failed
+physical/reader/lease cleanup retains the existing fence. No retry or renewal.
+
+R1-OPS-01 MEDIUM remains **OPEN / external operational blocker**. Unchanged
+independent controls confirm the old handshake and snapshot production paths can
+use real-capable activation independently of R1 (FakeSocket only in verification).
+They retain their own TTY/SDK/preflight gates, cannot use an R1 receipt or config
+request, and grant no execution authority. The R1 runbook now specifies technical
+bootstrap/entry-point/network restrictions; a filename ban or R1=None alone is
+insufficient. If those restrictions cannot be independently established, the
+smallest separately reviewed fallback is rejecting legacy factory=None socket
+creation, with both legacy launcher/SDK/wire/lease/cleanup regression partitions.
+That legacy policy change is not silently included in this HIGH fix.
+
+The six changed files are config_readback_gate.py, wire_transport.py, the direct
+real-gate test and the H1/R1/PROGRESS documents. Both real trust anchors remain
+None. Software binding validation, authenticated independent bootstrap acceptance,
+operator permission for one connection and independent Broker facts remain four
+distinct layers. The latter three are not supplied by hashes or synthetic tests.
+Post-merge CI evidence and current real prerequisites remain external blockers.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**.
+
+Exact command/environment arrays, exit codes, file/artifact/log hashes and final
+local child commit are retained in
+`/private/tmp/alphaforge-r1-aud01-remediation/audit-manifest.json`. The rejected
+commit and original audit bytes remain preserved. The local correction is ready
+for targeted independent Astra High re-audit; no independent closure/acceptance,
+push, PR, merge, TWS connection, order/cancellation or spending is asserted.
+
 ## R1 minimum reviewed read-only connection patch (2026-11-16)
 
 Local implementation and offline verification only; independent Astra High audit
