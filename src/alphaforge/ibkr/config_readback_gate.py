@@ -44,6 +44,7 @@ from alphaforge.ibkr.config_readback import (
     _verify_persisted,
     _write_verified,
 )
+from alphaforge.ibkr.deployment import verify_ingress
 from alphaforge.ibkr.handshake import _APPROVAL_SEAL, OperatorPreflight, _HandshakeApproval
 from alphaforge.ibkr.observations import ObservationError, integer, require, text
 from alphaforge.ibkr.runtime import ReadOnlyRuntimeAdapter
@@ -112,11 +113,16 @@ class _AcceptedDeployment:
     expires_at: datetime
     purpose: str = PURPOSE
     revoked: bool = False
+    ingress_rules_sha256: str | None = None
+    localhost_evidence_sha256: str | None = None
 
     def content(self) -> dict:
         validate_contract(self, _AcceptedDeployment)
         for value in (self.issuer_sha256, self.artifact_sha256, self.claims_sha256):
             _hash(value)
+        for value in (self.ingress_rules_sha256, self.localhost_evidence_sha256):
+            if value is not None:
+                _hash(value)
         for value in (self.deployment_id, self.reviewer):
             text(value, 128)
         require(
@@ -223,7 +229,7 @@ class _Claims:
     account: str
     client_id: int
     request_id: int
-    server_version: int
+    server_version: int | None
     sdk_version: str
     timeout_ns: int
     tws_pid: int
@@ -241,6 +247,7 @@ class _Claims:
     historical_state: str
     observed_at: datetime
     resubmission: str
+    localhost_only: str = "UNKNOWN"
 
     def content(self) -> dict:
         validate_contract(self, _Claims)
@@ -267,7 +274,12 @@ class _Claims:
             "real_config_purpose_policy",
         )
         require(
-            self.sdk_version == "1052.1" and 219 <= self.server_version <= 226,
+            self.sdk_version == "1052.1"
+            and (
+                self.server_version is None
+                or type(self.server_version) is int
+                and 219 <= self.server_version <= 226
+            ),
             "real_config_sdk_server",
         )
         require(
@@ -351,17 +363,24 @@ class _LocalObservation:
     started_at: datetime
     endpoint: str
     observed_at: datetime
+    listener_address: str = "127.0.0.1:7497"
+    listener_family: str = "IPv4"
+    ingress_rules_sha256: str | None = None
+    ingress_interfaces: tuple[str, ...] = ()
 
     def content(self) -> dict:
         validate_contract(self, _LocalObservation)
         text(self.executable, 512)
         text(self.endpoint, 64)
+        text(self.listener_address, 64)
+        require(self.listener_family in {"IPv4", "IPv6"}, "real_config_listener_family")
         require(
             self.observed_at.tzinfo is UTC and self.started_at.tzinfo is UTC, "real_config_os_utc"
         )
         return asdict(self) | {
             "started_at": self.started_at.isoformat(),
             "observed_at": self.observed_at.isoformat(),
+            "ingress_interfaces": list(self.ingress_interfaces),
         }
 
     def identity(self) -> dict:
@@ -423,19 +442,51 @@ def _observe_local(claims: _Claims, deadline_ns: int) -> _LocalObservation:
             str(claims.tws_pid),
             "-iTCP:7497",
             "-sTCP:LISTEN",
-            "-FpnTf",
+            "-FpnTft",
         ),
         deadline_ns,
     ).splitlines()
     require(
         [line for line in lines if line.startswith("p")] == [f"p{pid}"]
-        and [line for line in lines if line.startswith("n")] == ["n127.0.0.1:7497"]
+        and len([line for line in lines if line.startswith("n")]) == 1
+        and len([line for line in lines if line.startswith("t")]) == 1
         and [line for line in lines if line.startswith("TST=")] == ["TST=LISTEN"]
         and len([line for line in lines if line.startswith("f")]) == 1
-        and all(line.startswith(("p", "n", "T", "f")) for line in lines),
+        and all(line.startswith(("p", "n", "T", "f", "t")) for line in lines),
         "real_config_listener_binding",
     )
-    result = _LocalObservation(pid, uid, process[7], started, "127.0.0.1:7497", datetime.now(UTC))
+    address = next(line[1:] for line in lines if line.startswith("n"))
+    family = next(line[1:] for line in lines if line.startswith("t"))
+    require(
+        (family, address) in {("IPv4", "127.0.0.1:7497"), ("IPv4", "*:7497"), ("IPv6", "*:7497")},
+        "real_config_listener_binding",
+    )
+    policy_hash, interfaces = None, ()
+    if address == "*:7497":
+        deployment = _ACCEPTED_DEPLOYMENT
+        require(
+            type(deployment) is _AcceptedDeployment
+            and deployment.ingress_rules_sha256 is not None
+            and deployment.localhost_evidence_sha256 is not None
+            and claims.localhost_only == "OPERATOR_ATTESTED_ON",
+            "real_config_listener_restriction_not_accepted",
+        )
+        _reviewed(_APPROVED_ISSUER)
+        policy_hash = deployment.ingress_rules_sha256
+        interfaces = verify_ingress(_command, deadline_ns, policy_hash)
+        require(_ACCEPTED_DEPLOYMENT is deployment, "real_config_deployment_changed")
+    result = _LocalObservation(
+        pid,
+        uid,
+        process[7],
+        started,
+        "127.0.0.1:7497",
+        datetime.now(UTC),
+        address,
+        family,
+        policy_hash,
+        interfaces,
+    )
     result.validate(claims)
     return result
 
@@ -449,6 +500,9 @@ class _RealScope(ReadbackScope):
     runner_uid: int
     deployment_sha256: str
     review_intent_sha256: str
+
+    def _valid_version_policy(self) -> bool:
+        return self.server_version is None or super()._valid_version_policy()
 
     def content(self) -> dict:
         validate_contract(self, _RealScope)
@@ -470,7 +524,8 @@ class _RealScope(ReadbackScope):
             "real_config_runner_changed",
         )
         return core.content() | {
-            "real_scope_version": 2,
+            "real_scope_version": 3,
+            "accepted_server_versions": [219, 226],
             "preflight_sha256": self.preflight_sha256,
             "local_observation_sha256": self.local_observation_sha256,
             "review_sha256": self.review_sha256,
@@ -529,6 +584,7 @@ class _RealActivation(_Activation):
         self._lock = RLock()
         self._approval = self._lease = None
         self._boundary: _RealBoundary | None = None
+        self._negotiated_binding: tuple[str, str, int, int] | None = None
         self._failed = False
 
     @property
@@ -602,6 +658,17 @@ class _RealActivation(_Activation):
         Immutable deployment/code and cooperative revocation remain prerequisites.
         """
         deployment = self._deployment
+        if self._negotiated_binding is not None:
+            require(
+                self._negotiated_binding
+                == (
+                    self.scope.digest(),
+                    self._lease.epoch,
+                    self.scope.generation,
+                    self._boundary.negotiated_version,
+                ),
+                "real_config_negotiation_changed",
+            )
         require(
             not self._failed
             and self._boundary is not None
@@ -751,6 +818,25 @@ class _RealBoundary(_ConfigBoundary):
         )
         self.activation.bind(self.approval, self.lease, self)
 
+    def validated_server_version(self) -> int:
+        """Bind the native hello once, without mutating the approved scope or its clocks."""
+        version = self.negotiated_version
+        require(
+            type(version) is int
+            and 219 <= version <= 226
+            and (self.scope.server_version is None or version == self.scope.server_version),
+            "config_negotiated_version",
+        )
+        binding = (self.scope.digest(), self.lease.epoch, self.scope.generation, version)
+        if self.activation._negotiated_binding is None:
+            require(self._active == "startApi", "real_config_negotiation_order")
+            self.activation._negotiated_binding = binding
+        require(
+            self.activation._negotiated_binding == binding,
+            "real_config_negotiation_changed",
+        )
+        return version
+
     def _check(self) -> None:
         require(
             type(self.activation) is _RealActivation and not self.activation.controlled_test,
@@ -773,6 +859,18 @@ class _RealAdapter(PaperConfigReadbackAdapter):
     _scope_type = _RealScope
     _source_kind = e.SourceKind.BROKER_OBSERVED
     _source_reference = "unverified-real-config-wire"
+
+    def _version_evidence(self) -> dict:
+        binding = getattr(self._activation, "_negotiated_binding", None)
+        return super()._version_evidence() | {
+            "accepted_server_versions": [219, 226],
+            "binding": dict(
+                zip(("scope_sha256", "lease_epoch", "generation", "version"), binding, strict=True)
+            )
+            if binding is not None
+            else None,
+            "provenance": "REAL_WIRE_UNAUTHENTICATED",
+        }
 
     def _activate_approved(self, activation: _RealActivation) -> None:
         require(

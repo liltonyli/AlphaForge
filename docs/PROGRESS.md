@@ -1,5 +1,126 @@
 # Progress
 
+## First real Paper connection unblock implementation (2026-11-16)
+
+One independent local worktree/branch, `fix/ibkr-first-readonly-unblock`, based on
+`c6f2d987cf2bc74835b5da6e5cceb814f44e7ac1`; GitHub main rechecked at the same SHA.
+Preserved the earlier uncommitted readiness report/progress in this delivery and
+left the original main worktree untouched. Local HEAD and final file hashes are
+recorded externally after commit. No push, PR, merge or real Broker connection.
+
+Implemented a narrow wildcard-listener path requiring accepted localhost evidence
+and actual PF enabled/rules/interfaces/state verification, preserving exact
+process ownership and fixed 127.0.0.1:7497 destination. Real scopes now accept an
+unknown pre-handshake version under fixed 219–226 bounds and bind the actual native
+version once to the unchanged approval scope/lease/generation before startApi.
+The configuration evidence uses that version; no retry or deadline reset. Added a
+fixed-location default-closed Bootstrap with root-controlled image/acceptance
+verification, process confinement, pre-install host checks and local revocation.
+Socket, SDK, Handshake, Lease, execution modules and uv.lock are unchanged.
+
+Actual final focused tests: **424 passed**, 0 failed/skipped, one existing
+threaded-fork warning, 37.11s, under effective OS network denial, scrubbed
+environment, Python socket/DNS denial and synthetic/FakeSocket fixtures. Selected
+new cases plus affected R1/H1 readback/evidence/lease regressions preserve H1-RB-01,
+H1-RG-01 and R1 timing/revocation guards; no M1–M6 re-audit or full-suite claim.
+Locked offline sync succeeded from existing cache, with no download/lock change.
+The changed opt-in verifier separately passed its 239-case subset in 30.75s.
+Repository-wide Ruff check/format (286 files) and git diff --check passed.
+No remote CI or independent acceptance for this unpushed candidate is claimed.
+Initial failed sync and 73-failed/119-passed serialization regression are retained;
+the corrected JSON-list representation passed subsequent complete runs.
+
+Actual OS results: PF candidate syntax/normalized rules verified with dry parsing,
+but live /dev/pf inspection is denied and sudo -n requires a password. Native
+Seatbelt confinement blocked both bind families, file write/chmod, shell and
+Python re-exec; lsof worked, ps failed EPERM. This host's ps and sudo are setuid.
+Literal IPv4 Seatbelt syntax was rejected; supported localhost:7497 syntax was
+used while the gate retains exact AF_INET destination. No network connect canary
+was used. The candidate cannot install authority until host inspection works.
+Effective ingress and machine-wide entrypoint/other-client association are NOT
+VERIFIED; no root installation, policy load or independent acceptance is claimed.
+
+See [the single acceptance/runbook package](IBKR_FIRST_CONNECT_UNBLOCK.md) for
+changed files, trust assumptions, private evidence paths, concrete fixed-location
+candidate command, Client ID 101 proposal (not reserved), remaining external
+prerequisites and cleanup/STOP. FIRST REAL READ-ONLY CONNECT, Funding Admission,
+Paper Execution and Live Trading remain **NO-GO**. No credentials/private account
+contents, TWS configuration changes, orders/cancellations or spending occurred.
+
+## First-connection blocker classification follow-up (2026-11-16)
+
+Reviewed only the existing R1 listener/claims/version checks, current native
+negotiation hook, SDK feature constants and local lease semantics, alongside IBKR
+official documentation. No Broker access, TWS settings change, production patch,
+permission installation or tests occurred in this analysis-only follow-up.
+
+The wildcard listener is not evidence of remote accessibility. R1's literal
+loopback-bind assumption and its pre-handshake exact server-number requirement
+need narrowly reviewed changes for the current first-attempt workflow; source
+ownership/loopback destination/ingress restrictions and supported version bounds
+must be preserved. Client ID can be reserved and locally checked before connect,
+but server-side acceptance can only be observed in the authorized attempt. No
+new SDK, Socket, Handshake, Lease or trading implementation is proposed.
+
+The dated readiness report now specifies owner-custodian versus independent
+reviewer responsibilities, the minimal fixed-bootstrap/OS installation scope,
+automatic-binding claim clarification, and ordered prerequisites. No working
+production entrypoint enforcement or independent deployment acceptance is claimed.
+The earlier candidate image remains tied to its original source bytes and must
+be regenerated after an accepted patch. FIRST REAL READ-ONLY CONNECT, Funding
+Admission, Paper Execution and Live Trading remain NO-GO.
+
+## First real Paper TWS connection preparation (2026-11-16)
+
+**FIRST REAL READ-ONLY CONNECT: NO-GO.** Verified local HEAD and GitHub main at
+`c6f2d987cf2bc74835b5da6e5cceb814f44e7ac1`; exact post-merge push/main
+[CI #127](https://github.com/liltonyli/AlphaForge/actions/runs/44030295027)
+completed success at 2026-11-17T06:26:24Z, with both jobs successful. R1-OPS-01's
+independent acceptance is inherited from merged PR #69, not reopened. No M1–M6
+or R1 re-audit and no production source/lock changes.
+
+Prepared a private candidate in
+`/private/tmp/alphaforge-r1-first-connect-prep-20261116`: exact 136-file R1 source
+snapshot, pinned SDK 1052.1, copied Python 3.12.16/protobuf 7.36.2 and existing
+lock-matching import dependencies, manifests, empty 0700 reserved directories,
+and a UDRO image. Actual focused developer verification: 11 offline checks passed
+under OS network denial, isolated no-site Python and socket/DNS audit denial
+before application imports. Image checksum and all 5501 entries verified, with
+no extra/missing paths; read-only mount rejected writes with EROFS and was detached.
+Initial sandbox restrictions and missing-pandas packaging failure are preserved
+in private history; the corrected dependency closure passed. No full suite or
+independent deployment acceptance is claimed.
+
+A subsequent probe-compatibility check under the offline profile rejected ps
+with EPERM; the profile is not production-compatible. A separately approved
+read-only ps/lsof invocation with Python socket denial supplied the final B
+snapshot at 2026-11-17T06:38:00Z. This failure is retained separately from the
+11 passing preparation checks. Final Ruff lint, Ruff format (282 Python files)
+and Git diff whitespace checks passed; source/tools/tests/lock diffs are empty.
+
+Actual OS metadata identified current TWS PID 96404 / UID 501 and a wildcard
+`*:7497` listener. This conflicts with unchanged R1's required exact loopback
+listener. Owner supplied class-A UI observations: Paper identity confirmed,
+build 10.50.1h, socket clients/Read-Only/localhost-only ON, port 7497, open-order
+download/resubmission OFF, negative-number IDs ON, Master ID blank. Automatic
+binding remains UNKNOWN; clientId is not reserved/verified. These attestations
+are neither native server compatibility nor independently authenticated identity.
+No account identifier or private account contents were collected or recorded.
+
+Owner confirms no accepted custodian/Bootstrap/OS procedure exists. The existing
+contract permits the owner to act as installation custodian/operator, but requires
+independent acceptance of that procedure and its enforceable entrypoint/network
+association. Both trust anchors remain None; no production bootstrap/network
+permission was installed. Temporary custody is not durable retention. Exact real
+command is unavailable pending these concrete blockers and separate operator
+approval. Funding Admission, Paper Execution and Live Trading remain NO-GO.
+
+See [the dated readiness report](IBKR_FIRST_REAL_CONNECTION_READINESS_20261116.md)
+for candidate hashes, actual TWS evidence classes, minimum personal-project
+deployment responsibilities, scoped acceptance handoff, retention and STOP plan.
+No TWS connection, Broker configuration write, order, cancellation, retry,
+credentials, spending, commit, push, PR or merge occurred.
+
 ## R1-OPS-01 legacy production socket deactivation (2026-11-16)
 
 **Local security acceptance: ACCEPT / R1-OPS-01 CLOSED for the supported legacy

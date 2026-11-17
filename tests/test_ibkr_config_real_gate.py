@@ -137,13 +137,13 @@ def test_fictional_os_probe_parsing_and_listener_binding(claims, monkeypatch):
                     "\\n", "\n"
                 )
             )
-        return f"p{claims.tws_pid}\nf17\nn127.0.0.1:7497\nTST=LISTEN\n"
+        return f"p{claims.tws_pid}\nf17\ntIPv4\nn127.0.0.1:7497\nTST=LISTEN\n"
 
     monkeypatch.setattr(g, "_command", command)
     monkeypatch.setattr(g.sys, "platform", "darwin")
     result = g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
     assert result.pid == claims.tws_pid and result.executable == claims.tws_executable
-    assert commands[1][-1] == "-FpnTf"
+    assert commands[1][-1] == "-FpnTft"
     original = command
     monkeypatch.setattr(
         g,
@@ -228,6 +228,7 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
         history=False,
         use_issuer=True,
         approval_phrase=None,
+        peer_hook=None,
     ):
         current = replace(claims, **(change or {}))
         root = tmp_path / f"approved-root-{len(roots)}"
@@ -269,6 +270,8 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
             return b"".join(sdk.comm.make_msg_proto(310, p) for p in raw)
 
         peer = FakeSocket(version, reply=reply)
+        if peer_hook is not None:
+            peer_hook(peer)
         peer.fail_close = close_failure
         peers.append(peer)
 

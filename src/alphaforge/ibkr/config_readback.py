@@ -81,7 +81,7 @@ class ReadbackScope:
     tws_instance: str
     tws_build: str
     generation: int
-    server_version: int
+    server_version: int | None
     request_id: int
     request_sha256: str
     configuration_version: str
@@ -113,6 +113,9 @@ class ReadbackScope:
         require(len(data) <= 8192, "config_scope_bound")
         return hashlib.sha256(data).hexdigest()
 
+    def _valid_version_policy(self) -> bool:
+        return type(self.server_version) is int and 219 <= self.server_version <= 226
+
     def validate(self, adapter: "PaperConfigReadbackAdapter", lease: LocalClientLease) -> None:
         # Content validation bounds all inputs before canonical serialization.
         self.digest()
@@ -126,8 +129,7 @@ class ReadbackScope:
             and self.binding.client_id == adapter._config.client_id == lease.client_id
             and self.binding.lease_epoch == lease.epoch
             and self.generation == adapter.generation
-            and type(self.server_version) is int
-            and 219 <= self.server_version <= 226,
+            and self._valid_version_policy(),
             "config_scope_binding",
         )
         require(
@@ -217,6 +219,15 @@ class _ConfigBoundary(_WireBoundary):
     _signatures = {"startApi": (), "reqConfigProtoBuf": ("configRequestProto",), "disconnect": ()}
     _message_ids = {"startApi": 71, "reqConfigProtoBuf": 108}
 
+    def validated_server_version(self) -> int:
+        """Offline scopes retain their exact-version pin; real policy overrides only this hook."""
+        require(
+            type(self.negotiated_version) is int
+            and self.negotiated_version == self.scope.server_version,
+            "config_negotiated_version",
+        )
+        return self.negotiated_version
+
     def __init__(self, *args, approval: _HandshakeApproval, scope: ReadbackScope, **kwargs) -> None:
         self.approval, self.scope = approval, scope
         super().__init__(*args, **kwargs)
@@ -288,9 +299,7 @@ class _ConfigBoundary(_WireBoundary):
     def _capture(self, message_id: int, payload: str | bytes, protobuf: bool) -> None:
         try:
             self._check()
-            require(
-                self.negotiated_version == self.scope.server_version, "config_negotiated_version"
-            )
+            self.validated_server_version()
             if self._active == "startApi":
                 require(
                     protobuf is True and message_id == 271, "config_bootstrap_protobuf_required"
@@ -557,6 +566,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
 
     def _assess(self) -> None:
         scope = self._scope_content
+        version = self._port.validated_server_version()
         now_ns, now = self._clock(), datetime.now(UTC)
         self._port._check()
         records = tuple(self._records)
@@ -587,7 +597,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
             scope.tws_instance,
             scope.tws_build,
             "127.0.0.1:7497",
-            scope.server_version,
+            version,
             scope.request_id,
             now,
             self.generation,
@@ -605,7 +615,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
             scope.tws_instance,
             scope.tws_build,
             "127.0.0.1:7497",
-            scope.server_version,
+            version,
             self.generation,
             scope.request_id,
             scope.configuration_version,
@@ -656,6 +666,9 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
 
     def _lease_released(self, lease: LocalClientLease) -> bool:
         return lease._fd is None
+
+    def _version_evidence(self) -> dict:
+        return {"negotiated_server_version": getattr(self._port, "negotiated_version", None)}
 
     @staticmethod
     def _value_observed(validation: ce.ConfigurationReport | None) -> bool:
@@ -796,6 +809,7 @@ def _publish_readback(
                 "source_kind": adapter._source_kind.value,
                 "dispatches": [asdict(d) for d in adapter._dispatches],
                 "lease_epoch": lease.epoch,
+                "version_observation": adapter._version_evidence(),
                 "cleanup": report.public(),
                 "publication": "PRE_PUBLICATION_CANDIDATE",
                 "bridge_problems": raw_bridge.problems
