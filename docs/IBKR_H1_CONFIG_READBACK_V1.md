@@ -230,6 +230,12 @@ verification and pending independent targeted re-audit are recorded in PROGRESS.
 
 ## Proposed real gate and launcher V1 — unavailable for operation
 
+R1 updates the deployment binding and timing described below. The current
+contract and first-attempt checklist are in
+[R1 reviewed read-only connection preparation](IBKR_R1_REVIEWED_READONLY_CONNECTION_V1.md).
+Both issuer and deployment acceptance remain absent; historical verification
+counts below describe their original revisions.
+
 Local-only development authorization permits implementation, fictional testing
 and local commits. It does **not** authorize a TWS connection, real configuration
 read, private Broker/account evidence access, settings change, order, push, PR or
@@ -294,7 +300,8 @@ or conflicting required claims deny. Required fields are:
   tws_instance, tws_build, session and positive session_generation; observed_at
   must be UTC, not future and no older than 30 seconds.
 - paper_login=OPERATOR_ATTESTED_PAPER, readonly_api=OPERATOR_ATTESTED_ON,
-  automatic_binding=OPERATOR_ATTESTED_OFF, client_id_checked=true and
+  automatic_binding=OPERATOR_ATTESTED_OFF, resubmission=OPERATOR_ATTESTED_OFF
+  (R1 required claim), client_id_checked=true and
   historical_state=OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT.
 
 | Class | What the proposal checks | What it does not establish |
@@ -357,11 +364,13 @@ Operator history attestations and an empty root do not prove Broker-side history
 
 ### Timing, results and remaining operational gates
 
-The same <=10-second budget includes OS checks, intent persistence and both human
-confirmations. No 120-second approval window is imported from older launchers.
-A real operator may find that impractical; extending it requires separate design
-acceptance. Connect remains <=2 seconds; reader join <=200 ms, cleanup allowance
-250 ms. Filesystem/kernel stalls are not hard real-time guarantees. No network or
+R1 replaces the former shared ten-second human/acquisition interval with a
+strictly bounded 120-second review phase and one subsequent <=10-second
+acquisition scope after explicit final reattestation and fresh identity checks.
+No Adapter/Bridge or client lease is created before final approval. The original
+review is retained in intent.json; approval.json binds the new scope and original
+review. The precise deployment, timing and trust contract is in the R1 document.
+Connect remains <=2 seconds; reader join <=200 ms, cleanup allowance 250 ms. Filesystem/kernel stalls are not hard real-time guarantees. No network or
 publication retry is added. A missing native close/evidence loss remains failure
 regardless of physical closure. Uncertain physical/worker/lease release retains
 the shared fence, using an accurate cleanup/lease prompt; old launchers retain
