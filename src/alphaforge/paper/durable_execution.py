@@ -17,6 +17,12 @@ from uuid import uuid4
 
 from alphaforge.paper.codec import dumps
 from alphaforge.paper.durable import DurablePaperCore
+from alphaforge.paper.execution_trace import (
+    SINGLE_DECLARATION_PROFILES,
+    _group,
+    _PrefixComplete,
+    _verify_prefix,
+)
 from alphaforge.paper.fake_execution import FakeExecutionAdapter, FakeOwnershipAuthority
 from alphaforge.paper.fake_models import (
     FakeCode,
@@ -471,6 +477,10 @@ class DurableExecutionCore:
             self._persisted = self._snapshot()
         else:
             self._append(kind, payload)
+        if getattr(self, "_verify_to_barrier", False) and not self._markers:
+            check(not self._clock_queue and not self._stop_queue and not self._rearm_queue)
+            self._prefix_complete = True
+            raise _PrefixComplete()
 
     def _order(self, order_id):
         found = [
@@ -603,6 +613,8 @@ class DurableExecutionCore:
     def _replay(self, entries):
         cursor = 0
         while cursor < len(entries):
+            if self._profile in SINGLE_DECLARATION_PROFILES:
+                self._preceding_entries = entries[:cursor]
             kind, start = entries[cursor]
             check(kind == "START" and set(start) == {"command", "args"})
             check(start["command"] in COMMANDS and type(start["args"]) is tuple)
@@ -611,8 +623,21 @@ class DurableExecutionCore:
             while cursor < len(entries) and entries[cursor][0] in ("PREPARED", "BROKER"):
                 markers.append(entries[cursor])
                 cursor += 1
+            if self._profile in SINGLE_DECLARATION_PROFILES:
+                ending = entries[cursor] if cursor < len(entries) else None
+                _group(start, markers, ending, set(self._snapshot()), profile=self._profile)
             if cursor == len(entries):
-                self._persisted = markers[-1][1]["state"] if markers else self._snapshot()
+                if self._profile in SINGLE_DECLARATION_PROFILES:
+                    self._interrupted_scope(start)
+                    # Only actual canonical execution can attest the last committed
+                    # barrier. Raw marker state must not bootstrap its own checkpoint.
+                    self._persisted = (
+                        self._verify_interrupted_prefix(start, markers)
+                        if markers
+                        else self._snapshot()
+                    )
+                else:
+                    self._persisted = markers[-1][1]["state"] if markers else self._snapshot()
                 return start, markers
             kind, done = entries[cursor]
             cursor += 1
@@ -658,7 +683,26 @@ class DurableExecutionCore:
         check(entry.prepared.prepared_at <= saved_entry["handoff_at"] <= evidence["at"])
         entry.handoff_at = saved_entry["handoff_at"]
 
+    def _verify_interrupted_prefix(self, start: dict, markers: list) -> dict:
+        return _verify_prefix(self, start, markers)
+
+    def _interrupted_scope(self, start: dict) -> None:
+        """Identity of a pending command, never a new permit or approval."""
+        command, args = start["command"], start["args"]
+        if command == "dispatch":
+            check(args[1] in self._handles)
+            entry = self._adapter._entry(self._order(args[0]))
+            permit = self._handles[args[1]]
+            check(self._adapter._permits[permit].entry is entry)
+        elif command == "refresh":
+            self._order(args[0])
+
     def _apply_interrupted(self, start, markers):
+        if self._profile in SINGLE_DECLARATION_PROFILES:
+            _group(start, markers, None, set(self._snapshot()), profile=self._profile)
+            self._interrupted_scope(start)
+            if markers and not getattr(self, "_prefix_playback", False):
+                self._verify_interrupted_prefix(start, markers)
         command, args = start["command"], start["args"]
         check(len(markers) <= 2)
         if not markers:

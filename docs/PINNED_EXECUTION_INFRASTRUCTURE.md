@@ -235,3 +235,29 @@ ticket completion, candidate promotion, interrupted replay, recovery-commit fail
 anchor lifecycle and all legacy profiles. Full Owner Session/challenge/outer permit,
 protected anchor lifecycle, authenticated financial/evidence authority and real
 transport admission remain separate unimplemented work requiring new authorization.
+
+
+## M6-AUD-01 shared replay integrity correction
+
+The historical HTTP-v2-only statements above describe the original pinned milestone.
+M6-AUD-01 subsequently exposed a HIGH defect in the single-declaration profiles:
+a duplicate PREPARED tail could supply an unproved final checkpoint even though
+recovery consumed only the first declaration. Rejected M6 HEAD:
+`5ea2618506bb5d72e936c6b4d719b270f9a8df44`; independent verdict FAIL / NO-GO.
+
+The existing framing helpers and storeless prefix proof are extracted to
+`paper/execution_trace.py`. HTTP-v2 still uses the same declaration + decision
+sequence, decision-to-BROKER constraints, trace consumption and pinned preflight.
+Legacy fake, coordination-v1, HTTP-v1 and supervised M4 now use their **own**
+single-declaration grammar and actual canonical prefix replay before accepting
+an incomplete checkpoint. No migration, additional historical decision marker,
+financial state machine or changed valid recovery outcome is introduced.
+
+The proof occurs in the durable semantic replay boundary before ordinary recovery
+writes and before pinned candidate promotion. A malicious hash-valid/checkpoint-valid
+marker cannot manufacture Stop or epoch progression. Legal legacy idempotent prepare
+may have an empty clock trace; the actual command must reproduce it. Existing v2
+missing/duplicate-decision, Stop, trace and preflight rejection tests remain in the
+affected regression selection. M4 is still **not** added to the accepted pinned
+opener profile set. See `IBKR_CRASH_RECOVERY_RECONCILIATION_V1.md` for the exact
+profile matrix, proof semantics and pending independent targeted re-audit boundary.

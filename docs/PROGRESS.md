@@ -1,5 +1,214 @@
 # Progress
 
+## Module 6 M6-AUD-01 HIGH remediation (2026-11-16)
+
+Independent audit of `5ea2618506bb5d72e936c6b4d719b270f9a8df44` returned
+**Security Acceptance: FAIL / PR DELIVERY: NO-GO**, with HIGH M6-AUD-01.
+The original finding and failed candidate are preserved. Before modification,
+verified that exact clean HEAD, its parent/base
+`592ad985e05994b2ef5647658755659937fd7c1b`, ancestry, the existing Module 6 branch
+and worktree. No rebase, reset, remote write or new worktree was performed.
+
+Read the original independent manifest, final/initial adversarial logs, retained
+SQLite journals, `test_adversarial_m6.py`, `reproduce.sh`, runner and OS profile in
+`/private/tmp/alphaforge-m6-independent-audit`. No standalone AUDIT_REPORT.md is
+present there; the manifest contains the explicit HIGH finding and FAIL verdict.
+The auditor's original assertions and artifact bytes are unchanged. Retained
+original artifact hashes and complete raw SQL table dumps of all three synthetic
+counterexample journals in `/private/tmp/alphaforge-m6-aud01-remediation`.
+
+Ran the original `reproduce.sh` before code modification: **3 failed, 6 passed**,
+exit 1, 0.36s. Duplicate PREPARED with fabricated killed=True, fabricated epoch=42,
+and unchanged duplicate declaration each incorrectly yielded positive JOURNAL and
+OWNER findings; the killed variant additionally claimed committed Kill Switch ON.
+Public JSON and failure traces are preserved in `original-before.log`.
+
+The correction moves legality checks to shared durable replay, before incomplete
+marker state can establish a checkpoint. Extracted existing HTTP-v2 framing and
+storeless exact-prefix replay into `paper/execution_trace.py`, retaining v2's
+separate admission grammar while adding the actual single-declaration grammar for
+legacy fake, coordination-v1, HTTP-v1 and M4. No financial state machine or new
+order ledger is introduced. M6 reads only the semantically verified persisted
+snapshot for Stop/epoch findings. Readable rejected history remains INVALID with
+a conservative POTENTIALLY_SENT risk classification, not a recovered Broker fact;
+original liabilities are preserved on disk and invalid amounts are not certified.
+
+First post-correction run of the unchanged original script: **9 passed**, exit 0,
+0.35s (`original-after-initial.log`). Expanded compatibility run: **954 passed,
+1 failed**, 2 dependency warnings, 70.11s (`compatibility.log`). The failure exposed
+an existing legal idempotent-prepare acceptance barrier with an empty clock trace.
+Restored that profile-specific allowance; actual canonical execution must still
+reach the barrier and consume exactly its recorded trace. The original assertion
+was not changed. Subsequent focused verification: **65 passed**, zero skips,
+5.84s (64 new adversarial/compatibility items plus the unchanged failed regression).
+Final affected verification is complete; no independent re-audit acceptance is
+asserted. OS network, credential-canary and repository-write denial probes passed
+before every test run. Funding Admission, Paper Execution and Live Trading remain
+**NO-GO**.
+
+| Final selection/check | Actual result |
+| --- | --- |
+| Canonical durable/coordination/HTTP/pinned replay, owner, inventory, recovery GET, runtime lease, and 73 new integrity cases | **1,391 passed**, zero failed/skipped, 3 warnings, 122.30s |
+| M4 supervised lifecycle, M5 native persistence/reconciliation/report/capture/execution, and unchanged M6 A–N suite | **650 passed**, zero failed/skipped, 23.40s |
+| Unchanged original auditor script on final code | **9 passed**, zero failed/skipped, 0.34s |
+| Final selected tests, excluding focused repeats and diagnostic runs | **2,050 passed**, zero failed/skipped |
+| Original three counterexamples, separate public JSON capture | **3 passed**, 0.25s; JOURNAL/OWNER/FENCE all INVALID |
+| Separate dependency/fork warning investigation | **2 passed**, 1 warning, 0.02s |
+| Ruff `check --no-cache .` | Exit 0, All checks passed |
+| Ruff `format --check --no-cache .` | Exit 0, 278 files already formatted |
+| `git diff --check` | Exit 0 |
+
+All 51 original M6 tests, including the A–N crash matrix, passed unchanged in the
+650-item partition. The original audit's third case is an unchanged duplicate
+declaration (`duplicate_only`), not a fabricated third state field; new tests also
+cover invalid revision and owner-fenced state transitions. The three original
+fixtures retain POTENTIALLY_SENT without a positive integrity, owner or Stop claim.
+Their original and final full JSON and raw SQL snapshots are retained externally.
+
+The canonical warnings comprise two NumPy generic-timedelta deprecations from
+installed `exchange_calendars/utils/pandas_utils.py:60` and one Python threaded
+`os.fork()` warning from the intentional inherited-lease rejection test. A separate
+minimal `days_at_time()` probe reproduced the dependency warning with ordinary
+inputs; the fork test passed separately. No warning was suppressed and no dependency
+or lockfile changed. These warnings remain recorded environmental limitations.
+
+Evidence is in `/private/tmp/alphaforge-m6-aud01-remediation`: `canonical-final.log`,
+`native-final.log`, `original-before.log`, `original-after-final.log`,
+`original-after-json.log`, `counterexamples-before-after.json`, original/final SQL
+dumps, `warnings.log`, and the preserved initial compatibility failure. The final
+external `audit-manifest.json` records exact revisions, all selected test paths,
+reproduction commands, file/log hashes, runtime versions and the OS profile/runner.
+The original auditor artifact hashes are rechecked before handoff.
+
+Changes are confined to four production files (shared trace helper, durable replay,
+HTTP-v2 extraction and M6 assessment), one new test file and three contract/progress
+documents. A local child commit preserves the rejected HEAD. No push, PR, merge,
+Broker/account access, financial booking or spending occurred. This is developer
+remediation evidence ready for independent Astra High targeted re-audit; HIGH
+closure and Security Acceptance PASS require that independent review. Coherent
+rollback/clones, global fencing, remote exactly-once and full account history remain
+outside the local proof. Prefix reconstruction has no new performance guarantee.
+
+## Module 6 offline crash recovery assessment (2026-11-16)
+
+Preconditions verified through GitHub: main exactly
+`592ad985e05994b2ef5647658755659937fd7c1b`, PR #66 merged to that commit,
+post-merge push CI [43975832879](https://github.com/liltonyli/AlphaForge/actions/runs/43975832879)
+successful, including Tests and Ruff job `133679423717`. Created clean independent
+branch `feature/ibkr-crash-recovery-reconciliation-v1` in
+`/private/tmp/alphaforge-ibkr-crash-recovery-reconciliation-v1` at that exact base.
+The initial Git metadata write was sandbox-denied; explicitly escalated local
+worktree creation succeeded. No GitHub write occurred.
+
+Inspected the requested canonical storage, pinned acquisition, durable execution,
+Stop arbitration, reconciliation, recovery GET, owner session, native persistence,
+Module 5, supervised lifecycle and runtime lease implementations and their design
+contracts. The integration reuses their replay, lease, hash/checkpoint, native
+capture and financial projections. It introduces no ledger, decoder, order state
+machine, transport, issuer, financial policy or reservation-release authority.
+
+The assessment reads both journals under their existing local leases and verifies
+original sources on every public read. It makes no application journal writes and
+never invokes restart/rearm. A missing durable Stop is explicitly BLOCKED rather
+than presenting assessment-only fencing as an observed Kill Switch. Existing M4
+explicit recovery remains a separate recovery-only operation with canonical
+restart semantics. Coherent rollback/clones with matching supplied expectations,
+external clients and complete remote outcomes remain outside local proof.
+
+Initial focused verification under macOS Seatbelt confirmed OS denial of network
+bind, fictional credential read and repository write. First run: 35 passed,
+2 failed (new G fixture used timeout, which has no BROKER barrier; new H expected
+OFF although canonical timeout handling committed Kill Switch ON). Corrected the
+fixtures to exercise a persisted malformed response and simulated filled response
+at the intended barriers. Second run: 36 passed, 1 failed because the new H fixture
+omitted its fictional BROKER constant import. These failures are retained in
+`/private/tmp/alphaforge-m6-verification/focused.log` and `focused2.log`.
+After those fixture corrections, the 37-item focused run passed. Expanded
+verification then passed as recorded below; no independent audit acceptance is
+claimed.
+
+Environment: `uv sync --locked --offline` succeeded using the existing cache in
+an isolated worktree venv (Python 3.12.16, pytest 9.2.0, Ruff 0.17.4). Initial uv
+cache lock access and nested Seatbelt initialization were denied; authorized
+outer invocations succeeded while keeping the explicit OS denial profile.
+Dependencies and uv.lock remain unchanged. Funding Admission, Paper Execution
+and Live Trading remain **NO-GO**.
+
+### Module 6 final local verification and handoff
+
+| Actual selection/check | Result |
+| --- | --- |
+| Expanded M6 plus pinned M4/native/M5 integration partition | **649 passed**, zero failed/skipped, 22.36s |
+| Added full SupervisedSimulation outer-validator to native-journal assessment | **1 passed**, zero failed/skipped, 0.40s |
+| Canonical durable execution, pinned execution, runtime lease partition | **182 passed**, zero failed/skipped, 3 warnings, 9.94s |
+| Final selected test items, excluding the earlier focused repeats | **832 passed** (51 M6, 781 existing); zero failed/skipped |
+| Ruff `check --no-cache .` | Exit 0, All checks passed |
+| Ruff `format --check --no-cache .` | Exit 0, 276 files already formatted |
+| `git diff --check` | Exit 0 |
+| OS denial probes before imports in each test process | Network bind, fictional credential read, repository write each denied |
+
+The 3 canonical warnings are two existing NumPy timedelta deprecations from
+exchange_calendars and one Python multithreaded-fork deprecation in the runtime
+lease test. They are not failures and are retained in `canonical.log`.
+No unrelated complete suite was run. No existing test assertions were changed.
+
+All three final selections ran using this explicit isolation invocation:
+
+```text
+/usr/bin/sandbox-exec -f /private/tmp/alphaforge-m6-verification/deny.sb \
+  /usr/bin/env -i PATH=/usr/bin:/bin \
+  TMPDIR=/private/tmp/alphaforge-m6-verification PYTHONDONTWRITEBYTECODE=1 \
+  .venv/bin/python -I -B /private/tmp/alphaforge-m6-verification/run.py <selection>
+```
+
+The integration selection used `--sdk` with the original SDK 1052.1 manifest
+validation/staging, protobuf 7.36.2 and fictional FakeSocket fixtures:
+
+```text
+tests/test_ibkr_crash_recovery.py
+tests/test_ibkr_supervised_lifecycle.py
+tests/test_ibkr_supervised_lifecycle_remediation.py
+tests/test_ibkr_supervised_lifecycle_high_boundary.py
+tests/test_ibkr_native_persistence.py
+tests/test_ibkr_native_reconciliation.py
+tests/test_ibkr_native_report_contract.py
+tests/test_ibkr_native_capture_contract.py
+tests/test_ibkr_native_execution.py
+```
+
+The one added final case used `--sdk` and
+`tests/test_ibkr_crash_recovery.py::test_full_supervised_simulation_to_native_assessment`.
+The SDK-free canonical selection was `tests/test_durable_execution.py`,
+`tests/test_pinned_execution.py`, `tests/test_ibkr_runtime_lease.py`.
+Each used its own `--basetemp` directory under the external verification root.
+Logs: `integration.log`, `full_binding.log`, `canonical.log`; failed initial
+attempts remain in `focused.log`/`focused2.log`, corrected initial run in
+`focused3.log`. The external audit manifest pins the final local HEAD, changed-file
+hashes, runner/profile and logs. It is a reproducibility aid, not signed evidence.
+
+Changed-file scope is exactly five files:
+
+- `src/alphaforge/ibkr/crash_recovery.py` (new assessment API).
+- `tests/test_ibkr_crash_recovery.py` (51 synthetic items, including full M4 binding).
+- `docs/IBKR_CRASH_RECOVERY_RECONCILIATION_V1.md` (architecture, A–N matrix, owner/replay limits and audit handoff).
+- `docs/IBKR_REAL_PAPER_READONLY_GAP_MATRIX.md` (separate real connection blockers).
+- `docs/PROGRESS.md` (actual evidence and limitations).
+
+Local assessment and explicit M4 restart are intentionally distinct: assessment
+cannot claim a durable Stop when only volatile fencing existed. Native status is
+still identity-only, fees are never final, matching inputs do not authenticate a
+Broker, and coherent rollback with matching local pins cannot be disproved.
+The M4 profile is not added to pinned writable acquisition. No global fencing,
+remote exactly-once, real financial restoration or reservation release is promised.
+The real Paper read-only matrix requires a separately accepted operational
+contract, trusted issuer/operator authorization and fresh actual TWS/account/
+settings/compatibility/cleanup evidence before any controlled real connection.
+
+Ready for **independent Astra High audit**, not independently audited or accepted.
+Stop at local commit/verification: no push, PR, merge, real issuer, Broker connection,
+orders, paid service or spending. Funding Admission, Paper Execution and Live
+Trading remain **NO-GO**.
+
 ## Module 5 M5-RA-01 capture correspondence remediation (2026-11-16)
 
 Read the complete independent re-audit and its unchanged fixtures. It closed
