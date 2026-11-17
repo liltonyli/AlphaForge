@@ -34,6 +34,8 @@ def test_single_user_listener_preserves_identity_without_isolation_claim(
         return f"p{claims.tws_pid}\nf17\nt{family}\nn{address}\nTST=LISTEN\n"
 
     monkeypatch.setattr(g, "_command", command)
+    # Only this module sees Darwin; all process/listener observations are synthetic.
+    monkeypatch.setattr(g, "sys", SimpleNamespace(platform="darwin"))
     observation = g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
     assert observation.listener_address == address and observation.listener_family == family
     assert observation.endpoint == "127.0.0.1:7497"
@@ -188,6 +190,22 @@ def bootstrap():
     return module
 
 
+def test_linux_production_paths_remain_blocked(bootstrap, claims, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail("Linux rejection reached OS probes, installation or networking")
+
+    monkeypatch.setattr(g, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(bootstrap, "sys", SimpleNamespace(platform="linux", argv=["bootstrap.py"]))
+    monkeypatch.setattr(g, "_command", forbidden)
+    monkeypatch.setattr(g, "_socket_type", forbidden)
+    monkeypatch.setattr(bootstrap, "protected", forbidden)
+    with pytest.raises(ObservationError, match="real_config_mac_required"):
+        g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
+    assert bootstrap.main() == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    assert g._APPROVED_ISSUER is None and g._ACCEPTED_DEPLOYMENT is None
+
+
 def test_bootstrap_cannot_install_from_workspace_cli_or_environment(bootstrap, monkeypatch, capsys):
     def forbidden(*args):
         pytest.fail("Uninstalled bootstrap reached accepted installation or application activation")
@@ -317,6 +335,11 @@ def test_bootstrap_synthetic_installation_denial_and_revocation(
     }
     if fault == "missing_review":
         files.pop("review.txt")
+    # Simulate the accepted macOS path without changing Python's global platform.
+    # Custody, image and gate entry are intercepted below; no real permit is issued.
+    monkeypatch.setattr(
+        bootstrap, "sys", SimpleNamespace(**(vars(bootstrap.sys) | {"platform": "darwin"}))
+    )
     monkeypatch.setattr(bootstrap, "INSTALL", install)
     monkeypatch.setattr(bootstrap, "IMAGE", image)
     monkeypatch.setattr(bootstrap, "__file__", str(install / "bootstrap.py"))

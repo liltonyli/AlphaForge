@@ -1,5 +1,27 @@
 # Progress
 
+## PR #70 Linux synthetic-fixture correction (2026-11-17)
+
+Read actual CI #128 logs: three listener cases and two simulated Bootstrap
+success/revocation cases stopped at unchanged macOS platform guards. Reproduced
+all five under module-local Linux conditions on this Mac with OS network denial.
+Only tests/test_ibkr_first_connect_unblock.py changes behavior: synthetic Darwin
+views are local to the tested modules; original assertions remain, and a new
+Linux rejection case proves no probe/install/socket operation is reached.
+Production source/tools, runtime pins, issuer/approval checks and allowlists are
+byte-identical to audited HEAD 0d48a514b1fb3f209b11615b2a7861f1672970b0.
+
+Focused five plus Linux denial: 6 passed. Affected selection's confirming run:
+432 passed. Ruff check/format and diff checks passed. Verification used synthetic
+fixtures/FakeSocket and full OS/Python network denial; this is Linux-platform
+simulation, not a native Linux CI pass. Initial affected run had one existing
+cleanup/persistence assertion failure (431 passed); isolated check then passed,
+and the confirming selection passed without code/assertion changes. Preserve
+all logs under /private/tmp/alphaforge-pr70-linux-fixture-fix; no cleanup fix or
+production-defect resolution is claimed. One local commit only, no push/PR edit,
+CI rerun, deployment or TWS connection. Updated delivery awaits operator approval;
+real-connect/funding/execution/live gates remain NO-GO.
+
 ## Single-user Paper read-only V1 candidate
 
 Owner explicitly authorized a versioned single-user trust model replacing the
