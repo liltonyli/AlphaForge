@@ -1,6 +1,5 @@
 """Synthetic deployment/negotiation cases only; native fixtures require OS network denial."""
 
-import hashlib
 import importlib.util
 import json
 import os
@@ -16,141 +15,82 @@ from test_ibkr_config_real_gate import real_run as real_run
 from test_ibkr_config_real_gate import sdk as sdk
 
 from alphaforge.ibkr import config_readback_gate as g
-from alphaforge.ibkr.deployment import PF_COMMANDS, PF_PREFIX, verify_ingress
 from alphaforge.ibkr.observations import ObservationError
 
-RULE_HASH = hashlib.sha256(PF_PREFIX.encode()).hexdigest()
 
-
-def pf_output(argv: tuple[str, ...]) -> str:
-    return {
-        PF_COMMANDS[0]: "Status: Enabled for 0 days 00:01:00\n",
-        PF_COMMANDS[1]: PF_PREFIX,
-        PF_COMMANDS[2]: "lo0\nen0\nutun0\n",
-        PF_COMMANDS[3]: "",
-    }[argv]
-
-
-@pytest.mark.parametrize("family", ["IPv4", "IPv6"])
-def test_wildcard_requires_independently_accepted_and_live_restrictions(
-    claims, monkeypatch, family
+@pytest.mark.parametrize(
+    "family,address", [("IPv4", "127.0.0.1:7497"), ("IPv4", "*:7497"), ("IPv6", "*:7497")]
+)
+def test_single_user_listener_preserves_identity_without_isolation_claim(
+    claims, monkeypatch, family, address
 ):
-    current = replace(claims, localhost_only="OPERATOR_ATTESTED_ON")
-    deployment = g._AcceptedDeployment(
-        "synthetic-deployment",
-        "synthetic-independent-reviewer",
-        "a" * 64,
-        "/fictional/artifact",
-        "b" * 64,
-        g._claims_identity(current),
-        "c" * 32,
-        datetime.now(UTC),
-        datetime.now(UTC) + timedelta(minutes=1),
-        ingress_rules_sha256=RULE_HASH,
-        localhost_evidence_sha256="d" * 64,
-    )
-    monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", deployment)
-    monkeypatch.setattr(g, "_reviewed", lambda issuer: issuer)
-    started = current.tws_started_at.strftime("%a %b %d %H:%M:%S %Y")
+    started = claims.tws_started_at.strftime("%a %b %d %H:%M:%S %Y")
 
     def command(argv, deadline):
         assert time.monotonic_ns() < deadline
         if argv[0] == "/bin/ps":
-            return f"{current.tws_pid} {current.tws_uid} {started} {current.tws_executable}\n"
-        if argv[0] == "/usr/sbin/lsof":
-            return f"p{current.tws_pid}\nf17\nt{family}\nn*:7497\nTST=LISTEN\n"
-        return pf_output(argv)
+            return f"{claims.tws_pid} {claims.tws_uid} {started} {claims.tws_executable}\n"
+        assert argv[0] == "/usr/sbin/lsof"  # No PF/sudo command path.
+        return f"p{claims.tws_pid}\nf17\nt{family}\nn{address}\nTST=LISTEN\n"
 
     monkeypatch.setattr(g, "_command", command)
-    observation = g._observe_local(current, time.monotonic_ns() + 1_000_000_000)
-    assert observation.listener_address == "*:7497"
-    assert observation.listener_family == family
+    observation = g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
+    assert observation.listener_address == address and observation.listener_family == family
     assert observation.endpoint == "127.0.0.1:7497"
-    assert observation.ingress_rules_sha256 == RULE_HASH
-    assert observation.ingress_interfaces == ("en0", "lo0", "utun0")
-    for changed in (
-        replace(deployment, ingress_rules_sha256=None),
-        replace(deployment, localhost_evidence_sha256=None),
-        None,
+    assert observation.network_isolation == "NOT_ESTABLISHED_SINGLE_USER_POLICY"
+    for change in ({"localhost_only": "UNKNOWN"}, {"policy": "operator_attested_h1_readback_v1"}):
+        with pytest.raises(ObservationError, match="listener_policy"):
+            g._observe_local(replace(claims, **change), time.monotonic_ns() + 1_000_000_000)
+    for change in (
+        {"tws_uid": claims.tws_uid + 1},
+        {"tws_executable": "/fictional/replaced"},
+        {"tws_started_at": claims.tws_started_at - timedelta(seconds=1)},
     ):
-        monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", changed)
-        with pytest.raises(ObservationError, match="restriction_not_accepted"):
-            g._observe_local(current, time.monotonic_ns() + 1_000_000_000)
-    monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", deployment)
-    with pytest.raises(ObservationError, match="restriction_not_accepted"):
-        g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)
+        with pytest.raises(ObservationError, match="os_claim_conflict"):
+            g._observe_local(replace(claims, **change), time.monotonic_ns() + 1_000_000_000)
+
+
+def test_old_review_policy_and_false_os_isolation_are_rejected(tmp_path):
+    with pytest.raises(ObservationError):
+        g._ReviewedIssuer("a" * 64, str(tmp_path), "operator_attested_h1_readback_v1").digest()
+    now = datetime.now(UTC)
+    deployment = g._AcceptedDeployment(
+        "synthetic",
+        "synthetic",
+        "a" * 64,
+        str(tmp_path),
+        "b" * 64,
+        "c" * 64,
+        "d" * 32,
+        now,
+        now + timedelta(minutes=1),
+        policy="operator_attested_h1_readback_v1",
+    )
+    with pytest.raises(ObservationError):
+        deployment.digest()
+    with pytest.raises(ObservationError):
+        g._LocalObservation(
+            1, 1, "/fictional", now, "127.0.0.1:7497", now, network_isolation="VERIFIED"
+        ).content()
 
 
 @pytest.mark.parametrize(
-    "index,output",
+    "field,value",
     [
-        (0, "Status: Disabled\n"),
-        (1, PF_PREFIX.splitlines()[0] + "\n"),
-        (1, "pass in quick all\n" + PF_PREFIX),
-        (1, PF_PREFIX.replace("7497", "7496")),
-        (2, "lo0\nen0 (skip)\n"),
-        (2, "lo0\nen0\nen0\n"),
-        (2, "unexpected format\n"),
-        (3, "all tcp 192.0.2.1:7497 <- 192.0.2.2:10000 ESTABLISHED:ESTABLISHED\n"),
+        ("policy", "operator_attested_h1_readback_v1"),
+        ("localhost_only", "UNKNOWN"),
+        ("download_open_orders", "OPERATOR_ATTESTED_ON"),
     ],
 )
-def test_effective_ingress_missing_unsafe_or_unknown_denies(index, output):
-    def command(argv, deadline):
-        return output if argv == PF_COMMANDS[index] else pf_output(argv)
+def test_single_user_claim_change_after_handshake_stops_request(real_run, field, value):
+    def mutate(adapter):
+        adapter._activation.claims = replace(adapter._activation.claims, **{field: value})
 
-    with pytest.raises(ObservationError, match="ingress"):
-        verify_ingress(command, 123, RULE_HASH)
-
-
-def test_effective_ingress_permission_failure_and_mid_probe_change_deny():
-    def unavailable(*args):
-        raise PermissionError("Synthetic denied PF inspection")
-
-    with pytest.raises(PermissionError):
-        verify_ingress(unavailable, 123, RULE_HASH)
-    calls = []
-
-    def changed(argv, deadline):
-        calls.append(argv)
-        return "" if argv == PF_COMMANDS[1] and calls.count(argv) > 1 else pf_output(argv)
-
-    with pytest.raises(ObservationError, match="ingress_changed"):
-        verify_ingress(changed, 123, RULE_HASH)
-
-
-def test_loopback_skip_does_not_weaken_nonloopback_ingress_guard():
-    def command(argv, deadline):
-        return "lo0 (skip)\nen0\n" if argv == PF_COMMANDS[2] else pf_output(argv)
-
-    assert verify_ingress(command, 123, RULE_HASH) == ("en0", "lo0")
-
-
-@pytest.mark.parametrize("endpoint", ["192.0.2.2:7497", "[::1]:7497"])
-def test_preexisting_target_state_denies_even_with_new_block_rules(endpoint):
-    def command(argv, deadline):
-        if argv == PF_COMMANDS[3]:
-            return f"all tcp 192.0.2.1:12345 -> {endpoint} ESTABLISHED:ESTABLISHED\n"
-        return pf_output(argv)
-
-    with pytest.raises(ObservationError, match="existing_states"):
-        verify_ingress(command, 123, RULE_HASH)
-
-
-@pytest.mark.parametrize(
-    "state",
-    [
-        "all tcp 192.0.2.1:12345 -> 192.0.2.2:443 ESTABLISHED:ESTABLISHED\n",
-        "all tcp 127.0.0.1:12345 -> 127.0.0.1:7497 ESTABLISHED:ESTABLISHED\n",
-        "all tcp [::1]:12345 -> [::1]:7497 ESTABLISHED:ESTABLISHED\n",
-    ],
-)
-def test_unrelated_states_do_not_require_flushing_tws_or_other_connections(state):
-    def command(argv, deadline):
-        if argv == PF_COMMANDS[3]:
-            return state
-        return pf_output(argv)
-
-    assert verify_ingress(command, 123, RULE_HASH) == ("en0", "lo0", "utun0")
+    real_run.state.after_start = mutate
+    result = real_run.run()
+    assert result.error is None and not result.public["acquisition_complete"]
+    assert 308 not in [code for code, _ in result.peer.frames]
+    assert len(real_run.construction) == 1
 
 
 @pytest.mark.parametrize("version", [219, 220, 225, 226])
@@ -250,9 +190,9 @@ def bootstrap():
 
 def test_bootstrap_cannot_install_from_workspace_cli_or_environment(bootstrap, monkeypatch, capsys):
     def forbidden(*args):
-        pytest.fail("Uninstalled bootstrap reached confinement or application activation")
+        pytest.fail("Uninstalled bootstrap reached accepted installation or application activation")
 
-    monkeypatch.setattr(bootstrap, "confine", forbidden)
+    monkeypatch.setattr(bootstrap, "read_protected", forbidden)
     monkeypatch.setenv("ALPHAFORGE_ENABLE_REAL_CONFIG", "1")
     monkeypatch.setattr(bootstrap.sys, "argv", [str(bootstrap.__file__)])
     assert bootstrap.main() == 1
@@ -285,7 +225,7 @@ def test_bootstrap_manifest_rejects_alternate_imports_and_changed_bytes(bootstra
         bootstrap.verify_image(manifest, image)
 
 
-def test_bootstrap_rejects_user_owned_acceptance_and_duplicate_keys(bootstrap, tmp_path):
+def test_bootstrap_rejects_unsafe_parent_and_duplicate_keys(bootstrap, tmp_path):
     record = tmp_path / "fake-acceptance.json"
     record.write_text('{"approved":true}')
     record.chmod(0o444)
@@ -297,64 +237,86 @@ def test_bootstrap_rejects_user_owned_acceptance_and_duplicate_keys(bootstrap, t
 
 @pytest.mark.parametrize(
     "fault",
-    [None, "expired", "revoked", "review", "uid", "artifact", "sandbox", "signal", "host_probe"],
+    [
+        None,
+        "expired",
+        "future",
+        "revoked",
+        "review",
+        "uid",
+        "artifact",
+        "signal",
+        "old_policy",
+        "missing_review",
+        "unaccepted",
+        "writable_image",
+        "claims",
+        "record_extra",
+    ],
 )
 def test_bootstrap_synthetic_installation_denial_and_revocation(
     bootstrap, tmp_path, monkeypatch, fault
 ):
-    """Simulated root custody only; actual confinement/gate entry are intercepted.
-
-    The real owner/mode denial is tested separately. Never creates a real permit.
-    """
+    """Fictional accepted release, mocked custody/image/gate; no real installation."""
     install, image = tmp_path / "install", tmp_path / "image"
-    evidence, private = tmp_path / "evidence", tmp_path / "private"
+    evidence, private = install / "evidence", install / "private"
     for directory in (install, image, evidence, private):
         directory.mkdir(mode=0o700)
-    preflight = private / "claims.json"
+    preflight = private / "preflight.json"
     preflight.write_text("SYNTHETIC ONLY")
     preflight.chmod(0o600)
     now = datetime.now(UTC)
-    record = {
+    release = {
         "schema_version": 1,
+        "policy": g.POLICY,
         "uid": os.getuid(),
         "reviewer": "SYNTHETIC REVIEWER",
-        "deployment_id": "synthetic-deployment",
-        "attempt_id": "a" * 32,
-        "accepted_at": (now - timedelta(seconds=30)).isoformat(),
-        "expires_at": (now + timedelta(minutes=1)).isoformat(),
+        "decision": "ACCEPTED",
         "review_sha256": bootstrap.sha(b"SYNTHETIC REVIEW"),
         "artifact_sha256": g._artifact_digest(),
+    }
+    attempt = {
+        "schema_version": 1,
+        "policy": g.POLICY,
+        "deployment_id": "synthetic-deployment",
+        "attempt_id": "a" * 32,
+        "not_before": (now - timedelta(seconds=30)).isoformat(),
+        "expires_at": (now + timedelta(minutes=1)).isoformat(),
         "claims_sha256": "b" * 64,
-        "ingress_rules_sha256": RULE_HASH,
-        "localhost_evidence_sha256": bootstrap.sha(b"SYNTHETIC UI"),
-        "entrypoint_acceptance_sha256": bootstrap.sha(b"SYNTHETIC ENTRYPOINT"),
-        "preflight": str(preflight),
-        "evidence_root": str(evidence),
         "revoked": False,
     }
     manifest = {
         "artifact/tools/ibkr_bootstrap_once.py": {"sha256": bootstrap.sha(b"SYNTHETIC CODE")}
     }
     manifest_bytes = json.dumps(manifest).encode()
-    record["image_manifest_sha256"] = bootstrap.sha(manifest_bytes)
+    release["image_manifest_sha256"] = bootstrap.sha(manifest_bytes)
     if fault == "expired":
-        record["expires_at"] = (now - timedelta(seconds=1)).isoformat()
+        attempt["expires_at"] = (now - timedelta(seconds=1)).isoformat()
+    elif fault == "future":
+        attempt["not_before"] = (now + timedelta(seconds=10)).isoformat()
     elif fault == "revoked":
-        record["revoked"] = True
+        attempt["revoked"] = True
     elif fault == "review":
-        record["review_sha256"] = "0" * 64
+        release["review_sha256"] = "0" * 64
     elif fault == "uid":
-        record["uid"] += 1
+        release["uid"] += 1
     elif fault == "artifact":
-        record["artifact_sha256"] = "0" * 64
+        release["artifact_sha256"] = "0" * 64
+    elif fault == "old_policy":
+        release["policy"] = "operator_attested_h1_readback_v1"
+    elif fault == "unaccepted":
+        release["decision"] = "PENDING"
+    elif fault == "record_extra":
+        attempt["enable_real"] = True
     files = {
-        "installation.json": json.dumps(record).encode(),
+        "accepted-release.json": json.dumps(release).encode(),
+        "attempt.json": json.dumps(attempt).encode(),
         "review.txt": b"SYNTHETIC REVIEW",
-        "entrypoint-acceptance.txt": b"SYNTHETIC ENTRYPOINT",
-        "localhost-evidence.bin": b"SYNTHETIC UI",
         "image-manifest.json": manifest_bytes,
         "bootstrap.py": b"SYNTHETIC CODE",
     }
+    if fault == "missing_review":
+        files.pop("review.txt")
     monkeypatch.setattr(bootstrap, "INSTALL", install)
     monkeypatch.setattr(bootstrap, "IMAGE", image)
     monkeypatch.setattr(bootstrap, "__file__", str(install / "bootstrap.py"))
@@ -365,43 +327,44 @@ def test_bootstrap_synthetic_installation_denial_and_revocation(
     monkeypatch.setattr(bootstrap, "protected", lambda *args, **kwargs: None)
     monkeypatch.setattr(bootstrap, "read_protected", lambda path, limit: files[path.name])
     monkeypatch.setattr(bootstrap, "verify_image", lambda *args: None)
-    monkeypatch.setattr(bootstrap.os, "statvfs", lambda path: SimpleNamespace(f_flag=os.ST_RDONLY))
+    monkeypatch.setattr(
+        bootstrap.os,
+        "statvfs",
+        lambda path: SimpleNamespace(f_flag=0 if fault == "writable_image" else os.ST_RDONLY),
+    )
     monkeypatch.setattr(bootstrap.os, "environ", {})
-    old_path = bootstrap.sys.path.copy()
-    monkeypatch.setattr(bootstrap.sys, "path", old_path.copy())
+    monkeypatch.setattr(bootstrap.sys, "path", bootstrap.sys.path.copy())
     entered = []
-
-    def confine(policy):
-        assert "network-outbound" in policy and "localhost:7497" in policy
-        if fault == "sandbox":
-            raise ValueError("Synthetic confinement failure")
 
     def gate_entry(argv):
         entered.append(argv)
         assert g._APPROVED_ISSUER is not None
         assert g._ACCEPTED_DEPLOYMENT.reviewer == "SYNTHETIC REVIEWER"
+        assert g._ACCEPTED_DEPLOYMENT.policy == g.POLICY
+        assert argv == [
+            "--preflight",
+            str(preflight),
+            "--sdk-source",
+            str(image / "sdk"),
+            "--evidence-dir",
+            str(evidence),
+        ]
         if fault == "signal":
-            handler = bootstrap.signal.getsignal(bootstrap.signal.SIGTERM)
             try:
-                handler(bootstrap.signal.SIGTERM, None)
+                bootstrap.signal.getsignal(bootstrap.signal.SIGTERM)(bootstrap.signal.SIGTERM, None)
             except KeyboardInterrupt:
                 assert g._ACCEPTED_DEPLOYMENT.revoked is True
                 raise
         return 0
 
-    monkeypatch.setattr(bootstrap, "confine", confine)
     monkeypatch.setattr(g, "main", gate_entry)
     monkeypatch.setattr(g, "read_preflight", lambda path: b"SYNTHETIC")
     monkeypatch.setattr(g, "_parse_claims", lambda data: object())
-    monkeypatch.setattr(g, "_claims_identity", lambda claims: record["claims_sha256"])
-    monkeypatch.setattr(g, "verify_ingress", lambda *args: ())
-
-    def command(*args):
-        if fault == "host_probe":
-            raise PermissionError("Synthetic host probe denied")
-        return "synthetic"
-
-    monkeypatch.setattr(g, "_command", command)
+    monkeypatch.setattr(
+        g,
+        "_claims_identity",
+        lambda claims: "c" * 64 if fault == "claims" else attempt["claims_sha256"],
+    )
     assert bootstrap.main() == (0 if fault is None else 1)
     assert bool(entered) is (fault in {None, "signal"})
     assert g._APPROVED_ISSUER is None and g._ACCEPTED_DEPLOYMENT is None

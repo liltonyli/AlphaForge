@@ -44,7 +44,6 @@ from alphaforge.ibkr.config_readback import (
     _verify_persisted,
     _write_verified,
 )
-from alphaforge.ibkr.deployment import verify_ingress
 from alphaforge.ibkr.handshake import _APPROVAL_SEAL, OperatorPreflight, _HandshakeApproval
 from alphaforge.ibkr.observations import ObservationError, integer, require, text
 from alphaforge.ibkr.runtime import ReadOnlyRuntimeAdapter
@@ -56,7 +55,7 @@ from alphaforge.paper.financial_admission import AdmissionCode as C
 from alphaforge.paper.financial_admission import AdmissionOutcome as O
 from alphaforge.paper.financial_admission import validate_contract
 
-POLICY = "operator_attested_h1_readback_v1"
+POLICY = "single_user_paper_readonly_v1"
 _REAL_SEAL = object()
 _socket_type = (
     socket.socket
@@ -113,22 +112,19 @@ class _AcceptedDeployment:
     expires_at: datetime
     purpose: str = PURPOSE
     revoked: bool = False
-    ingress_rules_sha256: str | None = None
-    localhost_evidence_sha256: str | None = None
+    policy: str = POLICY
 
     def content(self) -> dict:
         validate_contract(self, _AcceptedDeployment)
         for value in (self.issuer_sha256, self.artifact_sha256, self.claims_sha256):
             _hash(value)
-        for value in (self.ingress_rules_sha256, self.localhost_evidence_sha256):
-            if value is not None:
-                _hash(value)
         for value in (self.deployment_id, self.reviewer):
             text(value, 128)
         require(
             len(self.attempt_id) == 32
             and all(c in "0123456789abcdef" for c in self.attempt_id)
             and self.purpose == PURPOSE
+            and self.policy == POLICY
             and Path(self.artifact_root).is_absolute()
             and self.accepted_at.tzinfo is UTC
             and self.expires_at.tzinfo is UTC
@@ -145,7 +141,7 @@ class _AcceptedDeployment:
 
 
 # Both trust anchors remain absent. Only a future independently accepted private
-# bootstrap may install them together; no CLI, file, environment or TTY installer.
+# bootstrap may install them together. CLI/env/TTY alone confer no review authority.
 _APPROVED_ISSUER: _ReviewedIssuer | None = None
 _ACCEPTED_DEPLOYMENT: _AcceptedDeployment | None = None
 _CONSUMED_DEPLOYMENTS: set[str] = set()
@@ -248,6 +244,7 @@ class _Claims:
     observed_at: datetime
     resubmission: str
     localhost_only: str = "UNKNOWN"
+    download_open_orders: str = "UNKNOWN"
 
     def content(self) -> dict:
         validate_contract(self, _Claims)
@@ -308,6 +305,8 @@ class _Claims:
             and self.readonly_api == "OPERATOR_ATTESTED_ON"
             and self.automatic_binding == "OPERATOR_ATTESTED_OFF"
             and self.resubmission == "OPERATOR_ATTESTED_OFF"
+            and self.localhost_only == "OPERATOR_ATTESTED_ON"
+            and self.download_open_orders == "OPERATOR_ATTESTED_OFF"
             and self.client_id_checked is True
             and self.historical_state == "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
             "real_config_unknown_or_conflicting_claims",
@@ -365,8 +364,7 @@ class _LocalObservation:
     observed_at: datetime
     listener_address: str = "127.0.0.1:7497"
     listener_family: str = "IPv4"
-    ingress_rules_sha256: str | None = None
-    ingress_interfaces: tuple[str, ...] = ()
+    network_isolation: str = "NOT_ESTABLISHED_SINGLE_USER_POLICY"
 
     def content(self) -> dict:
         validate_contract(self, _LocalObservation)
@@ -375,12 +373,15 @@ class _LocalObservation:
         text(self.listener_address, 64)
         require(self.listener_family in {"IPv4", "IPv6"}, "real_config_listener_family")
         require(
+            self.network_isolation == "NOT_ESTABLISHED_SINGLE_USER_POLICY",
+            "real_config_no_os_isolation_claim",
+        )
+        require(
             self.observed_at.tzinfo is UTC and self.started_at.tzinfo is UTC, "real_config_os_utc"
         )
         return asdict(self) | {
             "started_at": self.started_at.isoformat(),
             "observed_at": self.observed_at.isoformat(),
-            "ingress_interfaces": list(self.ingress_interfaces),
         }
 
     def identity(self) -> dict:
@@ -461,20 +462,13 @@ def _observe_local(claims: _Claims, deadline_ns: int) -> _LocalObservation:
         (family, address) in {("IPv4", "127.0.0.1:7497"), ("IPv4", "*:7497"), ("IPv6", "*:7497")},
         "real_config_listener_binding",
     )
-    policy_hash, interfaces = None, ()
-    if address == "*:7497":
-        deployment = _ACCEPTED_DEPLOYMENT
-        require(
-            type(deployment) is _AcceptedDeployment
-            and deployment.ingress_rules_sha256 is not None
-            and deployment.localhost_evidence_sha256 is not None
-            and claims.localhost_only == "OPERATOR_ATTESTED_ON",
-            "real_config_listener_restriction_not_accepted",
-        )
-        _reviewed(_APPROVED_ISSUER)
-        policy_hash = deployment.ingress_rules_sha256
-        interfaces = verify_ingress(_command, deadline_ns, policy_hash)
-        require(_ACCEPTED_DEPLOYMENT is deployment, "real_config_deployment_changed")
+    # Versioned single-user policy: an observed bind is not an ingress verdict.
+    # Both literal and wildcard listeners require current local-only attestation.
+    # Production callers still pass the independent issuer/deployment checks.
+    require(
+        claims.policy == POLICY and claims.localhost_only == "OPERATOR_ATTESTED_ON",
+        "real_config_listener_policy",
+    )
     result = _LocalObservation(
         pid,
         uid,
@@ -484,8 +478,6 @@ def _observe_local(claims: _Claims, deadline_ns: int) -> _LocalObservation:
         datetime.now(UTC),
         address,
         family,
-        policy_hash,
-        interfaces,
     )
     result.validate(claims)
     return result
@@ -524,7 +516,9 @@ class _RealScope(ReadbackScope):
             "real_config_runner_changed",
         )
         return core.content() | {
-            "real_scope_version": 3,
+            "real_scope_version": 4,
+            "trust_policy": POLICY,
+            "os_network_exclusivity": "NOT_CLAIMED",
             "accepted_server_versions": [219, 226],
             "preflight_sha256": self.preflight_sha256,
             "local_observation_sha256": self.local_observation_sha256,

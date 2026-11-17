@@ -55,6 +55,8 @@ def claims():
         "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
         now - timedelta(seconds=1),
         "OPERATOR_ATTESTED_OFF",
+        "OPERATOR_ATTESTED_ON",
+        "OPERATOR_ATTESTED_OFF",
     )
 
 
@@ -84,6 +86,9 @@ def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch
     "field,value",
     [
         ("purpose", "snapshot"),
+        ("policy", "operator_attested_h1_readback_v1"),
+        ("localhost_only", "UNKNOWN"),
+        ("download_open_orders", "OPERATOR_ATTESTED_ON"),
         ("account", ""),
         ("client_id", 0),
         ("client_id", True),
@@ -148,7 +153,9 @@ def test_fictional_os_probe_parsing_and_listener_binding(claims, monkeypatch):
     monkeypatch.setattr(
         g,
         "_command",
-        lambda argv, deadline: original(argv, deadline).replace("n127.0.0.1:7497", "n*:7497"),
+        lambda argv, deadline: original(argv, deadline).replace(
+            "n127.0.0.1:7497", "n192.0.2.1:7497"
+        ),
     )
     with pytest.raises(ObservationError, match="listener"):
         g._observe_local(claims, time.monotonic_ns() + 1_000_000_000)

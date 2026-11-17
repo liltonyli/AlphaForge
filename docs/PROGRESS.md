@@ -1,5 +1,62 @@
 # Progress
 
+## Single-user Paper read-only V1 candidate
+
+Owner explicitly authorized a versioned single-user trust model replacing the
+privileged PF/dedicated-UID/root-supervisor proposal. Continued the same candidate
+branch from `b6c0a116a1ab959084c6e3d127973ee6ca5aa6fb`; main rechecked at expected
+`c6f2d987cf2bc74835b5da6e5cceb814f44e7ac1`. Historical source/commits and private
+evidence remain intact, including the immediately preceding host-capability report.
+
+Implemented `single_user_paper_readonly_v1`, real scope v4, explicit absence of OS
+network-exclusivity claims, and current localhost/download-open-orders attestations.
+The fixed current-user Bootstrap requires a read-only complete image, actual
+independent accepted-release record and a separate short-lived owner attempt;
+old policy records reject. Retained both default-absent issuer/deployment anchors,
+single-use TTY approval, exact process/account/session/client and native-version
+bindings, allowlist, expiry/revocation, evidence and cleanup. Removed the proposed
+PF helper and production Seatbelt/root prerequisites; no new module or service.
+
+Focused new/affected policy, bootstrap, real-gate, readback and configuration-
+evidence verification passed **411 cases in 33.64s**, under verified OS full network
+denial plus Python socket denial. Initial 3 failing test-placement cases are
+preserved and corrected; no unchanged M1–M6 re-audit or full-suite claim. Ruff
+check/format and git diff --check passed. Final post-test formatting only added a
+blank line. Runtime/dependencies/SDK match the prior inventoried bytes; no download
+or lock change. Built and mounted a new UDRO candidate image: complete manifest
+matched, write failed EROFS, relocated Python/SDK staging worked, and both default
+gate and uninstalled bootstrap stayed BLOCKED. Temporary image was detached.
+
+See [single-user policy and exact operator runbook](IBKR_SINGLE_USER_READONLY_V1.md)
+and private `/private/tmp/alphaforge-single-user-v1-verification/`. Final local HEAD,
+diff/image/file hashes and logs form one targeted acceptance package. Ready for
+that review, **not independently accepted**, installed, or authorized to connect.
+No accepted-release/real attempt/credentials/account contents were generated.
+No push, PR, merge, TWS connection, order or configuration write. First connect,
+Funding Admission, Paper Execution and Live Trading remain NO-GO.
+
+## macOS deployment capability check (2026-11-16)
+
+Preserved candidate HEAD `b6c0a116a1ab959084c6e3d127973ee6ca5aa6fb` and all
+previous source/evidence. No product code changes, repeated suite/audit, new
+commit, Broker access or system mutation. Ordinary own-process ps succeeded
+outside the tool sandbox but failed both under native allow-default Seatbelt and
+the candidate profile. Non-setuid libproc returned PID/UID/start/path for our own
+synthetic processes inside those profiles. Both confined and unrelated plain
+Python processes reached self-created IPv4/IPv6 ephemeral loopback endpoints;
+listeners were closed. This establishes the candidate's missing unique-entrypoint
+control, not PF filtering or TWS reachability.
+
+Owner authorized five read-only sudo/PF inspections. The first sudo -n command
+required a password, so subsequent privileged checks stopped. PF runtime policy
+and effective ingress remain UNKNOWN; no rules, users, permissions or services
+were changed. Existing candidate is NO as a complete deployment; a dedicated
+non-login runner UID, fixed one-shot supervisor and PF UID filtering is the single
+proposed replacement design, conditional on actual privileged synthetic validation
+and targeted acceptance of the explicit distinct-UID/inspection boundary changes.
+See [capability decision](IBKR_MACOS_DEPLOYMENT_CAPABILITY_20261116.md). First real
+connection and all funding/execution/live gates remain NO-GO.
+
 ## First real Paper connection unblock implementation (2026-11-16)
 
 One independent local worktree/branch, `fix/ibkr-first-readonly-unblock`, based on

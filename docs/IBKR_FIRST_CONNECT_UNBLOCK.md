@@ -1,5 +1,10 @@
 # First Paper read-only connection: local unblock delivery
 
+Historical privileged-deployment candidate. The owner has since authorized the
+[single-user V1 replacement](IBKR_SINGLE_USER_READONLY_V1.md) for targeted review.
+Keep this report as historical evidence; its privileged installation commands
+are not the current proposed deployment. No replacement acceptance is implied.
+
 Date: 2026-11-16 Pacific. **FIRST REAL READ-ONLY CONNECT: NO-GO.**
 Funding Admission, Paper Execution and Live Trading remain **NO-GO**.
 
