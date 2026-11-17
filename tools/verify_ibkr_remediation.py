@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import socket
 import sys
 import tempfile
 import time
@@ -11,7 +10,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import current_thread, main_thread
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -30,7 +28,7 @@ def main() -> int:
     sys.addaudithook(deny)
     from verify_ibkr_wire import FakeSocket
 
-    from alphaforge.ibkr import runtime_lease, scoped_acquisition, wire_transport
+    from alphaforge.ibkr import runtime_lease, scoped_acquisition
     from alphaforge.ibkr.activation_gate import _RETAINED
     from alphaforge.ibkr.activation_io import PrivateEvidence
     from alphaforge.ibkr.collector import CollectorConfig, PaperEndpoint
@@ -41,6 +39,7 @@ def main() -> int:
         PaperScopedReadOnlyAdapter,
         _parse_scoped,
         _run_from_preflight,
+        run_scoped_offline,
     )
     from alphaforge.ibkr.sdk_source import stage_sdk
     from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter
@@ -271,7 +270,7 @@ def main() -> int:
                             lease.close()
 
                 @unittest.skipIf(args.reproduce_rejected, "Post-remediation regression")
-                def test_production_issuer_with_real_activation_and_fake_socket_constructor(self):
+                def test_controlled_issuer_with_explicit_fake_socket_factory(self):
                     folder = Path(tmp) / "private"
                     folder.mkdir(mode=0o700)
                     evidence = PrivateEvidence(folder, "a" * 32)
@@ -279,23 +278,25 @@ def main() -> int:
                     calls = []
                     peer = FakeSocket()
 
-                    def constructor(family, kind):
-                        self.assertEqual((family, kind), (socket.AF_INET, socket.SOCK_STREAM))
+                    def constructor():
                         self.assertTrue((folder / ("a" * 32) / "intent.json").exists())
                         self.assertTrue((folder / ("a" * 32) / "approval.json").exists())
                         calls.append("constructed")
                         return peer
 
-                    proxy = SimpleNamespace(
-                        socket=constructor, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM
+                    cfg, preflight = _parse_scoped(preflight_data())
+                    result = run_scoped_offline(
+                        cfg,
+                        preflight,
+                        sdk,
+                        Terminal(),
+                        evidence,
+                        "a" * 32,
+                        socket_factory=constructor,
                     )
-                    with patch.object(wire_transport, "socket", proxy):
-                        result = _run_from_preflight(
-                            preflight_data(), sdk, Terminal(), evidence, "a" * 32
-                        )
                     self.assertEqual(calls, ["constructed"])
                     self.assertEqual(result["status"], "SCOPED_SNAPSHOT_COMPLETE")
-                    self.assertEqual(result["evidence_kind"], "unverified_wire")
+                    self.assertEqual(result["evidence_kind"], "controlled_fake_wire")
                     self.assertTrue(result["transport_closed"] and result["lease_released"])
                     self.assertFalse(result["financial_complete"] or result["execution_authorized"])
                     self.assertEqual(result["paper_identity"], "UNKNOWN")
@@ -357,7 +358,7 @@ def main() -> int:
                     self.assertEqual(evidence.names, ["intent.json"])
 
                 @unittest.skipIf(args.reproduce_rejected, "Post-remediation regression")
-                def test_production_evidence_failure_and_failed_physical_close(self):
+                def test_controlled_evidence_failure_and_failed_physical_close(self):
                     for failure in (
                         "intent.json",
                         "approval.json",
@@ -374,34 +375,39 @@ def main() -> int:
                             calls.append(1)
                             return peer
 
-                        proxy = SimpleNamespace(
-                            socket=constructor,
-                            AF_INET=socket.AF_INET,
-                            SOCK_STREAM=socket.SOCK_STREAM,
-                        )
-                        with patch.object(wire_transport, "socket", proxy):
-                            if failure is None:
-                                result = _run_from_preflight(
-                                    preflight_data(), sdk, Terminal(), evidence, "d" * 32
+                        cfg, preflight = _parse_scoped(preflight_data())
+                        if failure is None:
+                            result = run_scoped_offline(
+                                cfg,
+                                preflight,
+                                sdk,
+                                Terminal(),
+                                evidence,
+                                "d" * 32,
+                                socket_factory=constructor,
+                            )
+                            self.assertEqual(result["status"], "INCOMPLETE")
+                            self.assertFalse(result["transport_closed"] or result["lease_released"])
+                            self.assertEqual(len(_RETAINED), 1)
+                            with self.assertRaises(ObservationError):
+                                _run_from_preflight(
+                                    preflight_data(), sdk, Terminal(), Evidence(), "e" * 32
                                 )
-                                self.assertEqual(result["status"], "INCOMPLETE")
-                                self.assertFalse(
-                                    result["transport_closed"] or result["lease_released"]
+                            retained = _RETAINED.pop()
+                            peer.fail_close = False
+                            retained._port.close()
+                            retained._lease.close()
+                        else:
+                            with self.assertRaises(OSError):
+                                run_scoped_offline(
+                                    cfg,
+                                    preflight,
+                                    sdk,
+                                    Terminal(),
+                                    evidence,
+                                    "d" * 32,
+                                    socket_factory=constructor,
                                 )
-                                self.assertEqual(len(_RETAINED), 1)
-                                with self.assertRaises(ObservationError):
-                                    _run_from_preflight(
-                                        preflight_data(), sdk, Terminal(), Evidence(), "e" * 32
-                                    )
-                                retained = _RETAINED.pop()
-                                peer.fail_close = False
-                                retained._port.close()
-                                retained._lease.close()
-                            else:
-                                with self.assertRaises(OSError):
-                                    _run_from_preflight(
-                                        preflight_data(), sdk, Terminal(), evidence, "d" * 32
-                                    )
                         if failure in {"intent.json", "approval.json"}:
                             self.assertEqual(calls, [])
                         else:

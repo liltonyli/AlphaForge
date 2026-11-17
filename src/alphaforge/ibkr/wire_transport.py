@@ -110,13 +110,13 @@ class _Activation:
             self._opened = True  # Failure never grants a second connection attempt.
         if self._purpose == "config_readback_once":
             require(callable(self._factory), "config_real_activation_disabled")
-        if self._factory is not None:
-            result = self._factory()
-            require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
-            return result
-        # Only an operator gate issues a production handoff. Offline verification
-        # substitutes this module's constructor; it never opens a real socket.
-        return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # Legacy operator approval never grants production networking. Consume
+        # the attempt before denial; only the separate R1 override can use its
+        # independently gated real constructor. Controlled tests require OS denial.
+        require(callable(self._factory), "legacy_real_activation_disabled")
+        result = self._factory()
+        require(not isinstance(result, socket.socket), "test_socket_cannot_be_real")
+        return result
 
 
 def _controlled_activation(

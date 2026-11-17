@@ -1,5 +1,112 @@
 # Progress
 
+## R1-OPS-01 legacy production socket deactivation (2026-11-16)
+
+**Local security acceptance: ACCEPT / R1-OPS-01 CLOSED for the supported legacy
+production socket boundary.** Independent Astra High audit found no blocking
+finding in the reviewed correction. This is neither deployment acceptance nor
+permission to connect. Historical OPEN notes below describe earlier milestones.
+Funding Admission, Paper Execution and Live Trading remain **NO-GO**.
+
+Base: `fe334071523a0cf2cc68262f4f23b3606a3c9d78` (merged PR #68).
+GitHub API reads verified latest `main` equals this exact Base, including a final
+recheck. Post-merge push CI [run 44025813024](https://github.com/liltonyli/AlphaForge/actions/runs/44025813024)
+completed successfully at 2026-11-17T05:49:10Z (2026-11-16 Pacific); both Tests and
+Ruff and Frontend verification jobs succeeded. This is Base CI evidence, not CI
+for the unpushed local change. No remote write was performed.
+
+Independent worktree:
+`/private/tmp/alphaforge-ibkr-legacy-real-network-deactivation-v1`, branch
+`fix/ibkr-legacy-real-network-deactivation-v1`. The original main worktree was
+clean and remains untouched. The final local commit and changed-file hashes are
+recorded in the local verification manifest and independent audit attestation;
+no commit identifier is embedded recursively in its own source.
+
+Inspected all requested modules, their consumers, native SDK connection wiring,
+launchers and verification seams. Both handshake launcher / module `main` /
+`_run_gate` and scoped launcher / module `main` / `_run_from_preflight` /
+`_run_scoped_gate`, shared `_launch_gate`, direct `_Activation` and direct
+`PaperReadOnlyWireAdapter._start_with_activation` converge on the legacy
+`_Activation.open_socket`. The handshake module's `-m` dispatch calls `main`;
+the scoped module has no `__main__` dispatch. The full inventory and operational
+impact are in `IBKR_R1_REVIEWED_READONLY_CONNECTION_V1.md`.
+
+Only one production method changed. After existing claim/reuse checks consume
+`_opened`, it requires a callable controlled factory and removes the real socket
+constructor. Factory=None and non-callable values fail closed with
+`legacy_real_activation_disabled`. The config-purpose denial and rejection of
+socket instances remain. A failed attempt cannot retry even if its factory is
+later replaced. Operator prompts/evidence can still occur, but legacy production
+runs end INCOMPLETE before constructor/connect/send and return failure. No retry,
+fallback launcher, order/cancel/config-write or execution permission was added.
+
+`_RealActivation` has separate construction/open overrides and was not edited.
+Its issuer and accepted deployment remain None. No issuer/bootstrap was installed
+or changed. Explicit FakeSocket factories retain offline behavior. Two old
+remediation-verifier success/failed-close cases were migrated from a monkeypatched
+production constructor to existing `run_scoped_offline`, preserving wire,
+evidence-ordering and physical-close assertions; evidence kind now correctly
+asserts `controlled_fake_wire`. A new opt-in verifier runs the new native cases.
+
+| Final local check | Actual result |
+| --- | --- |
+| New legacy adversarial pytest selection | **20 passed**, 0 failed/skipped, 0.29s; opt-in verifier separately **20 passed**, 0.26s |
+| Affected IBKR/H1/R1, wire/activation/lease/cleanup, financial/pinned/replay selection | **3,000 passed**, 4 SDK-free deselections, 0 failed/skipped, 5 warnings, 67.33s |
+| Four SDK-free boundary tests, fresh isolated process | **4 passed**, 0 failed/skipped, 0.13s |
+| Existing native verifiers | Wire **30**, handshake **21**, activation **13**, scoped **19**, remediation **8**, bootstrap **20**; all passed, all exit 0 |
+| Locked environment | `uv sync --locked --offline` exit 0; 42 resolved, 41 installed from existing cache, no download/SDK install/lockfile change |
+| Complete Ruff lint / format / Git diff checks under OS denial | All exit 0; **281** Python files already formatted |
+
+The final distinct pytest selection is **3,024 passed**, excluding repeat runs;
+separate native unittest verifiers total **111 passed**. No full-repository pytest
+or local-branch remote CI is claimed. Existing warnings are one threaded-fork
+DeprecationWarning and four NumPy generic-timedelta dependency deprecations.
+Python 3.12.16, pytest 9.2.0, Ruff 0.17.4, protobuf 7.36.2 and unchanged pinned
+SDK 1052.1 were used. The SDK source manifest is validated by existing staging;
+no Broker application/process/settings/account observation was made.
+
+Every test process used macOS Seatbelt network denial, empty environment,
+isolated Python, fictional data, Python socket/DNS audit denial, and disabled
+pytest plugin autoload. Wrappers first verified OS denial of loopback ephemeral
+bind, fictional credential-canary read and repository write. No outbound connect
+was used as a canary. Commands/profile/logs/selections and SHA-256 inventory are
+in `/private/tmp/alphaforge-r1-ops01-verification`; repository data/caches and
+verification artifacts were not added to Git.
+
+Initial runs and corrections are retained rather than hidden: nested Seatbelt
+installation required authorized escalation; a default uv cache lock was denied
+before offline synchronization succeeded. Initial new tests were 19 passed / 1
+failed because the direct adapter reports INCOMPLETE rather than propagating the
+socket exception; the assertion was corrected to verify terminal failure, empty
+wire trace and reuse denial. Initial affected tests were 2 failed / 2,998 passed
+because the wrapper omitted the existing ALPHAFORGE_DENIED_CANARY variable;
+correcting only that wrapper produced the complete 3,000-pass rerun. The migrated
+verifier initially failed its old unverified_wire label assertion; its explicit
+controlled transport now requires controlled_fake_wire and all eight cases pass.
+An initial Git check exited 0 but xcrun cache writes were denied; invoking the
+actual Git binary produced a clean final check. No product bypass was observed.
+
+Independent Astra High audit is retained at
+`/private/tmp/alphaforge-r1-ops01-independent-audit/report.txt` (original report
+SHA-256 `5b8be7b6a139e361909a9e9f75adff0b522fad305dce7f4e5566ed542feddb78`).
+It independently reproduced both prior constructor paths with pure in-memory
+sentinels, proved zero post-fix constructors/frames with real SDK gate runners,
+verified terminal reuse and 16-thread contention behavior, ran 212 pytest cases
+(across an initial 211-pass/one missing-canary failure and corrected single-case
+rerun) plus eight remediation-verifier cases. Its acceptance is limited to exact
+reviewed bytes and this legacy boundary, not an external operational signoff.
+The final commit/hash correspondence is appended separately to the local audit.
+
+Remaining external blockers: authenticated immutable R1 issuer/bootstrap and
+accepted deployment; enforceable supervisor/OS entrypoint-network association and
+other-client controls; separate operator authorization for one actual connection;
+independent Broker identity/read-only facts. Callable test factories and arbitrary
+Python are not a security sandbox; effective OS denial remains mandatory for
+verification. No real TWS connection, Broker credentials/private account access,
+orders/cancellations, configuration writes, funding, spending, push, PR or merge.
+The local change is ready for one eventual PR, but no PR is created or authorized
+by this milestone.
+
 ## R1-AUD-01 HIGH targeted remediation (2026-11-16)
 
 Independent audit rejected `b2679a38ea1f621a0bf348bc20e4d0128c1dcd1c` with
