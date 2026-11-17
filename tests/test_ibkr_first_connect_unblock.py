@@ -52,9 +52,12 @@ def test_single_user_listener_preserves_identity_without_isolation_claim(
             g._observe_local(replace(claims, **change), time.monotonic_ns() + 1_000_000_000)
 
 
-def test_old_review_policy_and_false_os_isolation_are_rejected(tmp_path):
+@pytest.mark.parametrize(
+    "old_policy", ["operator_attested_h1_readback_v1", "single_user_paper_readonly_v1"]
+)
+def test_old_review_policy_and_false_os_isolation_are_rejected(tmp_path, old_policy):
     with pytest.raises(ObservationError):
-        g._ReviewedIssuer("a" * 64, str(tmp_path), "operator_attested_h1_readback_v1").digest()
+        g._ReviewedIssuer("a" * 64, str(tmp_path), old_policy).digest()
     now = datetime.now(UTC)
     deployment = g._AcceptedDeployment(
         "synthetic",
@@ -66,7 +69,7 @@ def test_old_review_policy_and_false_os_isolation_are_rejected(tmp_path):
         "d" * 32,
         now,
         now + timedelta(minutes=1),
-        policy="operator_attested_h1_readback_v1",
+        policy=old_policy,
     )
     with pytest.raises(ObservationError):
         deployment.digest()
@@ -82,6 +85,8 @@ def test_old_review_policy_and_false_os_isolation_are_rejected(tmp_path):
         ("policy", "operator_attested_h1_readback_v1"),
         ("localhost_only", "UNKNOWN"),
         ("download_open_orders", "OPERATOR_ATTESTED_ON"),
+        ("order_binding_policy", "OPERATOR_ATTESTED_OFF"),
+        ("global_binding_state", "OPERATOR_ATTESTED_OFF"),
     ],
 )
 def test_single_user_claim_change_after_handshake_stops_request(real_run, field, value):
@@ -265,6 +270,8 @@ def test_bootstrap_rejects_unsafe_parent_and_duplicate_keys(bootstrap, tmp_path)
         "artifact",
         "signal",
         "old_policy",
+        "single_user_v1_release",
+        "single_user_v1_attempt",
         "missing_review",
         "unaccepted",
         "writable_image",
@@ -322,6 +329,10 @@ def test_bootstrap_synthetic_installation_denial_and_revocation(
         release["artifact_sha256"] = "0" * 64
     elif fault == "old_policy":
         release["policy"] = "operator_attested_h1_readback_v1"
+    elif fault == "single_user_v1_release":
+        release["policy"] = "single_user_paper_readonly_v1"
+    elif fault == "single_user_v1_attempt":
+        attempt["policy"] = "single_user_paper_readonly_v1"
     elif fault == "unaccepted":
         release["decision"] = "PENDING"
     elif fault == "record_extra":

@@ -1,5 +1,9 @@
 # Single-user Paper read-only V1: targeted acceptance package
 
+Historical V1 runbook. A local [V2 connection-binding contract](IBKR_SINGLE_USER_READONLY_V2.md)
+candidate replaces the global automatic-binding assertion only for its new policy.
+V1 images and acceptance records must not be relabelled or reused as V2 acceptance.
+
 Status: **candidate, not independently accepted or installed; real connect NO-GO**.
 Owner-authorized replacement policy: `single_user_paper_readonly_v1`.
 Expected/main base: `c6f2d987cf2bc74835b5da6e5cceb814f44e7ac1` (rechecked).

@@ -28,7 +28,7 @@ from alphaforge.paper.financial_admission import AdmissionOutcome as O
 def claims():
     now = datetime.now(UTC)
     return g._Claims(
-        1,
+        2,
         g.PURPOSE,
         g.POLICY,
         "127.0.0.1",
@@ -50,7 +50,7 @@ def claims():
         1,
         "OPERATOR_ATTESTED_PAPER",
         "OPERATOR_ATTESTED_ON",
-        "OPERATOR_ATTESTED_OFF",
+        g.ORDER_BINDING_POLICY,
         True,
         "OPERATOR_ATTESTED_NO_UNRESOLVED_ATTEMPT",
         now - timedelta(seconds=1),
@@ -86,6 +86,8 @@ def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch
     "field,value",
     [
         ("purpose", "snapshot"),
+        ("schema_version", 1),
+        ("policy", "single_user_paper_readonly_v1"),
         ("policy", "operator_attested_h1_readback_v1"),
         ("localhost_only", "UNKNOWN"),
         ("download_open_orders", "OPERATOR_ATTESTED_ON"),
@@ -100,7 +102,9 @@ def test_launcher_default_denies_before_any_private_or_socket_access(monkeypatch
         ("server_version", 227),
         ("paper_login", "UNKNOWN"),
         ("readonly_api", "UNKNOWN"),
-        ("automatic_binding", "OPERATOR_ATTESTED_ON"),
+        ("order_binding_policy", "OPERATOR_ATTESTED_OFF"),
+        ("order_binding_policy", "UNKNOWN"),
+        ("global_binding_state", "OPERATOR_ATTESTED_OFF"),
         ("resubmission", "OPERATOR_ATTESTED_ON"),
         ("resubmission", "UNKNOWN"),
         ("client_id_checked", False),
@@ -541,6 +545,10 @@ def test_invalid_or_late_response_fails_closed(real_run, mode):
         "reqAccountSummary",
         "reqPositions",
         "reqAllOpenOrders",
+        "reqOpenOrders",
+        "reqAutoOpenOrders",
+        "reqOpenOrdersProtoBuf",
+        "reqAutoOpenOrdersProtoBuf",
         "reqMktData",
         "updateConfigProtoBuf",
         "placeOrder",
@@ -558,6 +566,68 @@ def test_only_approved_sdk_operations_allowed(real_run, operation):
     r = real_run.run()
     assert r.error is None and not r.public["acquisition_complete"]
     assert 308 not in [code for code, _ in r.peer.frames]
+
+
+@pytest.mark.parametrize(
+    "operation,args",
+    [
+        ("reqOpenOrders", ()),
+        ("reqAutoOpenOrders", (True,)),
+        ("reqOpenOrdersProtoBuf", (None,)),
+        ("reqAutoOpenOrdersProtoBuf", (None,)),
+    ],
+)
+def test_native_binding_methods_cannot_emit_or_continue(real_run, operation, args):
+    """Synthetic native SDK access must hit the existing deny guard before serialization."""
+
+    def forbidden(adapter):
+        before = list(adapter._port.frames)
+        with pytest.raises(ObservationError, match="sdk_method_forbidden"):
+            getattr(adapter._port._client, operation)(*args)
+        assert list(adapter._port.frames) == before
+
+    real_run.state.after_start = forbidden
+    result = real_run.run(change={"client_id": 101})
+    assert result.error is None and not result.public["acquisition_complete"]
+    assert [code for code, _ in result.peer.frames] == ["hello", 271]
+    assert result.public["transport_closed"] and result.public["lease_released"]
+    assert result.construction_count == 1
+
+
+def test_v2_records_connection_guarantee_without_global_off_claim(real_run):
+    result = real_run.run(change={"client_id": 101, "server_version": None})
+    assert result.error is None and result.public["acquisition_complete"]
+    assert [code for code, _ in result.peer.frames] == ["hello", 271, 308]
+    approval = json.loads((result.directory / "approval.json").read_bytes())
+    intent = approval["acquisition_intent"]
+    claims = intent["operator_claims_A"]
+    scope = intent["scope"]
+    assert claims["schema_version"] == 2 and "automatic_binding" not in claims
+    assert claims["global_binding_state"] == scope["global_binding_state"] == "UNKNOWN"
+    assert claims["order_binding_policy"] == scope["order_binding_policy"] == g.ORDER_BINDING_POLICY
+    assert scope["trust_policy"] == "single_user_paper_readonly_v2"
+    assert scope["real_scope_version"] == 5
+    assert result.deployment.content()["order_binding_policy"] == g.ORDER_BINDING_POLICY
+    isolated(result.adapter.poll())
+
+
+def test_v1_claim_shape_cannot_be_relabelled_as_v2(claims):
+    old = claims.content()
+    del old["global_binding_state"]
+    del old["order_binding_policy"]
+    old["automatic_binding"] = "OPERATOR_ATTESTED_OFF"
+    with pytest.raises(ObservationError, match="real_config_preflight_invalid"):
+        g._parse_claims(json.dumps(old).encode())
+
+
+def test_v2_deployment_cannot_substitute_binding_contract(real_run):
+    def mutate(issuer, deployment):
+        g._ACCEPTED_DEPLOYMENT = replace(deployment, order_binding_policy="GLOBAL_OFF")
+
+    real_run.state.deployment_hook = mutate
+    result = real_run.run()
+    assert isinstance(result.error, ObservationError)
+    assert not real_run.construction
 
 
 def test_final_raw_byte_gate_rejects_unapproved_config_id(real_run):
