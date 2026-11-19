@@ -389,7 +389,7 @@ class PaperConfigReadbackAdapter(PaperReadOnlyWireAdapter):
                 self._config,
                 self.generation,
                 self._clock(),
-                purpose=PURPOSE,
+                purpose=self._activation_purpose,
                 purpose_scope_sha256=digest,
             )
             require(

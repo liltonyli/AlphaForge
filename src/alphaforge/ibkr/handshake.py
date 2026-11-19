@@ -83,7 +83,9 @@ class _HandshakeApproval:
         issued_ns: int,
         expires_ns: int,
         lease_epoch: str | None = None,
-        purpose: Literal["handshake_only", "snapshot", "config_readback_once"] = "handshake_only",
+        purpose: Literal[
+            "handshake_only", "snapshot", "config_readback_once", "account_positions_v1"
+        ] = "handshake_only",
         purpose_scope_sha256: str | None = None,
     ) -> None:
         require(seal is _APPROVAL_SEAL, "handshake_approval_required")
@@ -93,7 +95,8 @@ class _HandshakeApproval:
         preflight._validate(config, datetime.now(UTC))
         require(type(activation) is self._activation_type, "handshake_activation_required")
         require(
-            purpose in {"handshake_only", "snapshot", "config_readback_once"}
+            purpose
+            in {"handshake_only", "snapshot", "config_readback_once", "account_positions_v1"}
             and activation._purpose == purpose,
             "approval_purpose_mismatch",
         )
@@ -103,7 +106,7 @@ class _HandshakeApproval:
             and 0 <= issued_ns < expires_ns <= issued_ns + 10_000_000_000,
             "handshake_approval_deadline",
         )
-        if purpose == "config_readback_once":
+        if purpose in {"config_readback_once", "account_positions_v1"}:
             require(
                 type(purpose_scope_sha256) is str
                 and len(purpose_scope_sha256) == 64

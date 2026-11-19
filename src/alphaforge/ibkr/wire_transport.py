@@ -42,13 +42,16 @@ class _Activation:
         operator_evidence_sha256: str | None,
         *,
         test_factory: Callable | None,
-        purpose: Literal["snapshot", "handshake_only", "config_readback_once"] = "snapshot",
+        purpose: Literal[
+            "snapshot", "handshake_only", "config_readback_once", "account_positions_v1"
+        ] = "snapshot",
         generation: int | None = None,
     ) -> None:
         require(seal is _SEAL, "wire_activation_required")
         require(
             type(purpose) is str
-            and purpose in {"snapshot", "handshake_only", "config_readback_once"},
+            and purpose
+            in {"snapshot", "handshake_only", "config_readback_once", "account_positions_v1"},
             "wire_activation_purpose",
         )
         require(
@@ -56,7 +59,7 @@ class _Activation:
             or (type(generation) is int and generation > 0),
             "wire_activation_generation",
         )
-        if purpose == "config_readback_once":
+        if purpose in {"config_readback_once", "account_positions_v1"}:
             require(callable(test_factory), "config_real_activation_disabled")
         if test_factory is None:
             require(
@@ -123,7 +126,9 @@ def _controlled_activation(
     config: CollectorConfig,
     socket_factory: Callable,
     *,
-    purpose: Literal["snapshot", "handshake_only", "config_readback_once"] = "snapshot",
+    purpose: Literal[
+        "snapshot", "handshake_only", "config_readback_once", "account_positions_v1"
+    ] = "snapshot",
     generation: int | None = None,
 ) -> _Activation:
     return _Activation(
