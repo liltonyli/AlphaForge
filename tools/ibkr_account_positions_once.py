@@ -371,10 +371,11 @@ def accept_main() -> int:
             ),
             "bootstrap_owner_no_overwrite",
         )
-        # Import only verified image source, after complete byte verification.
+        # Terminal support transitively imports packaged dependencies. Use the
+        # same verified image paths as runtime; -I -S must not rely on site state.
         os.environ.clear()
         os.environ.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="C", TZ="UTC")
-        sys.path.insert(0, str(IMAGE / "artifact/src"))
+        sys.path[:0] = [str(IMAGE / "artifact/src"), str(IMAGE / "dependencies")]
         from alphaforge.ibkr.activation_io import OperatorTerminal
 
         terminal = OperatorTerminal()

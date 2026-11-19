@@ -2,7 +2,12 @@
 
 import json
 import os
+import subprocess
+import sys
+import sysconfig
+import textwrap
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -234,3 +239,71 @@ def test_write_once_rejects_replacement_and_symlink(synthetic_install, tmp_path)
     with pytest.raises(FileExistsError):
         b.write_once("link.json", b"REPLACEMENT")
     assert target.read_bytes() == (install / "original.json").read_bytes() == original
+
+
+def test_fresh_isolated_acceptance_imports_only_packaged_dependencies(tmp_path):
+    """No preloaded pytest/application modules may hide missing -I -S imports.
+
+    Only custody verification is synthetic. Execute the real acceptance import
+    sequence in a fresh interpreter and stop BEFORE opening /dev/tty. Never supply
+    a TTY response, publish a receipt or execute the runtime Gate.
+    """
+    root = Path(__file__).resolve().parents[1]
+    install = tmp_path / "SYNTHETIC-NOT-A-REAL-INSTALL"
+    image = install / "image"
+    (image / "artifact").mkdir(parents=True)
+    (image / "artifact/src").symlink_to(root / "src", target_is_directory=True)
+    (image / "dependencies").symlink_to(sysconfig.get_path("purelib"), target_is_directory=True)
+    child = textwrap.dedent("""
+        import importlib.util, json, os, sys
+        from pathlib import Path
+        install, source = map(Path, sys.argv[1:])
+        assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+        assert not any(n in sys.modules for n in ('pandas', 'numpy', 'alphaforge', 'pytest'))
+        events = {'tty_open_intercepted': 0, 'socket_attempts': 0}
+        def deny(event, args):
+            if event.startswith('socket.'):
+                events['socket_attempts'] += 1
+                raise PermissionError('SYNTHETIC test forbids sockets')
+            if event == 'open' and args[0] == '/dev/tty':
+                events['tty_open_intercepted'] += 1
+                raise PermissionError('SYNTHETIC test stops before real TTY open')
+        sys.addaudithook(deny)
+        spec = importlib.util.spec_from_file_location('synthetic_acceptance', source)
+        b = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(b)
+        b.INSTALL, b.IMAGE = install, install / 'image'
+        def synthetic_custody(entry):
+            assert entry == 'accept-deployment.py'
+            return {'synthetic': True}
+        b.installation_binding = synthetic_custody
+        status = b.accept_main()
+        assert status == 1  # We deliberately deny TTY; never accept a deployment.
+        assert events == {'tty_open_intercepted': 1, 'socket_attempts': 0}, events
+        assert 'alphaforge.ibkr.account_positions_gate' not in sys.modules
+        for name in ('pandas', 'numpy'):
+            assert Path(sys.modules[name].__file__).resolve().is_relative_to(
+                (install / 'image/dependencies').resolve())
+        for name in ('owner-acceptance.json', 'accepted-release.json', 'attempt.json'):
+            assert not (install / name).exists()
+        print(json.dumps({'isolated_imports': 'PASS', **events}))
+    """)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            child,
+            str(install),
+            str(root / "tools/ibkr_account_positions_once.py"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={"PATH": os.defpath, "PYTHONPATH": "/SYNTHETIC-UNTRUSTED-PATH-MUST-BE-IGNORED"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.splitlines()[-1])["isolated_imports"] == "PASS"
