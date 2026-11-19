@@ -1,5 +1,86 @@
 # Progress
 
+## Account Positions V1 GitHub delivery preflight (2026-11-18)
+
+Owner authorized committing the existing feature branch, pushing it and opening
+one PR, with no merge, deployment, Broker connection or historical Attempt reuse.
+Remote main was verified as `53c0b45793dfb094b04e0f7f0cd0cd61edb5f674`;
+no remote feature branch or existing PR was found at preflight.
+
+Reviewed all 12 delivery files and matched the production artifact digest to the
+directed-audit record: `91c353421c798db2a908442d4e82d6cf2edf6a249660e523345da4909bbbdf42`.
+AP-AUD-01's explicit unsafe-parent fixture and audited bootstrap/negotiation fixes
+are present. No production code changed during delivery. Method/argument/message
+allowlists agree with the design and synthetic tests; macOS production guards
+remain intact. Added content contains no real account IDs, credentials, private
+approval/raw evidence or deployment keys; account literals are fictional fixtures.
+
+Actual delivery verification: locked offline dependency sync succeeded; full
+SDK-free pytest completed with **7182 passed, 659 skipped, 2527 warnings in
+206.55s**. Warnings are exchange_calendars/NumPy deprecations. Opt-in SDK skips
+are not passes; previously recorded pinned-SDK runs were not repeated for this
+unchanged source digest. Ruff lint passed, format check passed (296 files), and
+git diff --check passed. GitHub CI has not run at this pre-commit milestone;
+the PR and final delivery report will carry its actual status.
+
+The main workspace's existing PROGRESS edit and four historical stashes remain
+untouched. No V2 installation or historical evidence was modified. New immutable
+image/manifest and installation acceptance, authenticated independent deployment
+review, a fresh unused Attempt and new owner approval for exact real Paper
+collection remain outstanding. Funding, execution, trading and SELL authorization
+remain false. Software delivery does not grant Broker authority.
+
+## Account Positions V1 software verification and directed audit (2026-11-18)
+
+Completed the module and one independent Astra High directed security audit.
+No unresolved exploitable product-security blocker was found; recommendation is
+acceptance as a default-closed software candidate, not deployment/run approval.
+The reviewer reproduced and verified repair of a new unsafe-parent test that
+assumed macOS temporary-directory permissions. Final code rejects duplicate
+bootstrap callbacks and verifies unknown-version native negotiation binding.
+
+Actual final verification: new profile pinned SDK/FakeSocket under explicit OS
+network/credential denial and Python socket denial: 99 passed (20.90s). Historical
+R1 V2 pinned gate/first-connect regression: 258 passed (38.56s). Affected generic
+regression: 886 passed, 357 explicit SDK skips (4.03s), one existing NumPy warning.
+Ruff lint and format passed (296 files); git diff --check passed. Reviewer separately
+ran 59 passing SDK-free tests, 64 SDK skips and diff whitespace verification.
+No Linux CI claim is made. Earlier missing-isolation/canary/temp-root failures
+were resolved for the final runs, not counted as passing evidence.
+
+Final audited source artifact SHA-256:
+`91c353421c798db2a908442d4e82d6cf2edf6a249660e523345da4909bbbdf42`.
+See IBKR_ACCOUNT_POSITIONS_V1_AUDIT.md for exact audit scope, finding, verification,
+limitations and single-module PR description. Changes remain on the independent
+local branch, uncommitted/unpushed; no PR/merge or installation was performed.
+Independent new-image/installation acceptance and a fresh owner-approved Attempt
+are still required. No Broker connection, real Paper operation, spend, order,
+Funding Admission, Paper Execution or SELL Authorization occurred.
+
+## Account Positions V1 software candidate (2026-11-18)
+
+Base origin/main is `53c0b45793dfb094b04e0f7f0cd0cd61edb5f674` after fetch.
+Independent branch/worktree: `feature/ibkr-account-positions-v1`,
+`/private/tmp/alphaforge-account-positions-v1`. The original dirty PROGRESS file,
+four historical documentation stashes and existing worktrees were preserved.
+
+Implemented a separate default-closed account_positions_v1 purpose, native
+Summary/Positions completion, exact method/message/argument/payload allowlist,
+sealed approval and independent R1-style deployment/attempt records. Reused
+SDK/Bridge/reducer partial validation, lease, wire cleanup and verified evidence.
+No order completion is synthesized; no funding, execution or sell authority.
+The new fixed bootstrap uses R1-AccountPositions-V1, never the V2 installation.
+
+Actual preliminary verification: locked offline uv sync succeeded; pinned SDK
+FakeSocket focused run passed 86 tests. Affected SDK-free regression passed 861,
+skipped 345 (explicit opt-in SDK tests), with one existing NumPy deprecation.
+Initial checks exposed test-harness prerequisites (temporary parent modes and
+OS-denied canary); these were reported and the regression was rerun with its
+required unsafe-parent fixture path. Final added adversarial tests, OS-denied SDK
+regressions and independent Astra High directed audit are pending at this entry.
+No new image or accepted deployment exists; no real Broker operation, spend,
+merge, order or trading authorization occurred. See IBKR_ACCOUNT_POSITIONS_V1.md.
+
 ## V2 local Git delivery preparation (2026-11-17)
 
 Owner authorized one local commit only. Verified exactly seven delivery files:
