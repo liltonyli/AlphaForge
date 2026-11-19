@@ -245,7 +245,7 @@ def real_run(sdk, request, claims, tmp_path, monkeypatch):
         attempt = "a" * 32
         deployment = g._AcceptedDeployment(
             f"fictional-deployment-{len(roots)}",
-            "fictional-independent-reviewer",
+            "fictional-owner-custodian",
             issuer.digest(),
             str(Path(g.__file__).resolve().parents[3]),
             g._artifact_digest(),
@@ -650,7 +650,11 @@ def test_deployment_rechecked_after_approval(real_run, monkeypatch, case):
             deployment = g._ACCEPTED_DEPLOYMENT
             changed = replace(
                 deployment,
-                **({"revoked": True} if case == "revoked" else {"reviewer": "another-reviewer"}),
+                **(
+                    {"revoked": True}
+                    if case == "revoked"
+                    else {"deployment_custodian": "another-custodian"}
+                ),
             )
             monkeypatch.setattr(g, "_ACCEPTED_DEPLOYMENT", changed)
         return approval, scope

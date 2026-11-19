@@ -1,5 +1,50 @@
 # Progress
 
+## Explicit owner deployment acceptance candidate (2026-11-18)
+
+Resolved the source-level role mismatch behind the Account Positions deployment
+acceptance deadlock. The old reviewer string and review hash proved correspondence,
+not independent identity, while the inherited contract required an externally
+authenticated installed-deployment decision absent from the retained candidate-only
+review and installer PASS. No old record or report was reinterpreted as that decision.
+
+The isolated fix/account-positions-owner-acceptance branch introduces an explicit
+SINGLE_USER_OWNER_ACCEPTED_PAPER_READONLY receipt and exact schema-2 release.
+The fixed accept-deployment.py entry uses the same manifest-bound Bootstrap bytes,
+checks the full installation and retained software/image/boundary review evidence,
+then requires a fresh foreground controlling-TTY owner response. Exclusive sealed
+receipt publication preserves the full binding, honest provenance, statement,
+timestamps and original response. It neither creates Claims/Attempt nor calls the
+runtime Gate. The normal Bootstrap separately validates the receipt plus existing
+fresh Claims/Attempt before installing anchors; final per-attempt TTY remains.
+Old reviewer/ACCEPTED schemas fail closed. The owner is explicitly custodian, not
+an independent reviewer. Native allowlist, session/lease, expiry/consumption,
+Kill Switch/revocation, cleanup and trading prohibitions are unchanged.
+
+Actual offline checks: 161 focused tests passed in 26.48s with pinned SDK 1052.1,
+FakeSocket, OS network denial and Python socket-event denial; 355 affected historical
+bootstrap/real-gate/first-connect/lease tests passed in 52.05s. One existing
+multithreaded os.fork DeprecationWarning was emitted. The initial combined run
+had 486 passes then a historical unsafe-parent test failed under the private macOS
+temporary root; preserved that result and reran using /private/tmp as required by
+the historical test. No historical implementation/test repair or full-suite rerun.
+Changed Python files pass Ruff lint/format; git diff --check passes.
+
+The executable procedure is docs/IBKR_ACCOUNT_POSITIONS_OWNER_ACCEPTANCE.md.
+Independent delegated gpt-6-astra/high review of the changed trust boundary found
+no actionable security findings and independently ran 62 synthetic boundary tests
+under OS/Python network denial (all passed). Exact reviewed hashes and provenance
+limits are in docs/IBKR_ACCOUNT_POSITIONS_OWNER_ACCEPTANCE_AUDIT.md. New source
+digest: 01a081d96bd41b3646d63c6dd0ad6c3119a25c576394e45c427d6fa3cb77212c.
+This is source review, not human identity authentication or image acceptance.
+PR CI and human merge remain required for this changed candidate.
+After merge, build/verify a matching new image and obtain actual
+owner acceptance of that deployment; the old image cannot represent changed source.
+Original installation, main worktree progress edits, stash and historical evidence
+are preserved. No real acceptance receipt, Claims, Attempt, TTY response or Broker
+connection was generated. TCP/retry/reconnect/orders remain zero. This changed
+contract does not inherit authorization to connect the new version automatically.
+
 ## Account Positions V1 GitHub delivery preflight (2026-11-18)
 
 Owner authorized committing the existing feature branch, pushing it and opening
