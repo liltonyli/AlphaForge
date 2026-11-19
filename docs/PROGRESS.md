@@ -1,5 +1,44 @@
 # Progress
 
+## Owner acceptance isolated-import defect and minimal repair (2026-11-18)
+
+After merged PR #73 was imaged and installed, the owner reported the fixed
+acceptance command failed before displaying its TTY phrase. Read-only diagnosis
+with the exact installed -I -S -B interpreter passed installation_binding but
+failed importing OperatorTerminal with ModuleNotFoundError: pandas. accept_main
+added only artifact/src; activation_io transitively imports observations and the
+backtesting package, which imports packaged pandas. The image contains the correct
+dependency bytes, but the entry omitted image/dependencies from its import path.
+
+This is a reproduced production startup defect. Prior in-process tests and the
+installed verifier preloaded dependencies and therefore missed it. No owner receipt,
+schema-2 release, Claims or Attempt was generated; no actual TTY retry, Broker
+connection or order occurred. Installed code/DMG and original failed state are
+preserved; no environment workaround or in-place patch was applied.
+
+Minimal isolated-branch fix: after complete image verification, add exactly the
+same fixed source/dependency paths already used by the runtime entry. No request,
+authorization, TTY, publication, policy or scope enforcement changes. New regression
+starts a fresh -I -S -B child without pytest/app/dependency modules, substitutes
+synthetic custody only, and stops via audit hook before opening /dev/tty. It checks
+dependency origins and absence of runtime Gate import, sockets and records. It
+fails on the unchanged source and passes the fixed source. Real installed-runtime
+read-only import probing also succeeds with the proposed fixed paths; this does
+not claim a real acceptance or a patched installation.
+
+Actual checks: 38 acceptance tests passed; 162 affected pinned-SDK/FakeSocket
+Account Positions/bootstrap/acceptance tests passed in 23.31s under OS/Python network
+denial. Initial failing regression and original failure diagnosis are preserved.
+No M1-M6 or historical full audit rerun. Ruff/format checks pass for changed files.
+New source digest: a1c77ba621f89568e24c1bb3620096a8a3540f73276c42317dcdb0c086685d16.
+Separately delegated Astra/high directed review found no actionable findings and
+independently ran the new isolated regression: 1 passed in 1.03s. Exact hashes,
+original log/JUnit locations and verification limits are recorded in
+docs/IBKR_ACCOUNT_POSITIONS_ACCEPTANCE_IMPORT_AUDIT.md. New-image verification
+must check this import path in a fresh isolated process without preloaded packages.
+CI and human merge precede a matching new image; current owner
+acceptance remains BLOCKED and must not be retried on the unmodified installed image.
+
 ## Explicit owner deployment acceptance candidate (2026-11-18)
 
 Resolved the source-level role mismatch behind the Account Positions deployment
