@@ -1,5 +1,25 @@
 # Progress
 
+## Paper BUY V1 GitHub delivery published (2026-11-18)
+
+Published implementation commit df92d96608801fd2a6ac05aee898a27d7d871e53 as
+PR #76: https://github.com/liltonyli/AlphaForge/pull/76, stacked on the separately
+accepted financial-contract PR #75. Both PRs remain open and unmerged. Final
+independent execution acceptance includes the exchange/multiplier supplement;
+source digest reported by the inert launcher is
+0d4ec82625f456db517be1ffa07d854b1fb17015aeedf7f661542f0839fbdabc.
+
+The initial publication's execution CI is pending at this record; financial PR
+CI run 44472561790 is successful. CI targets the explicit stacked base branch.
+No audit finding remains open in the accepted software boundary. Real execution
+still requires owner acceptance of the reviewed source/deployment, separate TWS
+settings approval and inspection, a valid fresh Paper/account/quote/contract/cash
+observation and personal exact per-order terminal approval. Those runtime checks
+are not performed or implied by this delivery. Native fee finality and unknown
+external liabilities remain unproved; reservations never automatically release.
+The full first-order procedure and recovery-only inspection command are in
+IBKR_REAL_PAPER_BUY_V1.md. No Broker connection, order, merge or paid operation.
+
 ## Paper BUY V1 directed verification and review closure (2026-11-18)
 
 Independent Astra/high execution review accepted the default-disabled software
