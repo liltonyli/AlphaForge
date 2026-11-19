@@ -1,5 +1,115 @@
 # Progress
 
+## PR #76 final main-base delivery preparation (2026-11-18)
+
+Fetched origin/main and the original execution branch. GitHub main is
+74cf496eac271aa610a754af259202d35d60fa2d (merged financial PR #75); GitHub PR #76
+now targets main and reported mergeable=true before this change. The feature
+branch started at 1225c1e0265544b258ead2db550b827ca79a4124 with no local edits.
+
+Restored the standard pull_request branches: [main] trigger, removing the
+transient financial-branch trigger. The workflow now equals current main.
+The resulting PR file scope contains only the BUY execution implementation,
+its reviewed shared SDK frame-limit extension, launcher, tests, runbook, audit
+and progress documentation. No financial-contract files remain in the PR diff.
+
+No audited production code, test fixture or acceptance report was changed.
+All three final financial artifact hashes and all seven final execution artifact
+hashes match their existing independent audit records, including the final
+exchange/multiplier supplement. Production files also match the previously
+published execution head byte-for-byte. There is no new safety boundary and
+no repeat Astra audit was requested or performed.
+
+Actual final-delivery verification: 126 targeted core/runtime/wire/lease tests
+passed in 2.53 seconds under a Python audit hook denying all real socket events;
+one existing third-party deprecation warning remained. Repository Ruff check
+and format check passed (311 files), as did git diff --check, exact diff-scope
+assertions and workflow equality with main. Final main-based GitHub CI must
+complete on the pushed delivery head; its actual result will be reported after
+publication, not inferred here. The original main worktree's local progress edit
+and all five historical stashes remain preserved. No Broker connection, order,
+TWS setting change, deployment, purchase or GitHub merge occurred.
+
+## Paper BUY V1 GitHub delivery published (2026-11-18)
+
+Published implementation commit df92d96608801fd2a6ac05aee898a27d7d871e53 as
+PR #76: https://github.com/liltonyli/AlphaForge/pull/76, stacked on the separately
+accepted financial-contract PR #75. Both PRs remain open and unmerged. Final
+independent execution acceptance includes the exchange/multiplier supplement;
+source digest reported by the inert launcher is
+0d4ec82625f456db517be1ffa07d854b1fb17015aeedf7f661542f0839fbdabc.
+
+The initial publication's execution CI is pending at this record; financial PR
+CI run 44472561790 is successful. CI targets the explicit stacked base branch.
+No audit finding remains open in the accepted software boundary. Real execution
+still requires owner acceptance of the reviewed source/deployment, separate TWS
+settings approval and inspection, a valid fresh Paper/account/quote/contract/cash
+observation and personal exact per-order terminal approval. Those runtime checks
+are not performed or implied by this delivery. Native fee finality and unknown
+external liabilities remain unproved; reservations never automatically release.
+The full first-order procedure and recovery-only inspection command are in
+IBKR_REAL_PAPER_BUY_V1.md. No Broker connection, order, merge or paid operation.
+
+## Paper BUY V1 directed verification and review closure (2026-11-18)
+
+Independent Astra/high execution review accepted the default-disabled software
+boundary after fixing all identified findings. Its final main matrix passed
+89 tests in 101.64 seconds; additional final core tests passed 22, terminal-order
+sequence passed 1, and existing runtime/wire/lease regression passed 104. The
+review report records exact hashes, closed findings and technical-review limits.
+The final native-contract exchange/multiplier equality improvement also received
+supplementary independent ACCEPTED: its new test and normal complete flow passed
+2 tests, with official protobuf field presence independently checked. Updated
+exact hashes and scope are recorded in the execution audit report.
+
+The required Account Positions/bootstrap/acceptance regression now passed all
+162 tests in 20.49 seconds under macOS network denial plus Python socket denial
+and a synthetic credential-read denial canary. The earlier canary harness failure
+was corrected without changing the product. All 30 actual-SDK Wire checks passed.
+Repository-wide Ruff check/format and git diff --check passed. All five historical
+stashes were inspected by changed path: each contains only docs/PROGRESS.md.
+Their hashes and original worktree edits remain unchanged.
+
+Financial PR #75 CI is successful. Execution PR/CI publication remains the next
+software delivery step. All findings and synthetic verification are independent
+of real Broker authorization. No real connection, Paper order, TWS configuration
+change, deployment, paid purchase or GitHub merge occurred. The runbook identifies
+concrete remaining owner checks and one-shot foreground-terminal operation.
+
+## Paper BUY V1 issuer and offline integration milestone (2026-11-18)
+
+The independently accepted financial contract is commit 031b224 and PR #75:
+https://github.com/liltonyli/AlphaForge/pull/75. Its exact-head CI run
+44472561790 completed successfully. No merge occurred. Financial acceptance
+records 246 tests plus 16 independent boundary probes; D2/D4 remain INDETERMINATE.
+
+Implemented a separate default-disabled owner-terminal BUY entry, fixed durable
+slot, per-order digest approval, native observations, exact SDK payload guard,
+physical-write expiry/Stop/source checks, immutable risk reservations and
+recovery-only checkpoint replay. Existing read-only allowlists remain unchanged.
+Reused official SDK/Wire, StateStore, DispatchControl, native journal and native
+reconciliation. Added offline --inspect-state and a concrete first-order runbook.
+CI also targets the financial branch so the stacked execution PR can be checked.
+
+Initial complete pinned-SDK/FakeSocket new matrix: 87 passed in 91.57 seconds,
+including actual orchestration, partial/full execution, duplicate/conflicting
+fees and missing responses. Subsequent new tests cover late activity, close
+faults, Submitted-to-Cancelled, checkpoint corruption and decimal context. Latest
+pure financial/core checks: 62 tests (40 financial, 22 core) passed in separate
+focused runs. Final independent execution review and final matrix are pending.
+Shared actual-SDK Wire verifier: 30 passed. Native/account/recovery initial
+selection: 310 passed with 64 SDK-fixture skips; those skips are not passes.
+The correctly provisioned Account Positions selection initially had 161 passed
+and one missing OS-denial canary harness failure. A rerun with the required
+macOS network/credential-canary denial is in progress. No product workaround.
+
+Locked uv sync completed with Python 3.12.16 and unchanged uv.lock after the
+sandbox's missing cache/DNS prevented initial attempts; only free locked package
+downloads were used. Ruff check/format and git diff --check passed. The offline
+launcher reports DISABLED and broker_connected=false. No actual TTY consent,
+Broker socket, order, paid service, installation, merge or new real Attempt.
+Original main worktree/progress edit and all five stash references are preserved.
+
 ## Paper BUY V1 financial boundary implementation (2026-11-18)
 
 Verified GitHub main at 79d342757884aee07fa43dabd6171685ca6fb718 using the
