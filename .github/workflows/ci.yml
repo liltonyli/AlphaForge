@@ -2,7 +2,7 @@ name: CI
 
 "on":
   pull_request:
-    branches: [main, feature/ibkr-paper-buy-financial-v1]
+    branches: [main]
   push:
     branches: [main]
 

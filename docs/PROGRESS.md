@@ -1,5 +1,35 @@
 # Progress
 
+## PR #76 final main-base delivery preparation (2026-11-18)
+
+Fetched origin/main and the original execution branch. GitHub main is
+74cf496eac271aa610a754af259202d35d60fa2d (merged financial PR #75); GitHub PR #76
+now targets main and reported mergeable=true before this change. The feature
+branch started at 1225c1e0265544b258ead2db550b827ca79a4124 with no local edits.
+
+Restored the standard pull_request branches: [main] trigger, removing the
+transient financial-branch trigger. The workflow now equals current main.
+The resulting PR file scope contains only the BUY execution implementation,
+its reviewed shared SDK frame-limit extension, launcher, tests, runbook, audit
+and progress documentation. No financial-contract files remain in the PR diff.
+
+No audited production code, test fixture or acceptance report was changed.
+All three final financial artifact hashes and all seven final execution artifact
+hashes match their existing independent audit records, including the final
+exchange/multiplier supplement. Production files also match the previously
+published execution head byte-for-byte. There is no new safety boundary and
+no repeat Astra audit was requested or performed.
+
+Actual final-delivery verification: 126 targeted core/runtime/wire/lease tests
+passed in 2.53 seconds under a Python audit hook denying all real socket events;
+one existing third-party deprecation warning remained. Repository Ruff check
+and format check passed (311 files), as did git diff --check, exact diff-scope
+assertions and workflow equality with main. Final main-based GitHub CI must
+complete on the pushed delivery head; its actual result will be reported after
+publication, not inferred here. The original main worktree's local progress edit
+and all five historical stashes remain preserved. No Broker connection, order,
+TWS setting change, deployment, purchase or GitHub merge occurred.
+
 ## Paper BUY V1 GitHub delivery published (2026-11-18)
 
 Published implementation commit df92d96608801fd2a6ac05aee898a27d7d871e53 as
