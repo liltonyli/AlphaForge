@@ -10441,3 +10441,125 @@ workflow or application logic. Its refreshed HEAD will receive a repeat CI run;
 actual final results are reported on PR #51. Targeted review of the amended
 workflow remains mandatory before human merge; no independent acceptance,
 browser-automation coverage, merge or auto-merge is claimed.
+
+### SPY live market-data read-only probe V1 implementation (2026-11-19)
+
+Verified GitHub main via the GitHub connector as
+`6b13cf0e1b1d72d308cbc4e29a0a2414b8e653e8`; created independent branch
+`feature/ibkr-spy-live-readonly-probe-v1` in
+`/private/tmp/alphaforge-spy-live-readonly-probe-v1`. Preserved the original
+worktree and its unrelated uncommitted progress change.
+
+Added an independent default-offline SPY/Paper/7497 probe, its owner-only launcher,
+and synthetic config/native-FakeSocket tests. Reused the pinned official SDK,
+owned wire transport/reader/decoder, CallbackBridge capture/bootstrap checks,
+lease, terminal and private evidence infrastructure. The closed read-only
+allowlist does not inherit BUY authorization. Full observation, strict native
+Live type/Bid/Ask correlation, delayed/permission rejection, cancel/close and
+fsynced evidence gate the observation label. This label never grants BUY authority
+or establishes exchange timestamp/order freshness.
+
+Actual initial verification: `uv sync --locked --offline` succeeded using cached
+packages, without dependency/lockfile edits; 49 focused native/FakeSocket tests
+passed in 11.47s under the existing socket-denying SDK verifier. Full regression
+and independent Astra/high review follow; no result/approval is inferred.
+No real Broker test, TWS change, BUY --execute, spending, deployment, push or merge
+was performed. New source/tool files change the aggregate protected source digest;
+old source/install/deployment approval must not be reused. Owner approval after
+code audit remains required for an actual Paper connection. See
+`docs/IBKR_SPY_LIVE_READONLY_PROBE_V1.md` for the display-only acceptance command.
+
+#### Probe V1 final verification and independent review (2026-11-19)
+
+Independent Astra/high reviewer completed source inspection and separate synthetic
+experiments without editing implementation/tests. The initial blocking finding
+was reproduced: pre-request work consumed the promised quote observation window.
+The implementation now starts the full window only after reqMktData completes its
+owned transport write; the independent 0.4-second-delay reproduction passes.
+The reviewer accepted the final scoped software boundary with no unresolved
+blocking finding. Full evidence, limitations and exact artifact hashes are in
+`IBKR_SPY_LIVE_READONLY_PROBE_AUDIT.md`. This is not Owner network, deployment or
+trading approval. The review's independent runs were 100 combined cases, one
+additional final-source failure case, two added source-change cases, and 19
+configuration/default-entry cases; they are not claimed as a single full run.
+
+Final implementation-side results:
+
+- Focused configuration/default-entry plus native/FakeSocket matrix: **83 passed
+  in 17.82s**, comprising 19 configuration tests and 64 native tests. Run through
+  the pinned SDK verifier inside macOS `sandbox-exec` with `(deny network*)` and
+  a denied synthetic canary, plus the verifier's Python socket-denial audit hook.
+- Existing BUY-wire/account/handshake selection with the lifecycle SDK harness:
+  **104 passed, 64 skipped in 101.58s**. The account-native fixture name differs
+  from that harness; those skipped cases are not counted as passes.
+- Correct account/positions SDK verifier, with the OS-denied synthetic canary:
+  **99 passed in 21.61s**, no skips. The first attempt lacked the required canary
+  environment and stopped at 95 passed/1 failure. A nested sandbox launch was
+  denied by the shell sandbox; the explicit deny-network sandbox was then started
+  through the reviewed escalation path. No Broker network action was involved.
+- Full generic repository suite in isolated Python with a socket-denying audit
+  hook: **7308 passed, 744 skipped, 2527 warnings in 202.05s**. Opt-in native cases
+  remain skips in this non-SDK run. Collection preceded the final two opt-in
+  source-change additions; both were subsequently included in the 83-case native
+  focused run. Warnings are the existing exchange_calendars/NumPy deprecations.
+- Whole-worktree Ruff check and format check passed (317 Python files);
+  `git diff --check` passed. All 12 artifact hashes in the independent review
+  table were rechecked against the final worktree and matched.
+
+The first generic full run was **7307 passed, 731 skipped, 1 failed**. The sole
+failure, `test_bootstrap_rejects_unsafe_parent_and_duplicate_keys`, was independently
+reproduced against the untouched `6b13cf0` baseline. It assumed unsafe temporary
+ancestors, which is not true for the default macOS pytest directory. Its synthetic
+fixture now explicitly creates a group-writable parent (0770). This changes only
+the test, not any bootstrap/runtime policy or BUY risk gate. The final full run
+above passes with this portable fixture.
+
+Final protected aggregate source digest, also independently matched:
+`d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063`.
+Offline `--describe` confirms OFFLINE_NO_NETWORK, broker_connected=false and
+execution_authorized=false. This digest identifies the candidate; it is not an
+approval. Existing source files and uv.lock are unchanged, but the new source/tool
+inventory invalidates historical aggregate-source and installation approval.
+
+Final candidate inventory: new `src/alphaforge/ibkr/live_quote_probe.py`,
+`tools/ibkr_spy_live_quote_once.py`, `tests/test_ibkr_live_quote_probe.py`,
+`tests/test_ibkr_live_quote_probe_wire.py`,
+`docs/IBKR_SPY_LIVE_READONLY_PROBE_V1.md` and
+`docs/IBKR_SPY_LIVE_READONLY_PROBE_AUDIT.md`; modified this progress log and the
+single existing first-connect synthetic test described above. Candidate changes
+remain uncommitted in the dedicated branch/worktree; no push, PR, merge, install
+mirror update or deployment occurred. Runtime evidence/test logs remain outside
+Git. No credentials or .env were accessed. Zero spending remains authorized.
+
+External acceptance remains blocked pending the Owner's separate approval of the
+reviewed source and exact deployment, current manually inspected Paper TWS session,
+existing entitlement and the real read-only API observation. No real broker test
+was run. FakeSocket verification is not IBKR API acceptance. A successful future
+read-only observation still does not establish exchange freshness or BUY authority.
+
+#### Probe V1 GitHub delivery preparation (2026-11-19)
+
+Owner explicitly authorized commit, push and PR creation from the existing branch
+and worktree, without squash or merge. Rechecked GitHub main as the unchanged
+`6b13cf0e1b1d72d308cbc4e29a0a2414b8e653e8`. Reviewed the complete eight-file
+candidate and independent audit, confirmed all 12 reviewed artifact hashes and
+protected aggregate source digest match, and verified the observation-window
+remediation remains in the final source. Added-content credential-pattern and
+account-literal checks passed; account literals are declared synthetic fixtures.
+The delivery inventory contains no .env, credentials, private evidence, SDK local
+files, test logs, generated data or temporary artifacts.
+
+No implementation or test change was made for delivery. Reused the actual prior
+logs: 83 focused passed; 104 affected passed / 64 skipped; 99 account-native
+passed; 7308 full passed / 744 skipped / 2527 warnings, with the collection timing
+qualification above retained. No full-suite rerun was performed. Whole-worktree
+Ruff lint and format checks passed (317 files), and whitespace checks passed.
+The independent audit remains scoped technical acceptance, not deployment,
+network or BUY authorization. No --observe, Broker connection, trading API,
+TWS setting change or Paper BUY permission change occurred.
+
+This entry precedes the authorized commit/push/PR. Their actual identifiers and
+GitHub CI state will be reported after remote verification; no CI result is
+inferred from local test results. The original pre-delivery uncommitted record
+above describes its earlier point in time. Fresh source/deployment review and
+separate Owner network approval remain required for real Paper API acceptance.
