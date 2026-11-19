@@ -1,5 +1,65 @@
 # Progress
 
+## Paper BUY V1 directed verification and review closure (2026-11-18)
+
+Independent Astra/high execution review accepted the default-disabled software
+boundary after fixing all identified findings. Its final main matrix passed
+89 tests in 101.64 seconds; additional final core tests passed 22, terminal-order
+sequence passed 1, and existing runtime/wire/lease regression passed 104. The
+review report records exact hashes, closed findings and technical-review limits.
+The final native-contract exchange/multiplier equality improvement also received
+supplementary independent ACCEPTED: its new test and normal complete flow passed
+2 tests, with official protobuf field presence independently checked. Updated
+exact hashes and scope are recorded in the execution audit report.
+
+The required Account Positions/bootstrap/acceptance regression now passed all
+162 tests in 20.49 seconds under macOS network denial plus Python socket denial
+and a synthetic credential-read denial canary. The earlier canary harness failure
+was corrected without changing the product. All 30 actual-SDK Wire checks passed.
+Repository-wide Ruff check/format and git diff --check passed. All five historical
+stashes were inspected by changed path: each contains only docs/PROGRESS.md.
+Their hashes and original worktree edits remain unchanged.
+
+Financial PR #75 CI is successful. Execution PR/CI publication remains the next
+software delivery step. All findings and synthetic verification are independent
+of real Broker authorization. No real connection, Paper order, TWS configuration
+change, deployment, paid purchase or GitHub merge occurred. The runbook identifies
+concrete remaining owner checks and one-shot foreground-terminal operation.
+
+## Paper BUY V1 issuer and offline integration milestone (2026-11-18)
+
+The independently accepted financial contract is commit 031b224 and PR #75:
+https://github.com/liltonyli/AlphaForge/pull/75. Its exact-head CI run
+44472561790 completed successfully. No merge occurred. Financial acceptance
+records 246 tests plus 16 independent boundary probes; D2/D4 remain INDETERMINATE.
+
+Implemented a separate default-disabled owner-terminal BUY entry, fixed durable
+slot, per-order digest approval, native observations, exact SDK payload guard,
+physical-write expiry/Stop/source checks, immutable risk reservations and
+recovery-only checkpoint replay. Existing read-only allowlists remain unchanged.
+Reused official SDK/Wire, StateStore, DispatchControl, native journal and native
+reconciliation. Added offline --inspect-state and a concrete first-order runbook.
+CI also targets the financial branch so the stacked execution PR can be checked.
+
+Initial complete pinned-SDK/FakeSocket new matrix: 87 passed in 91.57 seconds,
+including actual orchestration, partial/full execution, duplicate/conflicting
+fees and missing responses. Subsequent new tests cover late activity, close
+faults, Submitted-to-Cancelled, checkpoint corruption and decimal context. Latest
+pure financial/core checks: 62 tests (40 financial, 22 core) passed in separate
+focused runs. Final independent execution review and final matrix are pending.
+Shared actual-SDK Wire verifier: 30 passed. Native/account/recovery initial
+selection: 310 passed with 64 SDK-fixture skips; those skips are not passes.
+The correctly provisioned Account Positions selection initially had 161 passed
+and one missing OS-denial canary harness failure. A rerun with the required
+macOS network/credential-canary denial is in progress. No product workaround.
+
+Locked uv sync completed with Python 3.12.16 and unchanged uv.lock after the
+sandbox's missing cache/DNS prevented initial attempts; only free locked package
+downloads were used. Ruff check/format and git diff --check passed. The offline
+launcher reports DISABLED and broker_connected=false. No actual TTY consent,
+Broker socket, order, paid service, installation, merge or new real Attempt.
+Original main worktree/progress edit and all five stash references are preserved.
+
 ## Paper BUY V1 financial boundary implementation (2026-11-18)
 
 Verified GitHub main at 79d342757884aee07fa43dabd6171685ca6fb718 using the

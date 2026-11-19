@@ -48,6 +48,7 @@ class OfflineSDKBoundary:
     socket boundary is a different implementation requiring separate approval.
     """
 
+    _frame_limit = 6
     _signatures = SIGNATURES
     _message_ids = MESSAGE_IDS
 
@@ -177,7 +178,7 @@ class OfflineSDKBoundary:
         if (
             type(payload) is not (bytes if protobuf else str)
             or len(payload) > 65_536
-            or len(self._frames) >= 6
+            or len(self._frames) >= self._frame_limit
         ):
             self._deny("outbound_bound")
         body = payload if protobuf else payload.encode("utf-8")
