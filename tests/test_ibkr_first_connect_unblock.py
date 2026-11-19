@@ -249,7 +249,11 @@ def test_bootstrap_manifest_rejects_alternate_imports_and_changed_bytes(bootstra
 
 
 def test_bootstrap_rejects_unsafe_parent_and_duplicate_keys(bootstrap, tmp_path):
-    record = tmp_path / "fake-acceptance.json"
+    # Explicit synthetic unsafe parent; macOS pytest temp ancestors can be safe.
+    unsafe = tmp_path / "unsafe-parent"
+    unsafe.mkdir()
+    unsafe.chmod(0o770)
+    record = unsafe / "fake-acceptance.json"
     record.write_text('{"approved":true}')
     record.chmod(0o444)
     with pytest.raises(ValueError, match="owner_or_mode"):
