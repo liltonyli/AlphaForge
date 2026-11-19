@@ -1,7 +1,8 @@
 """Independent account_positions_v1 gate; development is NOT a run permit.
 
 No reviewed issuer is installed. main refuses before TTY/files/SDK/socket access.
-Future activation needs independent code acceptance AND separate operator approval.
+Activation needs retained technical evidence, owner deployment acceptance and
+separate per-attempt operator approval. No name/hash authenticates a reviewer.
 Seals protect cooperative API boundaries, not against arbitrary trusted Python.
 """
 
@@ -76,7 +77,11 @@ def _hash(value: str) -> None:
 
 @dataclass(frozen=True, repr=False)
 class _ReviewedIssuer:
-    """A code/deployment review binding, not human approval or trading authority."""
+    """Binding to the owner receipt and retained review evidence, not identity proof.
+
+    The legacy internal field name review_sha256 now binds the owner receipt,
+    including technical evidence hashes. It conveys no independent human identity.
+    """
 
     review_sha256: str
     evidence_root: str
@@ -97,11 +102,12 @@ class _AcceptedDeployment:
     """Trusted deployment record, installed ONLY by a separately reviewed bootstrap.
 
     This record is not self-authenticating. No parser or public installer exists.
-    The bootstrap must authenticate independent acceptance before importing code.
+    The fixed bootstrap verifies the owner acceptance receipt and evidence binding.
+    The owner is a custodian, never a substituted independent technical reviewer.
     """
 
     deployment_id: str
-    reviewer: str
+    deployment_custodian: str
     issuer_sha256: str
     artifact_root: str
     artifact_sha256: str
@@ -118,7 +124,7 @@ class _AcceptedDeployment:
         validate_contract(self, _AcceptedDeployment)
         for value in (self.issuer_sha256, self.artifact_sha256, self.claims_sha256):
             _hash(value)
-        for value in (self.deployment_id, self.reviewer):
+        for value in (self.deployment_id, self.deployment_custodian):
             text(value, 128)
         require(
             len(self.attempt_id) == 32
@@ -141,8 +147,8 @@ class _AcceptedDeployment:
         return _digest(self.content())
 
 
-# Both trust anchors remain absent. Only a future independently accepted private
-# bootstrap may install them together. CLI/env/TTY alone confer no review authority.
+# Both trust anchors remain absent. Only the fixed, reviewed bootstrap may install
+# them after owner acceptance AND fresh Attempt/Claims. Acceptance alone cannot run.
 _APPROVED_ISSUER: _ReviewedIssuer | None = None
 _ACCEPTED_DEPLOYMENT: _AcceptedDeployment | None = None
 _CONSUMED_DEPLOYMENTS: set[str] = set()
@@ -478,7 +484,7 @@ def _observe_local(claims: _Claims, deadline_ns: int) -> _LocalObservation:
     )
     # Versioned single-user policy: an observed bind is not an ingress verdict.
     # Both literal and wildcard listeners require current local-only attestation.
-    # Production callers still pass the independent issuer/deployment checks.
+    # Production callers still pass the fixed issuer/deployment binding checks.
     require(
         claims.policy == POLICY and claims.localhost_only == "OPERATOR_ATTESTED_ON",
         "real_account_positions_listener_policy",

@@ -66,9 +66,15 @@ shared; the legacy scoped launcher remains unable to construct real sockets.
 The new fixed bootstrap is `tools/ibkr_account_positions_once.py`. Its sole
 installation root is the account-database home plus
 `Library/Application Support/AlphaForge/R1-AccountPositions-V1`. It accepts no
-argv/env override and requires isolated macOS execution. The trusted custodian
-must independently accept and install a NEW immutable image and full manifest,
-review record, source artifact hash, claims hash and fresh one-use Attempt.
+argv/env override and requires isolated macOS execution. Technical review evidence,
+owner deployment acceptance and per-attempt operator approval are separate roles.
+The fixed `accept-deployment.py` entry (identical audited Bootstrap bytes) records
+`SINGLE_USER_OWNER_ACCEPTED_PAPER_READONLY` only after a local owner TTY interaction.
+It binds the complete image/manifest/source, retained technical evidence and fixed
+read-only scope. It never creates Claims/Attempts or calls the runtime Gate.
+See [the executable owner acceptance procedure](IBKR_ACCOUNT_POSITIONS_OWNER_ACCEPTANCE.md).
+The normal Bootstrap requires this schema-2 release plus current Claims and a
+fresh one-use Attempt; old `reviewer`/`ACCEPTED` records are explicitly rejected.
 The source digest includes all Python sources/tools, pyproject.toml and uv.lock.
 No trust anchors are installed in this repository. Calling the gate normally
 fails before TTY, SDK, private inputs or sockets.
@@ -76,7 +82,9 @@ fails before TTY, SDK, private inputs or sockets.
 This retains the R1 single-user trust model: no dedicated UID, root launcher,
 PF or production Seatbelt policy. Owner/root and arbitrary trusted Python are
 outside its containment claims. Disk hashes prove correspondence, not reviewer
-identity. A real run additionally requires independent deployment acceptance,
+identity. This revision replaces the inherited independent-deployment-decision
+requirement only at this profile's deployment boundary. A real run requires owner
+deployment acceptance bound to retained technical review evidence,
 current local TWS process/listener checks, exact Paper-session claims, and a new
 TTY approval over the review intent. Recheck local identity before construction,
 before each acquisition request, and after close. Authorization is checked at
