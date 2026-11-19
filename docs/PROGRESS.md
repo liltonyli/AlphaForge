@@ -1,5 +1,17 @@
 # Progress
 
+## Paper BUY V1 financial boundary implementation (2026-11-18)
+
+Verified GitHub main at 79d342757884aee07fa43dabd6171685ca6fb718 using the
+connected GitHub API. Created feature/ibkr-real-paper-buy-v1 in an independent
+worktree. Original main at c7cd150, its uncommitted progress and all five stash
+references remain untouched. Added a separate observed-cash Paper planning
+contract; old D2/D4 and read-only gates are unchanged. Initial synthetic focused
+verification: 33 passed. Locked offline sync lacked cached pandas; verification
+used the existing Python 3.12 environment with this worktree source. Independent
+Astra/high financial design review completed; implementation acceptance pending.
+No Broker connection, order, installation, merge or spending occurred.
+
 ## Owner acceptance isolated-import defect and minimal repair (2026-11-18)
 
 After merged PR #73 was imaged and installed, the owner reported the fixed
