@@ -1,19 +1,18 @@
 import { zh } from '../locales/zh-CN.js';
 import { researchUniverse } from '../model.js';
-import { EmptyState, MetricCard, PageLink, Panel, StatusBadge } from '../components/ui.js';
+import { PageLink, Panel, StatusBadge } from '../components/ui.js';
 import { Icon } from '../components/Icon.js';
 
+import { AccountMetrics, EvidenceMeta, LoadNotice, QuotePanel } from '../components/Evidence.js';
+import { useData } from '../data.js';
+
 export function Overview() {
-  return <>
-    <div className="metric-grid">
-      <MetricCard label={zh.metrics.balance} detail={zh.noAccount} icon="portfolio" />
-      <MetricCard label={zh.metrics.returns} detail={zh.noPerformance} icon="health" />
-      <MetricCard label={zh.metrics.positions} detail={zh.noPositions} icon="layers" />
-      <MetricCard label={zh.metrics.research} detail={zh.noResearch} icon="strategies" />
-    </div>
+  const { bundle } = useData();
+  return <><LoadNotice />
+    <AccountMetrics /><QuotePanel />
     <div className="content-grid">
-      <Panel title={zh.overviewActivity} accessory={<StatusBadge status="UNAVAILABLE" />}>
-        <EmptyState {...zh.overviewEmpty} icon="strategies" />
+      <Panel title={zh.overviewActivity} >
+        <p className="panel-copy">{bundle?.research.availability === 'ERROR' ? '研究发布校验失败' : bundle?.research.runs.length ? `已验证 ${bundle.research.runs.length} 份完整历史研究发布；与账户数据分开展示。` : '尚无已验证的完整研究发布。'}</p><EvidenceMeta item={bundle?.dashboard.account} />
         <div className="panel-bottom"><PageLink page="strategies">{zh.researchLink}</PageLink></div>
       </Panel>
       <Panel title={zh.scopeTitle} className="scope-panel">

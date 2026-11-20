@@ -25,3 +25,7 @@ reports/*
 *.sqlite3-journal
 *.sqlite3.lock
 .DS_Store
+
+# Dashboard-only private display publications (never source-controlled).
+dashboard-display-v1/
+.npm-cache/

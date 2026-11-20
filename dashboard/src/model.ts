@@ -1,4 +1,4 @@
-export const pageIds = ['overview', 'health', 'portfolio', 'strategies'] as const;
+export const pageIds = ['overview', 'health', 'portfolio', 'strategies', 'trading'] as const;
 export type PageId = (typeof pageIds)[number];
 export type DataStatus = 'UNKNOWN' | 'UNAVAILABLE' | 'NOT_CONNECTED';
 

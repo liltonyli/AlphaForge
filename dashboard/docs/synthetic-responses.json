@@ -1,0 +1,118 @@
+{
+  "synthetic_only": true,
+  "note": "Illustrative test fixtures, never real account or market evidence.",
+  "dashboard_limited_stale": {
+    "schema_version": 1,
+    "read_at": "2026-11-19T12:01:00+00:00",
+    "execution_available": false,
+    "broker_connection": "UNKNOWN",
+    "account": {
+      "source_status": "OBSERVED",
+      "observed_at": null,
+      "reason_codes": [
+        "SOURCE_UNAUTHENTICATED",
+        "OBSERVATION_TIME_NOT_PUBLISHED"
+      ],
+      "data": {
+        "currency": "USD",
+        "values": {
+          "AvailableFunds": null,
+          "BuyingPower": null,
+          "NetLiquidation": "2000.1234567890123456789",
+          "TotalCashValue": null
+        },
+        "positions": [],
+        "pnl": null
+      },
+      "availability": "LIMITED",
+      "exported_at": "2026-11-19T12:00:00+00:00",
+      "read_at": "2026-11-19T12:01:00+00:00",
+      "trust": "OWNER_SELECTED_UNAUTHENTICATED_RESULT",
+      "freshness": "UNKNOWN"
+    },
+    "quote": {
+      "source_status": "LIVE_QUOTE_OBSERVED",
+      "observed_at": "2026-11-19T11:59:50+00:00",
+      "reason_codes": [
+        "SOURCE_UNAUTHENTICATED",
+        "CONTRACT_AND_TYPE_NOT_PUBLISHED",
+        "ONE_SHOT_ONLY",
+        "OBSERVATION_EXPIRED"
+      ],
+      "data": {
+        "symbol": "SPY",
+        "currency": "USD",
+        "bid": "500.00000000000000001",
+        "ask": "500.00000000000000002",
+        "bid_received_at": "2026-11-19T11:59:50+00:00",
+        "ask_received_at": "2026-11-19T11:59:50+00:00",
+        "finished_at": "2026-11-19T11:59:51+00:00",
+        "exchange_timestamp": null,
+        "market_data_type": null,
+        "contract_verified": false
+      },
+      "availability": "LIMITED",
+      "exported_at": "2026-11-19T12:00:00+00:00",
+      "read_at": "2026-11-19T12:01:00+00:00",
+      "trust": "OWNER_SELECTED_UNAUTHENTICATED_RESULT",
+      "freshness": "STALE"
+    }
+  },
+  "research_unavailable": {
+    "schema_version": 1,
+    "read_at": "2026-11-19T12:00:00+00:00",
+    "runs": [],
+    "availability": "UNAVAILABLE",
+    "reason_codes": [
+      "NO_SOURCE_CONFIGURED"
+    ]
+  },
+  "dashboard_unconfigured": {
+    "schema_version": 1,
+    "read_at": "2026-11-19T12:00:00+00:00",
+    "execution_available": false,
+    "broker_connection": "UNKNOWN",
+    "account": {
+      "availability": "UNAVAILABLE",
+      "source_status": null,
+      "observed_at": null,
+      "exported_at": null,
+      "read_at": "2026-11-19T12:00:00+00:00",
+      "trust": null,
+      "freshness": "UNKNOWN",
+      "reason_codes": [
+        "NO_SOURCE_CONFIGURED"
+      ],
+      "data": null
+    },
+    "quote": {
+      "availability": "UNAVAILABLE",
+      "source_status": null,
+      "observed_at": null,
+      "exported_at": null,
+      "read_at": "2026-11-19T12:00:00+00:00",
+      "trust": null,
+      "freshness": "UNKNOWN",
+      "reason_codes": [
+        "NO_SOURCE_CONFIGURED"
+      ],
+      "data": null
+    }
+  },
+  "health_unconfigured": {
+    "schema_version": 1,
+    "read_at": "2026-11-19T12:00:00+00:00",
+    "service": "READ_ONLY",
+    "broker_connection": "UNKNOWN",
+    "execution_available": false,
+    "account": {
+      "availability": "UNAVAILABLE",
+      "freshness": "UNKNOWN"
+    },
+    "quote": {
+      "availability": "UNAVAILABLE",
+      "freshness": "UNKNOWN"
+    },
+    "research": "UNAVAILABLE"
+  }
+}

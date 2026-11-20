@@ -1,5 +1,6 @@
 """Dependency-free source/lock guards; not a substitute for frontend runtime tests."""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -46,7 +47,21 @@ def main() -> None:
     import_pattern = re.compile(r"\bfrom\s+['\"]([^'\"]+)['\"]")
     for path in sources:
         content = path.read_text()
-        assert not forbidden.search(content), f"Network primitive in {path}"
+        if path == ROOT / "src/api.ts":
+            expected = (ROOT / "scripts/api-client.sha256").read_text().strip()
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == expected, (
+                "Review API client change"
+            )
+            assert len(forbidden.findall(content)) == 1, "Exactly one reviewed fetch"
+        else:
+            assert not forbidden.search(content), f"Network primitive in {path}"
+        assert not re.search(r"\b(?:globalThis|window)\s*\[", content), (
+            "Review indirect global access"
+        )
+        assert not re.search(r"\b(?:eval|Function|Worker|SharedWorker|importScripts)\s*\(", content)
+        assert not re.search(r"(?:https?|wss?)://|(?:7496|7497|4001|4002)", content), (
+            "Review remote endpoint"
+        )
         assert "import(" not in content, f"Review dynamic import in {path}"
         for specifier in import_pattern.findall(content):
             if specifier.startswith("."):
@@ -66,7 +81,8 @@ def main() -> None:
     assert not re.search(r"(?:@import|url\s*\()", styles), "Review remote CSS/assets"
     print(f"PASS: {len(packages) - 1} locked packages have complete references and SHA-512.")
     print(
-        f"PASS: {len(sources)} production TS/TSX sources have local imports and no network calls."
+        f"PASS: {len(sources)} TS/TSX sources restrict networking "
+        "to the hash-pinned same-origin GET client."
     )
     print("PASS: zh-CN entry, CSP, reduced-motion CSS and no external CSS/assets.")
     print("LIMIT: static guards do not verify npm installation, types, rendering or interactions.")

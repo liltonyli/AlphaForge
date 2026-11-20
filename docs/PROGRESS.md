@@ -10563,3 +10563,42 @@ GitHub CI state will be reported after remote verification; no CI result is
 inferred from local test results. The original pre-delivery uncommitted record
 above describes its earlier point in time. Fresh source/deployment review and
 separate Owner network approval remain required for real Paper API acceptance.
+
+## 2026-11-19 — Dashboard V0.2 isolated read-only implementation
+
+- Independently fetched and verified origin/main at
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65` with `git ls-remote`.
+  Created `feature/dashboard-v0.2-readonly-integration` in the separate
+  `AlphaForge-dashboard-v0.2` worktree. Existing main/IBKR edits, stale worktree
+  registrations and five stashes were inspected by Git metadata only and preserved.
+- Added a standard-library backend exclusively under `dashboard/backend`, an explicit
+  Owner-selected offline projector, bounded atomic private snapshot publication, strict
+  source/display validators, COMPLETE inventory research consumption, fixed loopback GET
+  routes and same-origin static frontend serving. Protected source paths were not changed.
+- Integrated account/positions, SPY one-shot evidence, data health and research summaries;
+  added the fifth Chinese Trading page as a non-executable architectural placeholder.
+  Preserved financial unknowns, precision, source statuses and evidence limitations.
+- Account public records lack observation timestamps; quote public records omit independent
+  contract/type evidence. These limits are explicit. No raw evidence references were opened,
+  no real private records were selected, and no Broker connection or execution was attempted.
+- First coherent milestone: 55 synthetic backend tests passed and TypeScript checked.
+  Expanded verification reached 98 backend tests and 19 frontend tests passing; existing
+  research/strategy/account/probe regression selection: 187 passed, 64 skipped (existing
+  account tests require the dedicated OS-denial verifier). Detailed final commands/results
+  and subsequent changes are retained in `dashboard/VERIFICATION.md`.
+- Added a separate Dashboard backend CI job while retaining existing frontend checks.
+  Remote CI was not run; no push, PR or merge occurred.
+- External blocker: browser-control host unavailable, so interactive desktop/mobile visual
+  QA could not be performed. SSR, theme/navigation static regression and real loopback HTTP
+  checks are not substitutes for browser acceptance. Independent Astra High review is pending.
+
+### Dashboard V0.2 final self-review follow-up
+
+- Cleared the retained first-read snapshot on every failed second read, with changing-file
+  and disappearing-file regressions; private source byte hashes remain disk-only.
+- Added explicit rejection tests for contradictory/unsupported quote contract and market-type
+  fields. Final focused backend suite: 102 passed; frontend suite: 19 passed.
+- The release/real-data operational decision remains NO-GO pending independent Astra High
+  acceptance and browser QA. The branch is ready for independent offline audit; real-data
+  integration is NOT VERIFIED. No collaborator approval or existing BUY authorization
+  validity is inferred from the unchanged protected digests.

@@ -9,13 +9,17 @@ import { Health } from './pages/Health.js';
 import { Portfolio } from './pages/Portfolio.js';
 import { Strategies } from './pages/Strategies.js';
 
-const pages = { overview: Overview, health: Health, portfolio: Portfolio, strategies: Strategies };
+import { Trading } from './pages/Trading.js';
+import { DataProvider } from './data.js';
+
+const pages = { overview: Overview, health: Health, portfolio: Portfolio, strategies: Strategies, trading: Trading };
 
 function initialTheme(): ThemePreference {
   try { return readTheme(window.localStorage); } catch { return 'system'; }
 }
 
 export function App() {
+  const [revision, setRevision] = useState(0);
   const [page, setPage] = useState(() => pageFromHash(window.location.hash));
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<ThemePreference>(initialTheme);
@@ -55,7 +59,7 @@ export function App() {
       </div>
     </aside>
     <div className="workspace"><header className="topbar"><span>{zh.workspace}<span className="breadcrumb-separator" aria-hidden="true">/</span><strong>{zh.routes[page].title}</strong></span><span className="offline-label"><span className="status-dot" />{zh.offline}</span></header>
-      <main id="main-content" tabIndex={-1}><div className="page-heading"><div><p className="eyebrow">{zh.routes[page].label}</p><h1 ref={headingRef} tabIndex={-1}>{zh.routes[page].title}</h1><p className="page-description">{zh.routes[page].description}</p></div><span className="stage-label">{zh.local}</span></div><div className="notice"><Icon name="shield" /><p>{zh.notice}</p></div><div className="page-content"><Page /></div><footer>{zh.footer}</footer></main>
+      <main id="main-content" tabIndex={-1}><div className="page-heading"><div><p className="eyebrow">{zh.routes[page].label}</p><h1 ref={headingRef} tabIndex={-1}>{zh.routes[page].title}</h1><p className="page-description">{zh.routes[page].description}</p></div><span className="stage-label">{zh.local}</span></div><div className="notice"><Icon name="shield" /><p>{zh.notice}</p></div><button className="refresh-button" onClick={() => setRevision((r) => r + 1)}>重读本地快照</button><DataProvider revision={revision}><div className="page-content"><Page /></div></DataProvider><footer>{zh.footer}</footer></main>
     </div>
   </div>;
 }
