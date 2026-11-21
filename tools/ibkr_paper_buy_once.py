@@ -17,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from alphaforge.ibkr.paper_buy_diagnostics import BuyStage, BuyStopped, failure_stage  # noqa: E402
+
 
 def source_digest() -> str:
     paths = sorted(
@@ -33,6 +35,7 @@ def source_digest() -> str:
     ).hexdigest()
 
 
+@failure_stage(BuyStage.PREFLIGHT)
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--describe", action="store_true")
@@ -94,6 +97,7 @@ def main(argv=None) -> int:
     )
     expected = args.approved_source_sha256
 
+    @failure_stage(BuyStage.SOURCE)
     def check_source():
         require(
             type(expected) is str and len(expected) == 64 and source_digest() == expected,
@@ -139,10 +143,11 @@ def main(argv=None) -> int:
     descriptor = _private_directory(root)
     os.close(descriptor)
     require(not (root / "slot.sqlite3").exists(), "buy_existing_slot_recovery_required")
-    terminal = OperatorTerminal()
+    with failure_stage(BuyStage.TERMINAL):
+        terminal = OperatorTerminal()
     try:
         deployment = hashlib.sha256((str(ROOT.resolve()) + ":" + expected).encode()).hexdigest()
-        with stage_sdk(args.sdk_source) as sdk:
+        with failure_stage(BuyStage.SDK), stage_sdk(args.sdk_source) as sdk:
             result = run_once(
                 proposal,
                 sdk,
@@ -167,9 +172,16 @@ def main(argv=None) -> int:
         terminal.close()
 
 
-if __name__ == "__main__":
+def cli(argv=None) -> int:
     try:
-        raise SystemExit(main())
-    except Exception:
-        print("Paper BUY stopped; preserve slot and native evidence; never retry.", file=sys.stderr)
-        raise SystemExit(1) from None
+        return main(argv)
+    except BuyStopped as exc:
+        print(
+            f"Paper BUY stopped; {exc}; preserve slot and native evidence; never retry.",
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())
