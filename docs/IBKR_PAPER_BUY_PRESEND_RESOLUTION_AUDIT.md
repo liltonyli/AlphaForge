@@ -1,5 +1,67 @@
 # Pre-send resolution candidate: independent review
 
+## Operational Owner workflow incremental review, 2026-11-21
+
+Incremental base: `51c53bb49b4ba1758770d8819c68ac2d072acaf1`. A separate Astra
+High thread reviewed only the newly connected Owner approval and successor state
+boundaries. The original offline-candidate audit below remains preserved; it was
+not presented as review of these new operational permissions.
+
+Final result: no unresolved blocking finding in the incremental scope. The
+reviewer confirmed that the path now reaches the existing issuer after actual
+controlling-TTY decisions, atomic claim/new reservation in the original Canonical
+Slot, fresh cash/quote collection and final per-order approval. It does not stop
+at claim. Recovery distinguishes released original reservations from occupied
+successor reservations and UNKNOWN/partial risk. No runtime authorization was
+granted by the audit.
+
+Independent actual verification under fixed SDK, OS network denial and Python
+socket audit denial:
+
+- **161 passed in 82.57 seconds**, covering workflow, affected compatibility/core
+  and 15 external adversarial cases, with eight multithreaded-fork deprecation
+  warnings. Crash tests actually completed.
+- The same 15 external cases, strengthened to assert exact rejection diagnostics,
+  subsequently passed in 2.63 seconds; these are not 15 additional cases.
+- Tests exercised actual-launcher new processes with a real controlling TTY and
+  FakeSocket, final Ctrl-C, rejection of stdin approval without a TTY, nested
+  reservation/declaration/header tampering, old identities, historical soft/hard
+  links, and an inert default process without private-state/TTY/socket access.
+- Nine Python files passed Ruff lint/format and diff whitespace check.
+
+Implementer results are distinct: 210 focused/core passed in 79.54 seconds, and
+32 affected original BUY wire cases passed in 101.80 seconds. Whole-worktree Ruff
+lint/format (333 files) passed. These are not new GitHub CI results; exact HEAD
+and its new CI run are recorded in PR #80.
+
+History originals still require explicit Owner judgment of account, timezone,
+all pages, all clients/manual activity and historical scope. Imported files cannot
+carry approval. Software does not authenticate Broker origin or completeness.
+The developer/reviewer used only synthetic evidence. The coordinator's separate
+in-memory real-history compatibility check is documented in
+`IBKR_PAPER_BUY_HISTORY_COMPATIBILITY.md`, not attributed to independent review.
+No real Slot closure, Broker/TWS action, deployment, retry or merge occurred.
+
+Independently verified executable source inventory:
+`df803a4706e869933905edb95581e66b7642f4acc8bc1f8ea94abb1d4a22f059`.
+
+| Frozen file | SHA256 |
+| --- | --- |
+| `src/alphaforge/ibkr/paper_buy.py` | `0a6db1c6618c6e74696f667fc708a8f1c9bab891d1a443415a10d901021840cf` |
+| `src/alphaforge/ibkr/paper_buy_presend.py` | `eeb30d0410f9d1fb98f42ee9bba34f2fbaf183e71f44dcfc727e9310fe907532` |
+| `src/alphaforge/ibkr/paper_buy_runtime.py` | `68575704695d33a6633b6dfbaeea4097740ee228856533d04adbf501d7497e20` |
+| `src/alphaforge/ibkr/paper_buy_successor.py` | `50bc1d41757ad6b0cf3e467f13d838aa7080f0dddb823208583223c701c8b069` |
+| `src/alphaforge/ibkr/paper_buy_workflow.py` | `8a9ff6169900386455a51bf72a5003b162223c72329ffcff26cd8b6221c10812` |
+| `tools/ibkr_paper_buy_workflow.py` | `6560e98a11c8b38330355af18e9f942f9add28a889792f4fd28693ee5e9619e2` |
+| `tools/verify_ibkr_paper_workflow_process.py` | `bd9d17eee261303fe0bf34033197060b851ad56d6ca99cc8d401629bc625f5ed` |
+| `tools/verify_ibkr_supervised_lifecycle.py` | `ab9402ab20faa60b19cae1626af20088fe627629170c0a75e936b2a89f98ac73` |
+| `tests/test_ibkr_paper_buy_workflow.py` | `fa853010c8a4412bf13a3ef5bdb9ae1225956e5f8b65b5670541431b0f24f7d3` |
+
+The coordinator later added only `-B` to documented Owner commands. No reviewed
+source/test file or executable source fingerprint changed.
+
+## Original offline-candidate review
+
 Date: 2026-11-21. Base: `6304758552ed675e48f466e1dad4dd2b5c478b89`.
 Development and the separate independent review used Astra High threads. The
 review covered only the new offline financial state-recovery boundary and its

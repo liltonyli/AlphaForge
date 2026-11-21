@@ -544,6 +544,7 @@ def run_once(
     deployment_sha256: str,
     terminal: OperatorTerminal,
     source_check,
+    _successor: bool = False,
 ) -> dict:
     """Real entry requires its launcher and owner personally at the terminal.
 
@@ -551,6 +552,7 @@ def run_once(
     Existing slot.sqlite3 always blocks; production has no test-mode argument.
     """
     proposal.validate()
+    o.require(type(_successor) is bool, "buy_successor_mode")
     o.require(type(terminal) is OperatorTerminal, "buy_real_terminal_required")
     source_check()
     # Runtime consent explicitly distinguishes this from the historical read-only profile.
@@ -559,6 +561,16 @@ def run_once(
         "Read-Only API was separately approved and manually disabled. "
         "No settings are changed here. Type CONNECT PAPER " + proposal.account + "\n"
     )
+    if _successor:
+        prompt = (
+            "One new attempt after offline closure; a failure permanently consumes it.\n"
+            f"Reviewed source SHA-256: {source_sha256}\n"
+            f"New session/key: {proposal.session}/{proposal.key}\n"
+            f"Proposed one-share BUY {proposal.contract.symbol}; limit {proposal.limit}; "
+            f"fee reserve {proposal.fee_budget}; maximum risk {proposal.maximum_risk}.\n"
+            "Connection consent also claims this exact fresh attempt; final order approval "
+            "is requested only after new cash/quote evidence.\n" + prompt
+        )
     with failure_stage(BuyStage.CONNECTION_CONSENT):
         answer = terminal.read(prompt, secret=True, deadline_ns=monotonic_ns() + 60_000_000_000)
         o.require(answer == "CONNECT PAPER " + proposal.account, "buy_connection_denied")
@@ -574,6 +586,7 @@ def run_once(
     premises = PaperPremises(
         proposal.account, proposal.session, datetime.now(UTC), PREMISES, Decimal(0)
     )
+    consent_at = datetime.now(UTC)
 
     with failure_stage(BuyStage.CLIENT_LEASE):
         lease = LocalClientLease(proposal.client_id)
@@ -589,13 +602,26 @@ def run_once(
             "PAPER",
         )
         with failure_stage(BuyStage.SLOT):
-            slot = PaperBuySlot.create(
-                root / "slot.sqlite3",
-                proposal,
-                binding,
-                clock=lambda: datetime.now(UTC),
-                monotonic=monotonic_ns,
-            )
+            if _successor:
+                from alphaforge.ibkr.paper_buy_successor import start_successor
+
+                slot = start_successor(
+                    root / "slot.sqlite3",
+                    proposal,
+                    binding,
+                    lease,
+                    consent_at=consent_at,
+                    clock=lambda: datetime.now(UTC),
+                    monotonic=monotonic_ns,
+                )
+            else:
+                slot = PaperBuySlot.create(
+                    root / "slot.sqlite3",
+                    proposal,
+                    binding,
+                    clock=lambda: datetime.now(UTC),
+                    monotonic=monotonic_ns,
+                )
         deadline = monotonic_ns() + 55_000_000_000
 
         def check():
@@ -686,6 +712,10 @@ def run_once(
         if slot is not None:
             slot.stop()
         try:
+            if _successor and slot is not None and boundary is None:
+                slot.record_evidence(
+                    {"event": "successor_failed_before_transport"}, status="CONFLICT"
+                )
             if boundary is not None:
                 try:
                     boundary.close()
@@ -725,6 +755,11 @@ def run_once(
             ):
                 lease.close()
     return final_state
+
+
+def run_successor_once(proposal: BuyProposal, sdk: SDKBindings, **kwargs) -> dict:
+    """Fresh TTY, canonical claim/reservation, and the same one-use BUY issuer."""
+    return run_once(proposal, sdk, **kwargs, _successor=True)
 
 
 def _persist_native(root, slot, capture, binding, sdk, *, problems=()):

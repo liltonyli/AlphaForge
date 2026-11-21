@@ -111,6 +111,31 @@ class PaperBuySlot:
         clock: Callable[[], datetime],
         monotonic: Callable[[], int],
     ):
+        self = cls._prepare(proposal, binding, clock=clock, monotonic=monotonic)
+        try:
+            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
+            self._store.initialize(self._header, self._state)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return self
+        except BaseException:
+            if self._store is not None:
+                self._store.close()
+            raise
+
+    @classmethod
+    def _prepare(
+        cls,
+        proposal: BuyProposal,
+        binding: RuntimeBinding,
+        *,
+        clock: Callable[[], datetime],
+        monotonic: Callable[[], int],
+    ):
+        """Shared fresh in-memory core; persistence owners must bind before use."""
         proposal.validate()
         binding.validate(proposal)
         self = cls.__new__(cls)
@@ -144,19 +169,7 @@ class PaperBuySlot:
             "recovery_only": False,
         }
         self._header["initial_state"] = self._state.copy()
-        try:
-            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
-            self._store.initialize(self._header, self._state)
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            return self
-        except BaseException:
-            if self._store is not None:
-                self._store.close()
-            raise
+        return self
 
     def _sample(self) -> tuple[datetime, int]:
         require(os.getpid() == self._pid and not self._closed, "buy_process_or_closed")
@@ -336,9 +349,14 @@ def replay_slot(header: dict, entries: tuple, state: dict) -> dict:
     prefix = ()
     for kind, payload in entries:
         if kind == "RECOVERY":
-            from alphaforge.ibkr.paper_buy_presend import replay_resolution
+            if payload.get("event") in {"successor_start", "successor_core"}:
+                from alphaforge.ibkr.paper_buy_successor import replay_successor
 
-            projected = replay_resolution(header, prefix, projected, payload)
+                projected = replay_successor(projected, payload, prefix)
+            else:
+                from alphaforge.ibkr.paper_buy_presend import replay_resolution
+
+                projected = replay_resolution(header, prefix, projected, payload)
         else:
             require("resolution" not in projected, "buy_retired_slot")
             require(
@@ -373,6 +391,18 @@ def recover_slot(path: Path) -> dict:
     try:
         header, entries, checkpoint = store.read()
         state = replay_slot(header, entries, checkpoint)
+        if "successor_attempt" in state:
+            active = state["successor_attempt"]["state"]
+            return {
+                **state,
+                **active,
+                "original_status": state["status"],
+                "original_reservation_released": True,
+                "recovery_only": True,
+                "execution_authorized": False,
+                "reservation_released": False,
+                "successor_execution_authorized": False,
+            }
         return {
             **state,
             "recovery_only": True,

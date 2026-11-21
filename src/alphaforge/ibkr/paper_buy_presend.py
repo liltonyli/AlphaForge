@@ -34,6 +34,10 @@ HISTORY_PREMISES = (
     "no_unreported_native_evidence_or_other_running_attempt",
     "retire_old_identity_and_authorizations_permanently",
 )
+WORKFLOW_HISTORY_PREMISES = HISTORY_PREMISES + (
+    "all_original_documents_and_all_pages_personally_inspected",
+    "artifact_inventory_is_not_a_verified_page_count",
+)
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,6 @@ def _history(history: HistoryReview, header: dict, through: datetime, now: datet
         and now - history.reviewed_at < timedelta(minutes=15),
         "presend_history_coverage",
     )
-    require(history.premises == HISTORY_PREMISES, "presend_history_review_required")
     require(
         type(history.originals) is tuple and 2 <= len(history.originals) <= 32,
         "presend_history_sources",
@@ -120,15 +123,36 @@ def _history(history: HistoryReview, header: dict, through: datetime, now: datet
     require(
         type(manifest) is dict
         and set(manifest) == {"profile", "account", "start", "end", "orders", "executions"}
-        and manifest["profile"] == "owner-broker-history-review-v1"
+        and manifest["profile"]
+        in {"owner-broker-history-review-v1", "owner-broker-history-review-v2"}
         and manifest["account"] == history.account
         and manifest["start"] == history.coverage_start.isoformat()
         and manifest["end"] == history.coverage_end.isoformat(),
         "presend_history_manifest",
     )
+    version_two = manifest["profile"] == "owner-broker-history-review-v2"
+    require(
+        history.premises == (WORKFLOW_HISTORY_PREMISES if version_two else HISTORY_PREMISES),
+        "presend_history_review_required",
+    )
     used = []
     for category in ("orders", "executions"):
         section = manifest[category]
+        if version_two:
+            require(
+                type(section) is dict
+                and set(section) == {"scope", "states", "artifacts", "rows"}
+                and section["scope"] == "ACCOUNT_ALL_CLIENTS_AND_MANUAL"
+                and section["states"] == "ALL_HISTORICAL"
+                and type(section["artifacts"]) is list
+                and section["artifacts"]
+                and section["rows"] == [],
+                "presend_history_scope_or_activity",
+            )
+            for source in section["artifacts"]:
+                require(type(source) is str and source in hashes, "presend_history_artifact")
+                used.append(source)
+            continue
         require(
             type(section) is dict
             and set(section) == {"scope", "states", "pages", "total_pages", "rows"}

@@ -1,5 +1,10 @@
 # Offline pre-send resolution candidate V1
 
+Historical scope note: the separately reviewed increment is described in
+[IBKR_PAPER_BUY_OWNER_WORKFLOW_V1.md](IBKR_PAPER_BUY_OWNER_WORKFLOW_V1.md).
+The original candidate contract and audit below are retained; they do not by
+themselves accept or authorize the later launcher/successor integration.
+
 This is a candidate library, not an activated resolution service. No real Slot,
 native journal, private Proposal/Evidence, Broker or TWS was accessed or changed
 during development. There is no command-line entry, deployment, real resolution,

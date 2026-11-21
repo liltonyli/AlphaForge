@@ -1,3 +1,96 @@
+## Owner workflow and successor integration completed (2026-11-21)
+
+This increment is based on candidate commit
+`51c53bb49b4ba1758770d8819c68ac2d072acaf1` in the same dedicated B worktree/branch.
+It now provides a complete default-disabled Owner path: original-history import
+and assessment, exact offline controlling-TTY closure, fresh successor terms,
+atomic claim/initial reservation in the original canonical Slot, new cash/quote
+acquisition, final exact order consent, and the existing one-use BUY issuer/native
+persistence. No real action was performed while implementing or verifying it.
+
+`tools/ibkr_paper_buy_workflow.py` has no canonical-root, fake transport, approval
+file, stdin authorization, environment authorization, reconnect or retry option.
+Default/describe only reads the repository source inventory. Action modes require
+the exact separately reviewed source digest before private-state access or TTY.
+Closure cannot connect; a subsequent new process needs its own fresh terms and
+runtime consent. Account/client/contract metadata, identity, SDK default, source
+inventory and history artifact manifest are prepared automatically. Actual limit,
+fee reserve and maximum-risk decisions remain fresh Owner inputs. Historical
+prices, identities and approvals are never reused.
+
+The new successor Store adapter appends into the original Slot, preserving the
+original header, history and closure. Claim, new header and initial reservation
+commit together before transport creation. Original Slot/client leases remain
+held through execution and teardown. Every nested core transition is reprojected
+before append and again on recovery. Inspection reports the current successor
+reservation as retained, separately from the original reservation's release.
+Any occupied successor, including a pre-send failure or interrupted/unknown/partial
+outcome, blocks another attempt. The old launcher's exists gate is unchanged.
+No new ledger, order encoder, cash/quote rule, fee reducer or native parser was
+introduced. Existing risk, Kill Switch, expiry and physical-write guards remain.
+
+History manifest V2 enumerates original artifacts, explicitly not PDF pages.
+Import contains no approval/premises field. The TTY presents all proposed human
+attestations and exact hashes; original documents are re-read after consent and
+must still match. Owner inspection of every page, actual account/timezone/scope,
+all clients/manual orders and executions remains essential. No arbitrary export
+format is assumed to prove completeness, and broker_history_verified remains
+false. The root agent's separately performed immutable in-memory inspection found
+the actual historical shape compatible with the unchanged strict legacy verifier;
+this development agent never accessed that actual Slot, lock or private material.
+See `IBKR_PAPER_BUY_HISTORY_COMPATIBILITY.md` for that attributed investigation,
+exact required UTC bounds and official history-access limits.
+
+Actual implementation verification used Python 3.12.16 and the pinned official
+SDK 1052.1 through the existing verifier, with Python socket audit denial inside
+the macOS deny-network sandbox:
+
+- Final focused/affected core: workflow, pre-send candidate, BUY core, financial
+  and diagnostics files: **210 passed in 79.54 seconds**. This includes 38 new
+  workflow cases and the 172 prior candidate/core cases. Eight warnings concern
+  the existing and new child-exit tests' fork in a multithreaded process; all
+  before/after-commit child-exit assertions completed successfully.
+- Affected unchanged wire suite after the shared core/runtime refactor:
+  **32 passed in 101.80 seconds**. No full repository suite or remote CI result
+  is asserted for this uncommitted increment.
+- New processes use the actual production launcher's argument/source/canonical/
+  SDK/real controlling-TTY/core chain. Only an external harness substitutes the
+  explicitly synthetic root and FakeSocket. Separate processes create a legacy
+  failure, close it, then obtain fresh terms/consent and send one synthetic BUY
+  with native fill evidence. Another run delivers a real terminal Ctrl-C before
+  final approval; the successor remains NOT_SENT and retains its reservation.
+  A process with no controlling terminal cannot approve with forged stdin text.
+- Other cases cover original-file replacement during review, decline/timeout/
+  interrupt, missing cash, wrong account, partial physical write, unknown/partial/
+  conflicting Broker outcomes, single-use claims, concurrent contenders, changed
+  clients, old-core create rejection and atomic claim/reservation on process exit.
+- Initial workflow verification found argparse accepting the prefix `--approve`
+  as an abbreviation for the source-selection flag. The launcher now explicitly
+  disables abbreviation; the final suite verifies forbidden approval/root/fake
+  flags reject. That initial run was 19 passed/1 failed, not an accepted result.
+- Whole-worktree Ruff lint passed; format check reported **333 files already
+  formatted**; `git diff --check` passed. Repository `uv.lock` was not changed.
+
+The same independent Astra High reviewer separately accepted the incremental
+boundary after source freeze: **161 passed in 82.57 seconds**, including workflow,
+legacy-candidate/BUY compatibility and 15 external adversarial cases, with eight
+fork warnings. After tightening the external probes' exact diagnostic assertions,
+their **15 cases passed in 2.63 seconds**; those are not added to the 161 count.
+Independent real-TTY/FakeSocket subprocess and no-TTY forged-stdin cases passed.
+Nine-file Ruff/format and diff checks passed; all nine source/test/harness hashes
+matched the frozen implementation. The reviewer reported no unresolved blocking
+finding in the increment, while expressly withholding Owner runtime authority
+and Broker-history authentication.
+
+The independently matched protected aggregate source digest is
+`df803a4706e869933905edb95581e66b7642f4acc8bc1f8ea94abb1d4a22f059`.
+`IBKR_PAPER_BUY_OWNER_WORKFLOW_V1.md` supplies concrete default, assessment,
+closure and separately authorized successor commands with that exact pin and
+the known conservative history interval. The earlier candidate audit and progress
+records below remain intact and do not independently authorize the increment.
+Changes remain uncommitted by the developer; no push, PR update, merge, install,
+real --execute invocation, real closure, Broker/TWS action or spending occurred.
+
 ## Pre-send candidate independent review completed (2026-11-21)
 
 The separate Astra High reviewer accepted the final frozen candidate within its
