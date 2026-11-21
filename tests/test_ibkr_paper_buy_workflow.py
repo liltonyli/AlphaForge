@@ -235,6 +235,8 @@ def test_successor_reuses_core_and_persists_all_outcomes(
 
 
 def test_default_launcher_is_inert_and_has_no_authorization_flags(monkeypatch, capsys):
+    import sys
+
     tool = Path(__file__).resolve().parents[1] / "tools/ibkr_paper_buy_workflow.py"
     spec = importlib.util.spec_from_file_location("workflow_launcher_under_test", tool)
     launcher = importlib.util.module_from_spec(spec)
@@ -250,11 +252,15 @@ def test_default_launcher_is_inert_and_has_no_authorization_flags(monkeypatch, c
     for flag in ("--approve", "--fake", "--root", "--proposal", "--approval-file"):
         with pytest.raises(SystemExit):
             launcher.main([flag, "forbidden"])
+    # Ordinary CI pytest is non-isolated: action modes must stop at the earlier
+    # runtime gate. The pinned -I verifier reaches the subsequent source gate.
+    isolated_runtime = sys.flags.isolated == 1 and sys.version_info[:3] == (3, 12, 16)
+    expected_error = "buy_source_not_approved" if isolated_runtime else "buy_isolated_python"
     for args in (
         ["--resolve-presend"],
         ["--execute-successor", "--approved-source-sha256", "f" * 64],
     ):
-        with pytest.raises(ValueError, match="buy_source_not_approved"):
+        with pytest.raises(ValueError, match=f"^{expected_error}$"):
             launcher.main(args)
 
 

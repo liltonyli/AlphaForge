@@ -1,3 +1,50 @@
+## CI regression: ordinary pytest runtime gate (2026-11-21)
+
+Follow-up independent Astra High verification accepted the bounded test fix:
+ordinary process **1 passed in 0.56 seconds**, isolated process **1 passed in
+0.57 seconds**, both with OS/Python network denial and no SDK staging. Exact
+isolation/source rejections and private-state/TTY sentinels remain; no skip or
+production change. The audit records the final test fingerprint. New-HEAD CI
+delivery is tracked in PR #80; the failed run below remains part of the history.
+
+The coordinating agent reported PR #80 push CI
+[run 44901795275](https://github.com/liltonyli/AlphaForge/actions/runs/44901795275)
+for commit `531e509` failed one test, with 7,332 passed and 872 skipped.
+`test_default_launcher_is_inert_and_has_no_authorization_flags` expected the
+source-selection rejection while ordinary CI pytest correctly stopped first at
+the earlier non-isolated-Python rejection. Earlier local verification had used
+the pinned `-I` harness, so it had not exercised the ordinary-process expectation.
+
+Only that test's expected rejection now accounts for the actual runtime: ordinary
+Python must fail `buy_isolated_python`; supported isolated Python must continue
+to reject missing/wrong source pins with `buy_source_not_approved`. Both assertions
+still run, and neither is skipped. The canonical-root and TTY failure sentinels
+remain in place. No production code, isolation/source check ordering, authority
+gate, source pin or existing audit hash was changed.
+
+Actual directed verification used the same test in two separate Python 3.12.16
+processes, with no SDK staging, Python socket audit denial and the existing macOS
+deny-network sandbox: isolation flag **0: 1 passed in 0.53 seconds**; isolation
+flag **1 (`-I`): 1 passed in 0.27 seconds**. Each reported one existing third-party
+exchange_calendars/NumPy deprecation warning. Targeted Ruff lint/format and diff
+whitespace checks passed. Default describe independently remained inert and
+reported the unchanged aggregate source digest
+`df803a4706e869933905edb95581e66b7642f4acc8bc1f8ea94abb1d4a22f059`.
+
+The same independent reviewer confirmed this bounded test correction under dual
+network denial: ordinary flag 0 **1 passed in 0.56 seconds**, isolated flag 1
+**1 passed in 0.57 seconds**, each with the same existing third-party warning.
+The exact prerequisite/source-pin checks and canonical/TTY sentinels remain; no
+case is skipped. Independent Ruff/format/diff checks passed, and default describe
+confirmed the unchanged aggregate digest. The corrected test fingerprint is
+`88c878d2248a386713040874c821f99a1c95a905717e705d363c88f32eabedd5`.
+The previously reviewed production bytes remain unchanged.
+
+No full-suite rerun or repaired remote CI success is claimed here. A new
+pushed-HEAD CI run is required before reporting the CI failure resolved remotely.
+The developer has not committed or pushed this test/documentation change,
+accessed real private state, or contacted a Broker.
+
 ## Owner workflow and successor integration completed (2026-11-21)
 
 This increment is based on candidate commit

@@ -2,6 +2,30 @@
 
 ## Operational Owner workflow incremental review, 2026-11-21
 
+### CI-only test remediation follow-up
+
+CI run 44901795275 for `531e509244b7a62bbb9734640ae32651989b00d0`
+failed one SDK-independent test (7,332 passed, 872 skipped). Ordinary CI pytest
+correctly hit the non-isolated-Python gate before source selection, while the
+test assumed the isolated verifier's environment. Only the test expectation and
+records changed; no production gate, source pin or guard ordering changed.
+
+The same independent Astra High reviewer verified the exact rejection in two
+actual no-SDK processes under both network-denial layers: ordinary Python
+**1 passed in 0.56 seconds**; isolated Python **1 passed in 0.57 seconds**.
+Each reported one existing third-party deprecation warning. Private-state/TTY
+failure sentinels remain, no case was skipped and assertions were not weakened.
+Ruff/format/diff checks passed. No new finding; the production review below
+remains applicable. Full prior matrices were not redundantly repeated.
+
+Final test-file SHA256 superseding its earlier table entry below:
+`88c878d2248a386713040874c821f99a1c95a905717e705d363c88f32eabedd5`.
+All production and harness fingerprints, including the executable aggregate,
+remain unchanged. Only a new pushed HEAD's CI can establish repaired CI success;
+that exact result is recorded in PR #80.
+
+### Initial operational increment review
+
 Incremental base: `51c53bb49b4ba1758770d8819c68ac2d072acaf1`. A separate Astra
 High thread reviewed only the newly connected Owner approval and successor state
 boundaries. The original offline-candidate audit below remains preserved; it was
