@@ -1,4 +1,14 @@
-# Offline native cash evidence diagnostics
+# Native cash evidence diagnostics
+
+**Revision status (2026-11-21):** the original offline-only delivery at
+`4a667f599cbd925d9c94d735c43d52b277abeff1` is preserved below as historical scope.
+The current increment adds the default-disabled read-only entry described in
+**Current one-shot read-only entry** at the end of this document. That section
+supersedes the original statements that no CLI/acquisition profile exists and
+that future acquisition is only a plan. Earlier offline-analysis audit acceptance
+does not cover this new entry; independent incremental review is required.
+The upstream missing-field cause remains unresolved, and neither increment grants
+trading authority or approval to use the real entry during development.
 
 This delivery is an offline diagnostic library, not a cash-source repair or a
 new acquisition profile. `DIAGNOSTIC_READY` means that the supplied native bytes
@@ -161,3 +171,151 @@ that the original acquisition session start was recovered exactly. The historica
 replay cannot satisfy present receipt freshness or produce executable cash
 observations. Existing NOT_SENT/CONFLICT state and retained commitments remain
 unchanged and do not permit retry.
+
+## Current one-shot read-only entry
+
+The new `tools/ibkr_cash_readonly_once.py` launcher defaults to `--describe`.
+Default execution computes the source fingerprint and prints fixed offline state;
+it does not import/stage the broker SDK, open a terminal or socket, acquire a
+lease, or create evidence. `--execute`, fake transport, approval-file/environment
+and arbitrary evidence-destination options do not exist. No original BUY gate,
+Slot, proposal, reservation, deployment or source file is read or changed.
+
+Explicit `--observe` is a separate entry, requiring an independently reviewed
+source digest and fresh controlling-terminal consent. Its only SDK request
+operations are startApi, reqAccountSummary and cancelAccountSummary. The exact
+query is request 9001, group All, tags
+SettledCash,TotalCashValue,AvailableFunds,BuyingPower. One connection, one query,
+one matching cancel attempt, and disconnect are permitted. There is no retry,
+reconnect, account-updates/ledger fallback, quote request, positions, order request,
+order binding, setting change or purchase. The three official protobuf payloads
+are precomputed and must match bytes at the transport handoff. The shared SDK
+method and message-ID gates remain closed; the positive client ID excludes the
+special client-zero profile. FakeSocket tests verify the complete outgoing list
+is API hello, 271, 262, 263 and explicitly attempt forbidden SDK calls while the
+connection is open, including reqAutoOpenOrders and placeOrder.
+
+The transport, reader, framing, quiet official decoder, pinned source staging,
+OperatorTerminal, PrivateEvidence and LocalClientLease are reused. No order
+runtime or financial issuer is entered. Required runtime remains isolated macOS
+Python 3.12.16, official SDK 1052.1 with the existing fixed source manifest and
+protobuf 7.36.2. This increment does not install dependencies, invoke paid services,
+or change uv.lock. Missing/incompatible dependencies stop before connection.
+Server versions 219–226 are the bounded protobuf profile; no protocol fallback is
+attempted.
+
+### Owner inputs and commands
+
+The delivery coordinator filled the concrete command below from the frozen
+source inventory. It applies to this reviewed worktree, not an arbitrary merged
+or edited checkout. This document is not fresh Owner authorization; no real
+`--observe` command was run during this development.
+
+Offline inspection, requiring no broker SDK installation:
+
+```sh
+cd /private/tmp/alphaforge-buy-cash-evidence
+.venv/bin/python -I -B tools/ibkr_cash_readonly_once.py --describe
+```
+
+Future independently approved real entry, only after the reviewed source and
+runtime are selected by the Owner:
+
+```sh
+cd /private/tmp/alphaforge-buy-cash-evidence
+.venv/bin/python -I -B tools/ibkr_cash_readonly_once.py --observe \
+  --approved-source-sha256 2d746b7b60aabf80efc1abe35210c2216b4b9506588e02f8d90e1d8f3c9162b1
+```
+
+The explicit SDK path, when needed, is:
+
+```text
+--sdk-source '/Users/tonyli/Applications/TWS API 1052.01/source/pythonclient'
+```
+
+The launcher already defaults to that SDK location under the OS account home.
+It derives home from the OS account database, not HOME. The Owner does not create
+a JSON config, proposal, risk limit, fee reserve, session identifier or request
+fields. It asks only for the current Paper account in hidden controlling-terminal
+input, generates a positive client ID and session, then displays the full exact
+scope and asks for a digest-bound phrase plus Enter. Each input has sixty seconds;
+the connection consent is fresh and independent of all historical BUY approvals.
+A generated client collision or an incorrect account stops the attempt; there is
+no automatic alternate-client retry. The scope includes the lease epoch, source,
+deployment/interpreter/SDK location digest, SDK/runtime versions and query tags.
+
+Evidence is created automatically in the fixed, separate OS-home directory
+`Library/Application Support/AlphaForge/CashReadOnlyV1/<attempt>/`, with an owned
+0700 directory and exclusive 0600 durable intent, approval, raw and result files.
+The launcher rejects symlink ancestors and a destination resolving into a
+PaperBuyV1 path; there is no destination flag that could redirect this operation
+to historical state. The test-only subprocess harness substitutes its own
+private temporary destination in memory under network denial. Production has no
+such injection option. Never rename, delete or reuse historical BUY evidence to
+run this diagnostic. A new diagnostic attempt does not retire or rearm a BUY Slot.
+
+### Identity and unchanged TWS settings
+
+The Owner freshly checks the Paper TWS login, exact account and readiness, the
+fixed 127.0.0.1:7497 endpoint, and the generated client ID being unused. Port,
+DU/DUR syntax and managedAccounts equality are supporting binding checks, not
+independent cryptographic Paper authentication. The scope is explicitly
+`OPERATOR_ATTESTED_AND_CALLBACK_MATCHED` only after the callback matches; otherwise
+it is unconfirmed. No TWS permission or automatic-binding setting is read back.
+
+Keep current TWS settings unchanged. This separate profile does not require
+switching Read-Only API on or off: those read requests work without changing the
+existing API write setting, and its closed method/payload gates prevent this
+process from requesting an order even if API writes are currently enabled. This
+is a property of the bounded software path, not proof about other clients,
+manual activity or broker configuration. The scope records
+`UNCHANGED_NOT_READBACK`. Existing profiles' identity/configuration/activation
+gates are unchanged; this profile does not bypass or grant their permissions.
+No reqAutoOpenOrders call is allowed or sent, and no statement is made that the
+broker's global automatic-binding setting was verified.
+
+### Completion, cleanup and diagnostic interpretation
+
+After exact fresh consent, source/lease identity and both UTC and monotonic clocks
+are checked before socket creation, physical connect and each outbound write.
+Receive uses the existing lease and monotonic-deadline checks; it does not run the
+activation's source/UTC authorization guard on every socket read. Final reporting
+rechecks source and binding. Disconnect deliberately has no fresh-authorization
+guard so expiration or source failure cannot prevent physical cleanup. Connection
+authority lasts less than thirty seconds. The handshake wait is bounded to three seconds and the single initial
+summary wait to ten seconds; matching end, absence, mismatch, interruption or
+timeout leads to one cancel attempt and disconnect. A short bounded post-cancel
+drain retains late callbacks. Invalid or expired authority never reopens a failed
+boundary solely to send cancellation. A cancellation write does not certify
+broker cancellation; it is reported separately.
+
+All observed wire bytes, callbacks, exact acquisition start/end UTC and monotonic
+times, lifecycle records and fixed failure codes are retained before reporting.
+The raw artifact has scope/source/runtime metadata and output hashes. The existing
+offline analyzer replays the complete actual retained stream using that exact
+runtime binding; these times are not the forensic enclosing bounds used for the
+historical investigation above. No CashObservation, assessment, grant or order
+object is constructed. Broker information codes 2104, 2106 and 2158 are retained
+and separately classified; their presence does not explain missing SettledCash.
+Other error callbacks stop acquisition and remain in raw evidence.
+
+Public JSON separates collection completion, transport fencing, cancel-write
+completion, overall cleanup, native diagnostic, field adequacy, receipt freshness
+and upstream cause. It contains no account identifier, cash amount, raw payload or
+arbitrary exception text. A completed collection with missing SettledCash can be
+`DIAGNOSTIC_READY` while fields are `INCOMPLETE_OR_CONFLICT`; it is not a financial
+success. Current receipt age does not establish the age of the broker's cached
+balances. `UPSTREAM_INDETERMINATE` remains the cause label. All authentication,
+funding and execution flags remain false.
+
+Complete cleanup requires successful cancel write, positive physical-close
+confirmation without a failed/unmatched close, the native close notification,
+joined reader, empty packet queue and no half-frame. A close flag alone is
+insufficient. Transport/reader/ingress uncertainty retains the local lease in
+that process; process exit is not a financial evidence upgrade. Source/clock or
+scope changes that prevent cancellation report incomplete cleanup. A constructor
+failure before startApi has no transport: construction itself never opens a
+socket, and its lease may close. KeyboardInterrupt during consent or acquisition
+is a recorded stop, not approval or success. Evidence-write failure prevents a
+successful return. No cleanup failure, missing field or historical authorization
+permits automatic retry or a BUY invocation.
