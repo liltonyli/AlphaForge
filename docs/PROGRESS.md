@@ -1,3 +1,79 @@
+## Paper BUY consent fix PR delivery (2026-11-21)
+
+Published PR #78: https://github.com/liltonyli/AlphaForge/pull/78 from
+fix/paper-buy-consent-diagnostics to main. The reviewed/tested implementation
+commit is aa397455c2f94e2d1901aae8b250a2f9e4d9c52f. This follow-up changes only this
+progress record; the five independent-review fingerprints and protected source
+digest remain unchanged. Initial GitHub workflow/status connector reads for that
+commit returned empty lists, so no remote CI success is inferred. Subsequent
+remote status is reported on the PR and in the handoff, with its checked head.
+
+Final local acceptance: 118 focused pinned-SDK tests passed, zero skipped;
+425 affected generic regression tests passed with seven opt-in skips, and all
+seven skipped SDK cases passed separately. Ruff lint/format and whitespace passed.
+Canonical Slot/.lock hashes and mtimes, sidecar/native absence, and original
+workspace changes were preserved. No full local suite, deployment, new execution
+authorization or GitHub merge was performed. The existing Slot and missing cash
+evidence still block another BUY. See the diagnosis and independent review above.
+
+## Paper BUY targeted failure diagnosis and consent repair (2026-11-21)
+
+Created isolated branch fix/paper-buy-consent-diagnostics at merged baseline
+025cbb5. Preserved both historical Owner deployment and primary workspace edits.
+Read canonical bytes into memory only; no canonical SQLite open, lock acquisition,
+write, deletion, reset or rename. Slot and .lock now exist; WAL/SHM/rollback journal
+and native database/sidecars are absent. Schema, hash chain and checkpoint
+projection pass. Local state is NOT_SENT/CONFLICT, approval_consumed=false and
+broker_acknowledged=false, with full principal/fee reservations retained.
+
+Retained account-summary callbacks omit SettledCash. Offline projection reproduces
+buy_summary_end at AccountSummaryEnd. This confirms the recorded acquisition
+failure, not the exact cause of the earlier premises stop or every reported later
+invocation. The original 10-second premises deadline is confirmed in deployed
+code; missing timed transcripts leave timeout/mismatch/interruption unresolved.
+No send declaration/placeOrder/order acknowledgment is recorded. This is local
+evidence, not independent proof of Broker nonreceipt. Current existing-slot gate
+blocks further attempts. Source/Proposal/permissions/SDK/client-binding checks
+passed offline; the current lease snapshot showed no open process. No permission
+or future/global client availability is inferred.
+
+Changed only the premise input window to 60 seconds and added fixed, allowlisted
+failure stages/codes. Final 20-second order confirmation, approval/evidence expiry,
+Risk, cash, Kill Switch, idempotency, reservations and persistence remain intact.
+Missing cash still blocks; no retry, reconnect, extra approval or rearm is added.
+Candidate source digest is d36991086afde035873855fe5b1f8bf168b6692cf2f34b45aa5e4bbff7cca346.
+It is not deployed or accepted for a real connection. Full details and remaining
+Owner blockers: IBKR_PAPER_BUY_FAILURE_DIAGNOSIS.md.
+
+Independent gpt-6-astra/high delta review found no final blocking safety finding;
+actual scope, checks and fingerprints are in IBKR_PAPER_BUY_CONSENT_AUDIT.md.
+The initial exact-ValueError type check failed to classify ObservationError;
+fixed using isinstance with the same exact-string allowlist. Initial pinned
+selection: 110 passed/8 failed. The next run: 117 passed/1 failed, exposing only
+an incorrect new test expectation about durable approval consumption. Corrected
+the assertion to the unchanged engine's pre-declaration behavior; the reviewer
+confirmed that single test correction statically. Final pinned-SDK focused verification: 118 passed, zero skipped in 102.12s
+under OS/Python network denial. This includes all consent and state-preservation
+cases plus BUY financial/core/native-wire regression.
+
+Actual completed checks: locked offline uv sync installed 41 locked packages;
+first cache lacked pyarrow, then the existing complete cache succeeded with no
+lockfile change or download. New diagnostics tests passed 24 cases (also
+independently reproduced). Affected lease/terminal/persistence/reconciliation/
+admission/crash regression: 425 passed, 7 explicitly skipped, one existing
+third-party deprecation warning in 10.33s. The seven pinned-SDK cases were then
+run separately: 7 passed, zero skipped in 0.58s. SDK runs used macOS network denial
+plus Python socket denial; generic regression used Python socket denial. A nested
+sandbox launch initially failed before tests; reviewed execution of the same
+network-denied command succeeded. Ruff lint/format and diff whitespace passed.
+No full repository suite is claimed locally. Canonical bytes/mtime and sidecar
+absence were rechecked unchanged after testing.
+
+No execution CLI, Broker connection, order/cancellation, TWS modification, Live
+Trading, paid service or merge was performed. The spent Owner authorization is
+not renewed. V1 cannot retry while the Slot exists, and the upstream reason for
+missing SettledCash remains an external diagnosis blocker.
+
 # Progress
 
 ## PR #76 final main-base delivery preparation (2026-11-18)

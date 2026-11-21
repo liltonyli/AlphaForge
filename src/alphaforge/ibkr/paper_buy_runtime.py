@@ -39,6 +39,7 @@ from alphaforge.ibkr.paper_buy import (
     RuntimeBinding,
     digest,
 )
+from alphaforge.ibkr.paper_buy_diagnostics import BuyStage, failure_stage
 from alphaforge.ibkr.paper_buy_financial import (
     PREMISES,
     TAGS,
@@ -505,6 +506,7 @@ def _pump_checked(boundary, capture):
     return packet is not None
 
 
+@failure_stage(BuyStage.ACQUISITION)
 def _wait(boundary, capture, predicate, deadline):
     while not predicate():
         o.require(monotonic_ns() < deadline, "buy_observation_timeout")
@@ -512,6 +514,7 @@ def _wait(boundary, capture, predicate, deadline):
             sleep(0.005)
 
 
+@failure_stage(BuyStage.FINAL_APPROVAL)
 def _terminal_consent(terminal, review, deadline_ns):
     content = digest(review)
     phrase = "APPROVE PAPER BUY " + content
@@ -531,6 +534,7 @@ def _terminal_consent(terminal, review, deadline_ns):
     )
 
 
+@failure_stage(BuyStage.RUNTIME)
 def run_once(
     proposal: BuyProposal,
     sdk: SDKBindings,
@@ -555,21 +559,24 @@ def run_once(
         "Read-Only API was separately approved and manually disabled. "
         "No settings are changed here. Type CONNECT PAPER " + proposal.account + "\n"
     )
-    answer = terminal.read(prompt, secret=True, deadline_ns=monotonic_ns() + 60_000_000_000)
-    o.require(answer == "CONNECT PAPER " + proposal.account, "buy_connection_denied")
-    premise_answer = terminal.read(
-        "Inspect current TWS balances and every premise:\n"
-        + "\n".join(PREMISES)
-        + "\nType ACCEPT PAPER PREMISES\n",
-        secret=False,
-        deadline_ns=monotonic_ns() + 10_000_000_000,
-    )
-    o.require(premise_answer == "ACCEPT PAPER PREMISES", "buy_premises_denied")
+    with failure_stage(BuyStage.CONNECTION_CONSENT):
+        answer = terminal.read(prompt, secret=True, deadline_ns=monotonic_ns() + 60_000_000_000)
+        o.require(answer == "CONNECT PAPER " + proposal.account, "buy_connection_denied")
+    with failure_stage(BuyStage.PREMISES_CONSENT):
+        premise_answer = terminal.read(
+            "Inspect current TWS balances and every premise:\n"
+            + "\n".join(PREMISES)
+            + "\nType ACCEPT PAPER PREMISES within 60 seconds, then press Enter.\n",
+            secret=False,
+            deadline_ns=monotonic_ns() + 60_000_000_000,
+        )
+        o.require(premise_answer == "ACCEPT PAPER PREMISES", "buy_premises_denied")
     premises = PaperPremises(
         proposal.account, proposal.session, datetime.now(UTC), PREMISES, Decimal(0)
     )
 
-    lease = LocalClientLease(proposal.client_id)
+    with failure_stage(BuyStage.CLIENT_LEASE):
+        lease = LocalClientLease(proposal.client_id)
     slot = boundary = None
     try:
         binding = RuntimeBinding(
@@ -581,13 +588,14 @@ def run_once(
             deployment_sha256,
             "PAPER",
         )
-        slot = PaperBuySlot.create(
-            root / "slot.sqlite3",
-            proposal,
-            binding,
-            clock=lambda: datetime.now(UTC),
-            monotonic=monotonic_ns,
-        )
+        with failure_stage(BuyStage.SLOT):
+            slot = PaperBuySlot.create(
+                root / "slot.sqlite3",
+                proposal,
+                binding,
+                clock=lambda: datetime.now(UTC),
+                monotonic=monotonic_ns,
+            )
         deadline = monotonic_ns() + 55_000_000_000
 
         def check():
@@ -668,7 +676,8 @@ def run_once(
             capture.sent = True
             boundary.invoke("placeOrder", boundary.order_args)
 
-        slot.dispatch(review, send)
+        with failure_stage(BuyStage.DISPATCH):
+            slot.dispatch(review, send)
         until = min(deadline - 1_000_000_000, monotonic_ns() + 10_000_000_000)
         while monotonic_ns() < until:
             if not _pump(boundary, capture):
