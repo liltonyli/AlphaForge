@@ -1,3 +1,21 @@
+## Paper BUY consent fix PR delivery (2026-11-21)
+
+Published PR #78: https://github.com/liltonyli/AlphaForge/pull/78 from
+fix/paper-buy-consent-diagnostics to main. The reviewed/tested implementation
+commit is aa397455c2f94e2d1901aae8b250a2f9e4d9c52f. This follow-up changes only this
+progress record; the five independent-review fingerprints and protected source
+digest remain unchanged. Initial GitHub workflow/status connector reads for that
+commit returned empty lists, so no remote CI success is inferred. Subsequent
+remote status is reported on the PR and in the handoff, with its checked head.
+
+Final local acceptance: 118 focused pinned-SDK tests passed, zero skipped;
+425 affected generic regression tests passed with seven opt-in skips, and all
+seven skipped SDK cases passed separately. Ruff lint/format and whitespace passed.
+Canonical Slot/.lock hashes and mtimes, sidecar/native absence, and original
+workspace changes were preserved. No full local suite, deployment, new execution
+authorization or GitHub merge was performed. The existing Slot and missing cash
+evidence still block another BUY. See the diagnosis and independent review above.
+
 ## Paper BUY targeted failure diagnosis and consent repair (2026-11-21)
 
 Created isolated branch fix/paper-buy-consent-diagnostics at merged baseline
