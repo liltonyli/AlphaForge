@@ -11165,3 +11165,97 @@ reviewed source fingerprint into the Owner commands and checked the default
 describe command, which reported no Broker connection or authority. The entry is
 implemented and software-tested; real cash remains unverified. New PR HEAD/CI
 results are recorded in PR #79, never inferred from its previous successful run.
+
+### Bounded Account Updates diagnostic development (2026-11-23 UTC)
+
+Added an explicit `--account-updates` selection to the default-off cash read-only
+launcher. The existing summary mode remains the default. The new diagnostic
+reuses source-bound controlling-terminal consent, the generated client lease,
+pinned SDK, private evidence and physical cleanup; it sends only one exact
+single-account subscribe and unsubscribe. The separate unsubscribe write receipt
+is never represented as a broker acknowledgment. All four documented account /
+portfolio / time / initial-download callbacks and native counterparts are
+retained and replayed. No fallback, retry, BUY/Slot operation, TWS change, SDK
+upgrade, paid service or real broker request was performed by this development.
+
+The analyzer reports readiness/reset absence or conflict, missing/repeated
+completion, callback/account/window conflicts and settlement key/currency,
+BASE/segment/ledger variants. Future dates and raw settlement text are not
+interpreted or converted to current settled cash. Every result continues to deny
+funding, authentication and execution; the actual missing summary SettledCash
+remains unresolved. See `IBKR_ACCOUNT_UPDATES_DIAGNOSTIC.md` for the official
+basis, interpretation limits and future observation boundary. The coordinating
+investigator's separately retained evidence analysis is not claimed as a
+synthetic development observation.
+
+Actual final delta verification: **147 passed in 14.40 seconds** using
+`tools/verify_ibkr_account_updates.py`, existing SDK 1052.1, Python 3.12.16 and
+protobuf 7.36.2. The matrix includes new Account Updates cases, affected cash
+analyzer/runner regressions, and actual launcher calls in fresh isolated test
+processes. It covers subscribe/unsubscribe exact bytes, partial/missing cleanup,
+all account callbacks including portfolio, future-only settlement text,
+readiness/end/currency/segment/prefix conflicts, replay tampering, offline default,
+new source-bound TTY profile, isolated evidence destination and refused consent.
+All broker bytes and accounts were synthetic. OS `sandbox-exec` denied network
+and access to the real AlphaForge private-state directory; an independent Python
+socket audit hook denied sockets. Temporary leases/evidence were test-only.
+The initial attempt to nest sandbox-exec inside the managed sandbox was denied
+before execution; the same explicit deny-network/private-state command then ran
+through approved outer tool execution. No network-permitting fallback was used.
+
+An independent incremental reviewer found that rejecting a direct inactive
+protobuf helper call did not taint the session if its exception was caught. The
+helper now uses the existing fail-closed `_deny` semantics, and the final matrix
+includes a regression proving no subscribe can follow that caught denial.
+Independent final review is still pending; this milestone claims no acceptance.
+Whole-checkout Ruff lint passed, Ruff format check reported **346 files already
+formatted**, and `git diff --check` passed. No full-suite/CI/broker success is
+claimed, and no commit, PR, merge or real deployment was performed. Work is in an
+isolated candidate checkout; original user modifications and historical evidence
+were not changed.
+
+
+## Frozen Account Updates diagnostic independently accepted (2026-11-22 America/Los_Angeles)
+
+Local uncommitted candidate `/private/tmp/alphaforge-account-updates-dev` on base
+`41330d84414059107dd3b4c1260ade495a7dd09c` is ready only for a separately authorized
+bounded diagnostic observation. Source pin:
+`f1e82907679e2f5e57dcf88738ef23d08fc864045a73399585c4ba295b142b4c`. Default remains offline and mode-specific source/TTY scope is required.
+The existing account input handles identity; no new config or Proposal is needed.
+
+Developer final synthetic matrix: 147 passed in 14.40s. Independent Astra High
+final frozen matrix: 147 passed in 14.82s plus 15 independent adversarial cases in
+1.41s. The independently reproduced P3 inactive protobuf helper fail-closed issue
+was fixed using existing _deny and both regressions passed. No open finding remains
+in this incremental software review. Ruff lint/format and diff checks passed.
+No full-project audit, full local suite, remote CI or real-run success is claimed.
+Both fresh process describe modes report no network/broker/funding/execution
+permission and the reviewed source pin. All installed dependency versions match
+uv.lock; dependency/config files and fixed SDK are unchanged.
+
+Read-only retained-stream replay independently confirms the exact four-tag request,
+three USD response fields and SummaryEnd with missing SettledCash. Original files
+retain matching hashes, inode, modification time and permissions. No real BUY Slot,
+Broker/TWS/action entry or credential access occurred. Existing source/deployments,
+user modifications, worktrees, Dashboard and stashes were preserved.
+See candidate docs/IBKR_CASH_OMISSION_REPLAY_20261122.md,
+docs/IBKR_ACCOUNT_UPDATES_DIAGNOSTIC.md (filled display-only command), and
+docs/IBKR_ACCOUNT_UPDATES_DIAGNOSTIC_AUDIT.md. Previous real-run authority is spent;
+new observation is not authorized by this review, and root cause/cash remain unknown.
+
+
+## Account Updates GitHub delivery preparation (2026-11-22 America/Los_Angeles)
+
+Remote main was fetched and verified as 41330d84414059107dd3b4c1260ade495a7dd09c.
+Created independent feature/paper-account-updates-diagnostics from that base.
+All eight reviewed production/test/tool files match the independent Astra High
+fingerprints; aggregate source remains
+`f1e82907679e2f5e57dcf88738ef23d08fc864045a73399585c4ba295b142b4c`.
+Only module source, synthetic tests and redacted documentation are selected.
+No .env, raw evidence, SDK, Slot, private configuration or temporary artifact is
+read or included for delivery. Prior development and independent review records
+are retained; no squash/rebase or existing workspace/stash modification is needed.
+Pre-commit Ruff/diff checks run for this delivery; existing exact-source local
+147-test and independent 147+15-test evidence is reused without a full local suite.
+New final-HEAD GitHub CI must be checked after push; no CI result is claimed here.
+No real observation, Broker/TWS/BUY/Slot action, deployment or merge is authorized.

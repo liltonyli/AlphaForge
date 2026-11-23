@@ -174,7 +174,9 @@ def _validate_context(binding: CashEvidenceBinding, expected: CashEvidenceBindin
     require(binding.started_at <= binding.completed_at, "binding")
 
 
-def _validate_records(records: tuple[WireRecord, ...], binding: CashEvidenceBinding) -> dict:
+def _validate_records(
+    records: tuple[WireRecord, ...], binding: CashEvidenceBinding, *, account_updates: bool = False
+) -> dict:
     require(type(records) is tuple and 0 < len(records) <= 2048, "wire_bound")
     total, previous = 0, binding.started_ns
     begun, writes = {}, {}
@@ -190,6 +192,8 @@ def _validate_records(records: tuple[WireRecord, ...], binding: CashEvidenceBind
         "cancelAccountSummary",
         "cancelPositions",
     }
+    if account_updates:
+        allowed = {"api_hello", "startApi", "reqAccountUpdates", "unsubscribeAccountUpdates"}
     for number, record in enumerate(records, 1):
         require(
             type(record) is WireRecord
@@ -234,7 +238,8 @@ def _validate_records(records: tuple[WireRecord, ...], binding: CashEvidenceBind
             # BUY's WireTrace contains I/O only, not arbitrary lifecycle records.
             require(False, "wire_direction")
     require(set(begun) == set(writes), "incomplete_write")
-    require({"api_hello", "startApi", "reqAccountSummary"} <= set(writes), "missing_request")
+    request = "reqAccountUpdates" if account_updates else "reqAccountSummary"
+    require({"api_hello", "startApi", request} <= set(writes), "missing_request")
     return writes
 
 
@@ -303,6 +308,8 @@ def _replay(
     binding: CashEvidenceBinding,
     writes: dict,
     records: tuple[WireRecord, ...],
+    *,
+    account_updates: bool = False,
 ) -> tuple[list[tuple[int, int, str, bytes]], dict[int, Packet]]:
     handshake = packets[0].data.split(b"\0")
     require(
@@ -319,7 +326,12 @@ def _replay(
         and packets[0].last_record < writes["startApi"].sequence,
         "handshake_window",
     )
-    _requests(sdk, version, writes, binding)
+    if account_updates:
+        from alphaforge.ibkr.account_updates_diagnostics import _updates_requests
+
+        _updates_requests(sdk, version, writes, binding)
+    else:
+        _requests(sdk, version, writes, binding)
     sink = _Callbacks(sdk)
     decoder = _ReplayDecoder(sdk, sink.wrapper, version)
     packet_map = {}

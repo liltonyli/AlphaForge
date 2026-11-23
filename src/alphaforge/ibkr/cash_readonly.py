@@ -1,7 +1,8 @@
 """Default-disabled, one-shot Paper cash diagnostics; no execution authority.
 
 The separate launcher requires fresh scope-bound controlling-terminal consent.
-Only handshake, one exact summary and its cancellation may reach the transport.
+Only handshake and one selected bounded diagnostic download plus its cancellation
+may reach the transport. Account Updates is an explicit opt-in diagnostic mode.
 """
 
 import json
@@ -13,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from time import monotonic_ns, sleep
+from types import MethodType
 
 from alphaforge.ibkr.activation_io import OperatorTerminal, PrivateEvidence
 from alphaforge.ibkr.callback_bridge import Capture
@@ -30,6 +32,7 @@ from alphaforge.ibkr.wire import SDKBindings, _WireBoundary
 from alphaforge.ibkr.wire_transport import Packet
 
 PROFILE = "ibkr-paper-cash-readonly-v1"
+UPDATES_PROFILE = "ibkr-paper-account-updates-diagnostic-v1"
 REQUEST_ID = 9001
 SUMMARY_SECONDS = 10
 SIGNATURES = {
@@ -46,9 +49,11 @@ class CashConfig:
     account: str
     client_id: int
     endpoint: Endpoint = Endpoint()
+    account_updates: bool = False
 
     def validate(self) -> None:
         require(type(self) is CashConfig, "cash_config_type")
+        require(type(self.account_updates) is bool, "cash_mode_type")
         require(
             type(self.account) is str and re.fullmatch(r"DU(?:R)?[0-9]{1,28}", self.account),
             "cash_account_syntax",
@@ -83,6 +88,18 @@ class _CashBoundary(_WireBoundary):
     _frame_limit = 3
 
     def __init__(self, *args: object, **kwargs: object) -> None:
+        updates = kwargs["config"].account_updates
+        if updates:
+            self._signatures = {
+                "startApi": (),
+                "reqAccountUpdates": ("subscribe", "acctCode"),
+                "disconnect": (),
+            }
+            self._message_ids = {
+                "startApi": 71,
+                "reqAccountUpdates": 6,
+                "unsubscribeAccountUpdates": 6,
+            }
         super().__init__(*args, **kwargs)
         self.config.validate()
         self.lifecycle: list[dict] = []
@@ -102,8 +119,37 @@ class _CashBoundary(_WireBoundary):
                 self.requests["cancelAccountSummary"],
             ),
         }
+        if updates:
+            self.requests = {
+                "startApi": (),
+                "reqAccountUpdates": (True, self.config.account),
+                "unsubscribeAccountUpdates": (False, self.config.account),
+            }
+            # Two distinct once-only receipts share one official SDK method.
+            # Neither direct SDK access nor an arbitrary second subscription is allowed.
+            self._methods["unsubscribeAccountUpdates"] = self.sdk.client.reqAccountUpdates
+            self._signatures = self._signatures | {"unsubscribeAccountUpdates": ()}
+            original = self.sdk.client.reqAccountUpdatesProtoBuf
+
+            def account_proto(client, message):
+                if self._active not in {"reqAccountUpdates", "unsubscribeAccountUpdates"}:
+                    self._deny("cash_updates_helper_denied")
+                return original(client, message)
+
+            self._client.reqAccountUpdatesProtoBuf = MethodType(account_proto, self._client)
+            helpers = {
+                "startApi": ("createStartApiRequestProto", (self.config.client_id, "")),
+                "reqAccountUpdates": ("createAccountDataRequestProto", (True, self.config.account)),
+                "unsubscribeAccountUpdates": (
+                    "createAccountDataRequestProto",
+                    (False, self.config.account),
+                ),
+            }
         self.payloads = {
-            operation: getattr(self.sdk.client, operation)
+            operation: getattr(
+                self.sdk.client,
+                "reqAccountUpdates" if operation == "unsubscribeAccountUpdates" else operation,
+            )
             .__globals__[name](*values)
             .SerializeToString()
             for operation, (name, values) in helpers.items()
@@ -238,9 +284,18 @@ class _CashCapture(_Callbacks):
                     "cash_session",
                 )
                 self.next_id = True  # Session observation only; never an order allocation.
-            elif name == "accountSummary":
+            elif self.config.account_updates and name in {
+                "updateAccountValue",
+                "updatePortfolio",
+                "updateAccountTime",
+                "accountDownloadEnd",
+            }:
+                if name == "accountDownloadEnd":
+                    require(args == (self.config.account,), "cash_download_account")
+                    self.summary_ended = True
+            elif not self.config.account_updates and name == "accountSummary":
                 pass  # Preserve missing/wrong/duplicate/negative fields for diagnostic comparison.
-            elif name == "accountSummaryEnd":
+            elif not self.config.account_updates and name == "accountSummaryEnd":
                 require(args == (REQUEST_ID,), "cash_end_request")
                 self.summary_ended = True
             elif name == "error":
@@ -266,9 +321,16 @@ def _pump(boundary: _CashBoundary, capture: _CashCapture) -> bool:
         capture.packet_id += 1
         capture.message_id = boundary._message(packet)[0]
         code = capture.message_id - 200 if capture.message_id > 200 else capture.message_id
-        require(code in {4, 9, 15, 63, 64}, "cash_inbound_denied")
+        allowed = {4, 9, 15, 6, 7, 8, 54} if boundary.config.account_updates else {4, 9, 15, 63, 64}
+        require(code in allowed, "cash_inbound_denied")
         operation = (
-            "startApi" if code in {9, 15} else "reqAccountSummary" if code in {63, 64} else None
+            "startApi"
+            if code in {9, 15}
+            else "reqAccountUpdates"
+            if code in {6, 7, 8, 54}
+            else "reqAccountSummary"
+            if code in {63, 64}
+            else None
         )
         if operation:
             receipt = boundary.connection.writes.get(operation)
@@ -320,6 +382,9 @@ def run_once(
     production has no fake transport or approval parameter.
     """
     config.validate()
+    profile = UPDATES_PROFILE if config.account_updates else PROFILE
+    request = "reqAccountUpdates" if config.account_updates else "reqAccountSummary"
+    cancel = "unsubscribeAccountUpdates" if config.account_updates else "cancelAccountSummary"
     require(
         type(terminal) is OperatorTerminal and type(evidence) is PrivateEvidence,
         "cash_owner_entry_required",
@@ -334,7 +399,7 @@ def run_once(
     cancel_completed = cleanup = transport_fenced = collection_completed = False
     phase = "CONSENT"
     result = {
-        "profile": PROFILE,
+        "profile": profile,
         "status": "NOT_COMPLETED",
         "execution_authorized": False,
         "funding_admitted": False,
@@ -345,7 +410,7 @@ def run_once(
     }
     try:
         scope = {
-            "profile": PROFILE,
+            "profile": profile,
             "config": asdict(config),
             "generation": generation,
             "lease_epoch": lease.epoch,
@@ -355,14 +420,27 @@ def run_once(
             "sdk_version": "1052.1",
             "protobuf_version": "7.36.2",
             "python_version": "3.12.16",
-            "summary_request_id": REQUEST_ID,
-            "tags": TAGS,
+            "summary_request_id": None if config.account_updates else REQUEST_ID,
+            "tags": None if config.account_updates else TAGS,
+            "account_updates": config.account_updates,
+            "unsubscribe_acknowledgment": "NOT_PROVIDED_BY_PROTOCOL",
             "summary_timeout_seconds": SUMMARY_SECONDS,
             "tws_settings": "UNCHANGED_NOT_READBACK",
             "execution_authorized": False,
         }
         evidence.write("intent.json", scope)
-        phrase = "OBSERVE CASH READ ONLY " + digest(scope)
+        phrase = (
+            "OBSERVE ACCOUNT UPDATES READ ONLY "
+            if config.account_updates
+            else "OBSERVE CASH READ ONLY "
+        ) + digest(scope)
+        operation_scope = (
+            "One single-account subscription, bounded initial download and unsubscribe only. "
+            "Account/portfolio/update-time callbacks are retained. SettledCashByDate is diagnostic "
+            "only and will not be converted to current settled cash. "
+            if config.account_updates
+            else "One summary and cancellation only. "
+        )
         answer = terminal.read(
             json.dumps(scope, sort_keys=True)
             + "\nInspect CURRENT Paper TWS login and the exact account above, "
@@ -372,8 +450,9 @@ def run_once(
             "Confirm current account data ready; "
             "no reset/stale display. Confirm separate approval of this reviewed source/deployment. "
             "These are your present attestations; DU/DUR syntax, port and callback equality "
-            "do not independently authenticate Paper. One summary and cancellation only. "
-            "No order, settings, subscription purchase, retry or BUY permission. "
+            "do not independently authenticate Paper. "
+            + operation_scope
+            + "No order, settings, subscription purchase, retry or BUY permission. "
             "Type exactly and press Enter: " + phrase + "\n",
             secret=True,
             deadline_ns=monotonic_ns() + 60_000_000_000,
@@ -427,7 +506,7 @@ def run_once(
             lambda: capture.accounts and capture.next_id,
             monotonic_ns() + 3_000_000_000,
         )
-        boundary.invoke("reqAccountSummary", boundary.requests["reqAccountSummary"])
+        boundary.invoke(request, boundary.requests[request])
         _wait(
             boundary,
             capture,
@@ -445,10 +524,10 @@ def run_once(
         )
     finally:
         if boundary is not None:
-            if "reqAccountSummary" in boundary._invoked:
+            if request in boundary._invoked:
                 try:
-                    boundary.invoke("cancelAccountSummary", (REQUEST_ID,))
-                    receipt = boundary.connection.writes.get("cancelAccountSummary")
+                    boundary.invoke(cancel, boundary.requests[cancel])
+                    receipt = boundary.connection.writes.get(cancel)
                     cancel_completed = receipt is not None and receipt.completed_record is not None
                     tail_deadline = monotonic_ns() + 100_000_000
                     while monotonic_ns() < tail_deadline:
@@ -504,7 +583,12 @@ def run_once(
                     started_at,
                     completed_at,
                 )
-                diagnostic = analyze_cash_evidence(
+                analyzer = analyze_cash_evidence
+                if config.account_updates:
+                    from alphaforge.ibkr.account_updates_diagnostics import analyze_account_updates
+
+                    analyzer = analyze_account_updates
+                diagnostic = analyzer(
                     sdk=sdk,
                     records=tuple(boundary.trace.records),
                     captures=tuple(capture.captures),
@@ -535,6 +619,17 @@ def run_once(
                     "REQUIRED_CASH_MISSING",
                     "NATIVE_EVIDENCE_INVALID",
                 }
+                if config.account_updates:
+                    field_failures.update(
+                        set(diagnostic.findings)
+                        - {
+                            "ACCOUNT_UPDATES_OBSERVED_ONLY",
+                            "SETTLEMENT_DATES_NOT_INTERPRETED",
+                            "PORTFOLIO_OBSERVED_ONLY",
+                            "ACCOUNT_UPDATE_TIME_OBSERVED_ONLY",
+                            "BROKER_INFORMATION_OBSERVED",
+                        }
+                    )
                 result.update(
                     {
                         "diagnostic": json.loads(diagnostic.to_json()),
@@ -567,6 +662,8 @@ def run_once(
             "cleanup_complete": cleanup,
             "transport_fenced": transport_fenced,
             "cancel_write_completed": cancel_completed,
+            "unsubscribe_write_completed": cancel_completed if config.account_updates else False,
+            "unsubscribe_acknowledged": False,
             "problems": sorted(faults),
             "finished_at_utc": datetime.now(UTC).isoformat(),
         }
