@@ -11400,3 +11400,18 @@ contract pass, live applicability, real fill or actual funding proof is claimed.
 No real Canonical Slot or TWS setting was changed, no order was submitted, no
 service was purchased and no GitHub merge occurred. Publication and exact-HEAD
 CI remain for the parent delivery step.
+
+## Paper Functional Acceptance V1 PR delivery (2026-11-23 UTC)
+
+Published [PR #83](https://github.com/liltonyli/AlphaForge/pull/83) from the
+independently audited implementation commit
+`1e8f508cbf5b70adaf44c638dcd86b9773da69c5`, based on main `759ffda`.
+This delivery record changes documentation only; the reviewed source inventory
+and all twelve recorded audit-artifact fingerprints still match. Original
+workspace document hashes, modified/untracked status and five stashes were
+rechecked unchanged. The isolated implementation checkout was clean at commit.
+
+Remote CI was queued at publication. Exact final-HEAD results are tracked in the
+PR body and linked Actions run; no remote success is inferred from local tests.
+The PR remains open and unmerged. All real history, closure, deployment and
+fresh Broker connection/order authorization blockers above remain unresolved.
