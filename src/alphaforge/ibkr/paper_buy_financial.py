@@ -17,6 +17,8 @@ from alphaforge.paper.models import amount, utc
 PROFILE = "single-owner-paper-buy-observed-cash-v1"
 SYMBOLS = frozenset({"SPY", "QQQ", "NVDA", "AMD", "MSFT"})
 TAGS = ("SettledCash", "TotalCashValue", "AvailableFunds", "BuyingPower")
+FUNCTIONAL_PROFILE = "paper-functional-acceptance-v1"
+FUNCTIONAL_TAGS = ("AvailableFunds", "TotalCashValue")
 PREMISES = (
     "paper_tws_current_session",
     "sole_user_no_other_clients_or_manual_trades",
@@ -29,6 +31,30 @@ PREMISES = (
     "paper_fills_and_fees_do_not_establish_live_applicability",
     "buy_only_no_exit_or_sell_authority",
 )
+
+
+FUNCTIONAL_PREMISES = PREMISES + (
+    "functional_acceptance_only_not_strict_financial_contract_pass",
+    "available_funds_may_include_margin_capacity",
+    "total_cash_value_may_include_unsettled_cash",
+    "settlement_and_financing_status_are_NOT_VERIFIED",
+)
+
+
+def validate_functional_proposal(proposal: "BuyProposal") -> None:
+    require(
+        proposal.contract == NativeContract(756733, "SPY", "STK", "USD", "SMART", "ARCA", ""),
+        "functional_spy_only",
+    )
+
+
+def profile_terms(profile: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    require(type(profile) is str and profile in {PROFILE, FUNCTIONAL_PROFILE}, "buy_profile")
+    return (
+        (FUNCTIONAL_TAGS, FUNCTIONAL_PREMISES)
+        if profile == FUNCTIONAL_PROFILE
+        else (TAGS, PREMISES)
+    )
 
 
 @dataclass(frozen=True)
@@ -155,6 +181,7 @@ def assess_paper_cash(
     *,
     retained_reservations: Decimal,
     now: datetime,
+    profile: str = PROFILE,
 ) -> PaperCashAssessment:
     """Reject missing/conflicting/expired observations, never substitute zero.
 
@@ -162,6 +189,9 @@ def assess_paper_cash(
     This pure evaluator checks supplied content; it does not authenticate it.
     """
     proposal.validate()
+    tags, required_premises = profile_terms(profile)
+    if profile == FUNCTIONAL_PROFILE:
+        validate_functional_proposal(proposal)
     require(
         type(observation) is CashObservation and type(premises) is PaperPremises, "buy_cash_shape"
     )
@@ -176,7 +206,7 @@ def assess_paper_cash(
         and (premises.account, premises.session) == (proposal.account, proposal.session),
         "buy_cash_binding",
     )
-    require(premises.accepted == PREMISES, "buy_premises_required")
+    require(premises.accepted == required_premises, "buy_premises_required")
     require(
         all(
             v is True
@@ -202,13 +232,15 @@ def assess_paper_cash(
         "buy_source_hash",
     )
     require(
-        type(observation.summary) is tuple and len(observation.summary) == len(TAGS),
+        type(observation.summary) is tuple and len(observation.summary) == len(tags),
         "buy_cash_fields",
     )
     values = {}
     for tag, currency, value in observation.summary:
-        require(tag in TAGS and tag not in values and currency == "USD", "buy_cash_fields")
+        require(tag in tags and tag not in values and currency == "USD", "buy_cash_fields")
         amount(value)
+        if profile == FUNCTIONAL_PROFILE:
+            require(value > 0, "functional_positive_native_funds")
         values[tag] = value
     amount(premises.known_obligations)
     amount(retained_reservations)
@@ -226,13 +258,14 @@ def assess_paper_cash(
     )
     import hashlib
 
-    digest = hashlib.sha256(
-        dumps(
-            (proposal.content(), asdict(observation), asdict(premises), retained_reservations)
-        ).encode()
-    ).hexdigest()
+    evidence = (proposal.content(), asdict(observation), asdict(premises), retained_reservations)
+    if profile == FUNCTIONAL_PROFILE:
+        evidence += (profile,)
+    digest = hashlib.sha256(dumps(evidence).encode()).hexdigest()
     return PaperCashAssessment(
-        "ELIGIBLE_UNDER_PAPER_PREMISES",
+        "ELIGIBLE_UNDER_FUNCTIONAL_PAPER_PREMISES"
+        if profile == FUNCTIONAL_PROFILE
+        else "ELIGIBLE_UNDER_PAPER_PREMISES",
         debit,
         capacity,
         retained_reservations,

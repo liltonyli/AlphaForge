@@ -11327,3 +11327,76 @@ Historical FIRST remains INDETERMINATE; this synthetic defect repair is not proo
 of the historical first fault or successful repaired real behavior. Original
 intent/approval/raw/result and merged/audit history remain intact. PR submission
 and exact-final-HEAD CI remain pending at this pre-commit milestone; no Merge.
+
+## Paper Functional Acceptance V1 implementation (2026-11-23 UTC)
+
+Developed in an isolated checkout of main `759ffda`, preserving the original
+workspace's modified/untracked Owner documents. The explicitly authorized scope
+is offline Paper-only software work; no real Broker connection/order, TWS change,
+Canonical Slot closure/change, real client lease, spending or merge was performed.
+
+The default-off `paper-functional-acceptance-v1` selector extends the existing
+BUY/Risk/Stop/official SDK/SQLite/native-evidence pipeline and canonical successor
+workflow. It requires exact SPY conId 756733, one-share BUY LMT/DAY, XNYS RTH,
+positive native USD AvailableFunds and TotalCashValue, positive fee reserve,
+complete empty positions/open-orders observations, the USD 2,000 ceiling and
+fresh exact controlling-TTY approvals. It does not synthesize SettledCash or
+amplify capacity using BuyingPower. Functional review/recovery/launcher results
+explicitly retain settlement/financing NOT_VERIFIED and strict_contract_pass=false.
+The strict default profile's header/review shape, native tags and requirements
+remain unchanged. Both paths retain no-retry/no-resend behavior and reservations
+for unknown outcomes. An old occupied Slot cannot be bypassed using this profile.
+
+Actual developer verification so far: Python 3.12.16 with `uv sync --locked`;
+62 existing pure financial/Slot tests passed; expanded ordinary pytest selection
+118 passed / 14 expected pinned-SDK skips; the socket-audit-denying pinned-SDK
+functional matrix passed all 46 tests. The actual launcher PTY subprocess matrix
+(strict/functional, success/final interruption) passed all 4 tests in 29.26s.
+Initial PTY execution was blocked by filesystem sandbox /dev/tty EPERM; the
+successful rerun used approved filesystem escalation with socket audit denial,
+FakeSocket and synthetic temporary state still enforced. No real-terminal Owner
+consent was inferred from the test harness. Synthetic RTH time is substituted for
+runtime scenarios; separate tests exercise actual XNYS holidays, early closes,
+DST and close boundaries with explicit timestamps. Ruff lint and 354-file format
+checks passed including the independent test file. The affected pinned-SDK
+wire/presend/workflow regression completed with 158 passed in 194.38s (including
+the four PTY cases); eight existing fork-in-threaded-process deprecation warnings
+were emitted, with no failure. The expanded inert-launcher selector check passed
+separately. NumPy/exchange-calendars deprecation warnings in pure/calendar tests
+are also retained rather than represented as clean external runtime evidence.
+Independent incremental review remains pending at this milestone.
+
+The candidate source inventory is
+`95866b6001c42b69d8c99f3b62db6768ebf9e860d25be17fa276cb5d231fc9f1`.
+See docs/IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md for native-field source semantics,
+future separately authorized source-pinned Owner entry, and present blockers.
+No actual Broker history originals were supplied; #80's historical interval is
+attributed to its existing documentation, not a new private Slot inspection.
+Real process/lease eligibility, offline Owner closure and new independent
+network/order authorization remain absent. No strict financial contract pass or
+real native fill/funding evidence is claimed by these synthetic results.
+
+## Paper Functional Acceptance V1 independent increment verified (2026-11-23 UTC)
+
+The separate Astra incremental review completed without a confirmed blocking
+implementation finding. It made no production edits. Its combined run under
+macOS OS network denial and process-wide Python socket audit denial passed
+103 tests in 102.49s: 53 independent adversarial cases, 46 functional cases and
+4 actual-launcher synthetic PTY cases. The final expanded inert-selector test
+also passed independently (1 test, 0.06s). Independent coverage includes RTH
+closure before the first physical send and after exactly one byte, retained
+unknown reservations, no retry, profile/claim tamper rejection, native field
+scope/amount errors and unchanged strict behavior. Ruff and diff checks passed.
+See docs/IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_AUDIT.md for exact commands, reviewed
+file hashes, warning details and bounded review conclusions.
+
+The independently recomputed source inventory remains
+`95866b6001c42b69d8c99f3b62db6768ebf9e860d25be17fa276cb5d231fc9f1`.
+This acceptance applies only to the reviewed offline software increment.
+Actual Broker history originals, real process/lease eligibility, Owner pre-send
+closure approval and new independent connection/order authorization remain
+unresolved. Settlement and financing remain NOT_VERIFIED; no strict financial
+contract pass, live applicability, real fill or actual funding proof is claimed.
+No real Canonical Slot or TWS setting was changed, no order was submitted, no
+service was purchased and no GitHub merge occurred. Publication and exact-HEAD
+CI remain for the parent delivery step.

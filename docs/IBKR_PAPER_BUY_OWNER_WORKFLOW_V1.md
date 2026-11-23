@@ -1,5 +1,11 @@
 # Default-disabled Paper BUY owner workflow V1
 
+Historical source-pin notice: the `df803a...` action examples below document the
+#80 implementation. They are not executable approval instructions for the
+functional candidate. See [the frozen functional candidate entry](IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md#frozen-candidate-entry-future-independent-authorization-required)
+for its distinct source pin and still-unmet authorization/history conditions.
+
+
 This increment connects the independently reviewed offline resolution candidate
 to the existing one-use BUY issuer. It does not authorize a real resolution,
 connection, order, deployment, TWS change or retry. All development verification
@@ -177,3 +183,16 @@ production has no such flags. Another process without a controlling terminal
 cannot approve via stdin. A real terminal Ctrl-C at final consent preserves the
 new reservation and NOT_SENT state. Actual checks/results are in `PROGRESS.md`
 and the separate incremental audit; they do not establish real Broker success.
+
+## Optional functional acceptance profile
+
+The default strict profile is unchanged. The separately scoped, default-off
+[Paper Functional Acceptance V1](IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md) can be
+selected only for `--execute-successor` with `--paper-functional-acceptance`.
+It uses the same canonical history, closure, fresh controlling-TTY approvals,
+BUY/Stop/SDK/SQLite/native evidence pipeline and no-retry rule. It does not bypass
+an occupied original Slot. Native AvailableFunds and TotalCashValue provide only
+a limited current-capacity check; settlement and financing remain NOT_VERIFIED,
+and strict_contract_pass is false. This option is not permission to connect or
+order; independent authorization and unresolved original-history requirements
+still apply. No real workflow action was performed for its development.

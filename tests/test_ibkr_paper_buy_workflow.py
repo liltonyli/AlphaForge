@@ -249,6 +249,14 @@ def test_default_launcher_is_inert_and_has_no_authorization_flags(monkeypatch, c
     monkeypatch.setattr(OperatorTerminal, "__init__", lambda _: pytest.fail("default opened TTY"))
     assert launcher.main([]) == 0
     assert json.loads(capsys.readouterr().out)["default"] == "DISABLED"
+    for selection in (
+        ["--paper-functional-acceptance"],
+        ["--describe", "--paper-functional-acceptance"],
+        ["--assess-presend", "--paper-functional-acceptance"],
+        ["--resolve-presend", "--paper-functional-acceptance"],
+    ):
+        with pytest.raises(SystemExit):
+            launcher.main(selection)
     for flag in ("--approve", "--fake", "--root", "--proposal", "--approval-file"):
         with pytest.raises(SystemExit):
             launcher.main([flag, "forbidden"])
@@ -264,7 +272,7 @@ def test_default_launcher_is_inert_and_has_no_authorization_flags(monkeypatch, c
             launcher.main(args)
 
 
-def _run_terminal_process(root, source, phase, *, interrupt_final=False):
+def _run_terminal_process(root, source, phase, *, interrupt_final=False, functional=False):
     import fcntl
     import os
     import select
@@ -291,6 +299,7 @@ def _run_terminal_process(root, source, phase, *, interrupt_final=False):
             str(source),
             "--phase",
             phase,
+            *(["--functional"] if functional else []),
         ],
         stdin=slave,
         stdout=slave,
@@ -350,8 +359,9 @@ def _run_terminal_process(root, source, phase, *, interrupt_final=False):
 
 
 @pytest.mark.parametrize("interrupt_final", [False, True])
+@pytest.mark.parametrize("functional", [False, True])
 def test_fresh_processes_use_real_controlling_tty_and_fake_transport(
-    tmp_path, request, interrupt_final
+    tmp_path, request, interrupt_final, functional
 ):
     import subprocess
     import sys
@@ -363,7 +373,7 @@ def test_fresh_processes_use_real_controlling_tty_and_fake_transport(
     root = tmp_path / "synthetic-workflow-process"
     root.mkdir(mode=0o700)
     (root / "SYNTHETIC_ONLY").write_bytes(b"no real account or evidence\n")
-    _run_terminal_process(root, source, "create")
+    _run_terminal_process(root, source, "create", functional=functional)
     before_header, before_entries, _ = read_slot(root / "slot.sqlite3")
     before_bytes = (root / "slot.sqlite3").read_bytes()
     worker = Path(__file__).resolve().parents[1] / "tools/verify_ibkr_paper_workflow_process.py"
@@ -387,9 +397,19 @@ def test_fresh_processes_use_real_controlling_tty_and_fake_transport(
     assert without_tty.returncode == 1
     assert b"Paper workflow stopped" in without_tty.stderr
     assert (root / "slot.sqlite3").read_bytes() == before_bytes
-    _run_terminal_process(root, source, "resolve")
+    _run_terminal_process(root, source, "resolve", functional=functional)
     assert recover_slot(root / "slot.sqlite3")["reservation_released"]
-    _run_terminal_process(root, source, "execute", interrupt_final=interrupt_final)
+    output = _run_terminal_process(
+        root, source, "execute", interrupt_final=interrupt_final, functional=functional
+    )
+    if functional and not interrupt_final:
+        result_line = next(
+            line for line in output.decode().splitlines() if line.startswith('{"status":')
+        )
+        result = json.loads(result_line)
+        assert result["financial_profile"] == "paper-functional-acceptance-v1"
+        assert result["settlement_status"] == result["financing_status"] == "NOT_VERIFIED"
+        assert result["strict_contract_pass"] is False
     state = recover_slot(root / "slot.sqlite3")
     assert state["transmission"] == ("NOT_SENT" if interrupt_final else "POTENTIALLY_SENT")
     assert not state["reservation_released"] and state["reserved_cash"] > 0
