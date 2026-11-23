@@ -138,8 +138,7 @@ def main() -> int:
                     # production has no sleep/quiet-period acceptance guarantee.
                     until = time.monotonic() + 1
                     while time.monotonic() < until:
-                        with adapter._port.queue._lock:
-                            count = len(adapter._port.queue._packets)
+                        count = adapter._port.queue.residual()["queued_packets"]
                         if count >= min(len(items), 64) or adapter._port.violated:
                             break
                         time.sleep(0.001)
@@ -402,10 +401,23 @@ def main() -> int:
                     with self.assertRaises(ValueError):
                         runtime_lease.LocalClientLease(config.client_id)
 
-                def test_queue_bound_and_shutdown_evidence_loss_fail(self):
+                def test_queue_backpressure_deadline_and_shutdown_evidence_loss_fail(self):
                     items = messages() + [messages()[2]] * 61
-                    adapter, _, _, _ = self.make(items)
-                    self.rejected(adapter, "wire_queue_rejected")
+                    adapter, _, clock, approval = self.make(items)
+                    queue = adapter._port.queue
+                    until = time.monotonic() + 1
+                    while not queue.residual()["waiting_packets"] and time.monotonic() < until:
+                        time.sleep(0.001)
+                    self.assertEqual(queue.residual()["queued_packets"], 64)
+                    self.assertEqual(queue.residual()["waiting_packets"], 1)
+                    self.assertFalse(adapter._port.violated)
+                    clock[0] = approval._expires
+                    queue.wake()
+                    self.rejected(adapter)
+                    self.assertTrue(queue.pending())
+                    self.assertIn(
+                        queue.residual()["rejection_reason"], {"wire_deadline", "wire_queue_closed"}
+                    )
                     adapter, _, _, _ = self.make(cfg=replace(config, max_events=9))
                     self.rejected(adapter)
 

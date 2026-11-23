@@ -167,7 +167,11 @@ def run(sdk, request, tmp_path, monkeypatch):
 
         def check_source():
             boundary = observed.get("boundary")
-            if boundary and mode == "source" and boundary._active == "reqAccountSummary":
+            if (
+                boundary
+                and mode == "source"
+                and boundary._active in {"reqAccountSummary", "reqAccountUpdates"}
+            ):
                 raise ValueError("synthetic source mismatch")
 
         original_send = peer.send
@@ -188,7 +192,10 @@ def run(sdk, request, tmp_path, monkeypatch):
         original_pump = cash._pump
 
         def pump(boundary, capture):
-            if mode == "acquisition_interrupt" and "reqAccountSummary" in boundary._invoked:
+            if (
+                mode == "acquisition_interrupt"
+                and {"reqAccountSummary", "reqAccountUpdates"} & boundary._invoked
+            ):
                 raise KeyboardInterrupt()
             return original_pump(boundary, capture)
 
@@ -398,6 +405,11 @@ def test_actual_launcher_in_new_isolated_process(sdk, tmp_path, mode):
     if child.stdout:
         data = json.loads(child.stdout)
         assert data["execution_authorized"] is False
+        if mode in {"complete", "missing", "explicit_sdk", "updates_complete"}:
+            assert data["socket_fenced"] and data["reader_joined"] and data["native_close_seen"]
+            assert data["residual_ingress"]["queued_packets"] == 0
+            assert data["residual_ingress"]["waiting_packets"] == 0
+            assert data["residual_ingress"]["buffered_bytes"] == 0
 
 
 @pytest.mark.parametrize("mode", ["close_failure", "close_once", "reader", "late_half"])

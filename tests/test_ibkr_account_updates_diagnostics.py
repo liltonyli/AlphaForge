@@ -218,3 +218,172 @@ def test_direct_sdk_helper_denial_poisons_updates_session(run, sdk, monkeypatch)
     assert result["status"] == "NOT_COMPLETED"
     assert [code for code, _ in peer.frames] == ["hello", 271]
     assert result["funding_admitted"] is False
+
+
+@pytest.mark.parametrize("fragment, retained_shape", [(4096, False), (113, False), (4096, True)])
+def test_updates_burst_waits_for_consumer_without_losing_packet_sources(
+    run, sdk, monkeypatch, fragment, retained_shape
+):
+    from threading import Event
+
+    import alphaforge.ibkr.cash_readonly as cash
+    from alphaforge.ibkr.wire import _PacketQueue
+
+    saturated = Event()
+    original_put, original_pump = _PacketQueue.put, cash._pump
+    attempts = 0
+
+    def put(self, data):
+        nonlocal attempts
+        attempts += 1
+        if attempts == (72 if retained_shape else 67):
+            saturated.set()
+        return original_put(self, data)
+
+    held = False
+
+    def pump(boundary, capture):
+        nonlocal held
+        if "reqAccountUpdates" in boundary._invoked and not held:
+            held = True
+            assert saturated.wait(2), "synthetic producer did not reach queue capacity"
+        return original_pump(boundary, capture)
+
+    monkeypatch.setattr(_PacketQueue, "put", put)
+    monkeypatch.setattr(cash, "_pump", pump)
+    monkeypatch.setattr(cash, "SUMMARY_SECONDS", 0.2 if retained_shape else 2)
+    calls = []
+
+    def reply(peer, observed):
+        calls.append(True)
+        peer.fragment = fragment
+        if len(calls) != 1:
+            return b""
+        return b"".join(
+            frame(
+                sdk,
+                "AccountValue",
+                206,
+                key=f"Synthetic{i}",
+                value="1",
+                currency="USD",
+                accountName=ACCOUNT,
+            )
+            for i in range(110 if retained_shape else 140)
+        ) + response(sdk, "no_end" if retained_shape else "complete").replace(
+            frame(sdk, "AccountUpdateTime", 208, timeStamp="12:01"),
+            b"" if retained_shape else frame(sdk, "AccountUpdateTime", 208, timeStamp="12:01"),
+        )
+
+    def add_information(observed, peer):
+        if not retained_shape:
+            return
+        original_reply = peer.reply
+
+        def with_information(peer, code):
+            result = original_reply(peer, code)
+            if code == 271:
+                result += b"".join(
+                    frame(
+                        sdk,
+                        "ErrorMessage",
+                        204,
+                        id=-1,
+                        errorCode=code,
+                        errorMsg="synthetic information",
+                    )
+                    for code in [2104, 2104, 2106, 2106, 2158]
+                )
+            return result
+
+        peer.reply = with_information
+
+    result, peer, opened, observed = run(
+        mutate=add_information, account_updates=True, updates_reply=reply
+    )
+    assert result["status"] == ("NOT_COMPLETED" if retained_shape else "DIAGNOSTIC_READY"), result
+    assert result["cleanup_complete"] and observed["lease_released"]
+    assert opened == [True] and calls == [True, True]
+    assert [code for code, _ in peer.frames] == ["hello", 271, 206, 206]
+    callbacks = observed["raw"]["callbacks"]
+    values = [row for row in callbacks if row["name"] == "updateAccountValue"]
+    assert len(values) == (112 if retained_shape else 142)
+    assert len({row["packet_id"] for row in values}) == len(values)
+    assert all(row["source"] for row in values)
+    residual = result["residual_ingress"]
+    assert residual["high_water_packets"] == 64 and residual["capacity_waits"] > 0
+    assert residual["queued_packets"] == residual["waiting_packets"] == 0
+    assert residual["rejection_reason"] is None
+    assert result["socket_fenced"] and result["reader_joined"]
+    if retained_shape:
+        assert result["problems"] == ["collection_failed"]
+        assert len({row["packet_id"] for row in callbacks if row["packet_id"]}) == 119
+
+
+@pytest.mark.parametrize("mode", ["source", "close_failure", "close_once", "acquisition_interrupt"])
+def test_updates_fault_cleanup_is_independently_reported(run, sdk, mode):
+    calls = []
+
+    def reply(peer, observed):
+        calls.append(True)
+        return response(sdk, "complete") if len(calls) == 1 else b""
+
+    result, peer, opened, observed = run(mode, account_updates=True, updates_reply=reply)
+    assert result["status"] == "NOT_COMPLETED"
+    assert opened == [True]
+    assert result["socket_fenced"] is (mode != "close_failure")
+    assert result["reader_joined"]
+    assert result["residual_ingress"] is not None
+    assert [code for code, _ in peer.frames].count(206) <= 2
+    if mode == "close_failure":
+        assert not result["native_close_seen"]
+        assert not result["cleanup_complete"] and not observed["lease_released"]
+
+
+@pytest.mark.parametrize("failure", ["callback", "reader"])
+def test_updates_receive_failure_closes_socket_and_preserves_failed_evidence(
+    run, sdk, monkeypatch, failure
+):
+    import alphaforge.ibkr.cash_readonly as cash
+
+    calls = []
+
+    def reply(peer, observed):
+        calls.append(True)
+        return response(sdk, "complete") if len(calls) == 1 else b""
+
+    if failure == "callback":
+        receive = cash._Callbacks.receive
+
+        def fail_callback(self, name, args, kwargs):
+            if name == "updateAccountValue":
+                raise ValueError("synthetic callback failure")
+            return receive(self, name, args, kwargs)
+
+        monkeypatch.setattr(cash._Callbacks, "receive", fail_callback)
+
+    def mutate(observed, peer):
+        if failure == "reader":
+            recv = peer.recv
+
+            def fail_read(size):
+                boundary = observed.get("boundary")
+                if boundary and "reqAccountUpdates" in boundary._invoked:
+                    raise OSError("synthetic reader failure")
+                return recv(size)
+
+            peer.recv = fail_read
+
+    result, peer, opened, observed = run(mutate=mutate, account_updates=True, updates_reply=reply)
+    assert opened == [True] and calls == [True]
+    assert result["status"] == "NOT_COMPLETED"
+    assert result["socket_fenced"] and result["reader_joined"]
+    assert not result["cleanup_complete"] and not result["unsubscribe_write_completed"]
+    assert [code for code, _ in peer.frames] == ["hello", 271, 206]
+    assert observed["raw"]["wire"]
+    assert "synthetic callback" not in json.dumps(result)
+    assert "synthetic reader" not in json.dumps(result)
+    if failure == "callback":
+        assert "capture_failed" in result["problems"]
+        assert result["residual_ingress"]["queued_packets"] > 0
+        assert not result["transport_fenced"]
