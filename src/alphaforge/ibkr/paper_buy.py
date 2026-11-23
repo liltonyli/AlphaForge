@@ -111,6 +111,31 @@ class PaperBuySlot:
         clock: Callable[[], datetime],
         monotonic: Callable[[], int],
     ):
+        self = cls._prepare(proposal, binding, clock=clock, monotonic=monotonic)
+        try:
+            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
+            self._store.initialize(self._header, self._state)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return self
+        except BaseException:
+            if self._store is not None:
+                self._store.close()
+            raise
+
+    @classmethod
+    def _prepare(
+        cls,
+        proposal: BuyProposal,
+        binding: RuntimeBinding,
+        *,
+        clock: Callable[[], datetime],
+        monotonic: Callable[[], int],
+    ):
+        """Shared fresh in-memory core; persistence owners must bind before use."""
         proposal.validate()
         binding.validate(proposal)
         self = cls.__new__(cls)
@@ -144,19 +169,7 @@ class PaperBuySlot:
             "recovery_only": False,
         }
         self._header["initial_state"] = self._state.copy()
-        try:
-            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
-            self._store.initialize(self._header, self._state)
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            return self
-        except BaseException:
-            if self._store is not None:
-                self._store.close()
-            raise
+        return self
 
     def _sample(self) -> tuple[datetime, int]:
         require(os.getpid() == self._pid and not self._closed, "buy_process_or_closed")
@@ -329,20 +342,29 @@ class PaperBuySlot:
         self._store.close()
 
 
-def recover_slot(path: Path) -> dict:
-    """Read-only API at the application layer; no issuer, retry or resume method.
+def replay_slot(header: dict, entries: tuple, state: dict) -> dict:
+    """Shared journal/checkpoint validation; resolution is a closed append grammar."""
+    require(header.get("profile") == PROFILE and bool(state), "buy_recovery_profile")
+    projected = header["initial_state"].copy()
+    prefix = ()
+    for kind, payload in entries:
+        if kind == "RECOVERY":
+            if payload.get("event") in {"successor_start", "successor_core"}:
+                from alphaforge.ibkr.paper_buy_successor import replay_successor
 
-    StateStore performs its normal local SQLite checks. A declared send is never
-    reclassified NOT_SENT. Even a pre-declaration crash requires owner review.
-    """
-    with_store = StateStore(path, create=False, timeout=0.1, execution=True)
-    try:
-        header, entries, state = with_store.read()
-        require(header.get("profile") == PROFILE and bool(state), "buy_recovery_profile")
-        projected = header["initial_state"].copy()
-        for kind, payload in entries:
+                projected = replay_successor(projected, payload, prefix)
+            else:
+                from alphaforge.ibkr.paper_buy_presend import replay_resolution
+
+                projected = replay_resolution(header, prefix, projected, payload)
+        else:
+            require("resolution" not in projected, "buy_retired_slot")
             require(
                 kind in {"PREPARED", "BROKER"} and type(payload.get("_state_changes")) is dict,
+                "buy_recovery_transition",
+            )
+            require(
+                not {"resolution", "successor"}.intersection(payload["_state_changes"]),
                 "buy_recovery_transition",
             )
             projected.update(payload["_state_changes"])
@@ -351,20 +373,42 @@ def recover_slot(path: Path) -> dict:
                 and projected["reserved_fees"] == header["initial_state"]["reserved_fees"],
                 "buy_recovery_reservation",
             )
-        require(dumps(projected) == dumps(state), "buy_recovery_checkpoint")
-        declared = any(
-            kind == "BROKER" and payload.get("event") == "send_declaration"
-            for kind, payload in entries
-        )
-        require(
-            (state["transmission"] == "POTENTIALLY_SENT") == declared,
-            "buy_recovery_declaration_conflict",
-        )
+        prefix += ((kind, payload),)
+    require(dumps(projected) == dumps(state), "buy_recovery_checkpoint")
+    declared = any(
+        kind == "BROKER" and payload.get("event") == "send_declaration" for kind, payload in entries
+    )
+    require(
+        (state["transmission"] == "POTENTIALLY_SENT") == declared,
+        "buy_recovery_declaration_conflict",
+    )
+    return projected
+
+
+def recover_slot(path: Path) -> dict:
+    """Read-only application API; every original or resolved identity stays fenced."""
+    store = StateStore(path, create=False, timeout=0.1, execution=True)
+    try:
+        header, entries, checkpoint = store.read()
+        state = replay_slot(header, entries, checkpoint)
+        if "successor_attempt" in state:
+            active = state["successor_attempt"]["state"]
+            return {
+                **state,
+                **active,
+                "original_status": state["status"],
+                "original_reservation_released": True,
+                "recovery_only": True,
+                "execution_authorized": False,
+                "reservation_released": False,
+                "successor_execution_authorized": False,
+            }
         return {
             **state,
             "recovery_only": True,
             "execution_authorized": False,
-            "reservation_released": False,
+            "reservation_released": "resolution" in state,
+            "successor_execution_authorized": False,
         }
     finally:
-        with_store.close()
+        store.close()

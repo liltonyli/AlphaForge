@@ -29,6 +29,10 @@ def main() -> int:
 
         class Fixtures:
             @pytest.fixture
+            def pinned_sdk_source(self):
+                return args.sdk_source
+
+            @pytest.fixture
             def pinned_readiness_sdk(self):
                 return sdk
 
