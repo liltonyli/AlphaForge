@@ -46,6 +46,7 @@ def main() -> int:
                     str(root / "tests/test_ibkr_cash_readonly_wire.py"),
                     str(root / "tests/test_ibkr_cash_diagnostics.py"),
                     str(root / "tests/test_ibkr_cash_readonly.py"),
+                    str(root / "tests/test_ibkr_wire.py"),
                 ],
                 plugins=[SDKFixtures()],
             )

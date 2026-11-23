@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass
-from threading import RLock
+from threading import Condition, RLock
 from time import monotonic_ns
 from types import FunctionType, MethodType, SimpleNamespace
 from typing import Literal
@@ -101,40 +101,97 @@ class SDKBindings:
 
 
 class _PacketQueue:
-    """Nonblocking bounded EReader sink; no silent packet eviction."""
+    """Bounded EReader sink with deadline-limited producer backpressure.
+
+    One already acquired packet may wait outside the queue. Its source remains
+    retained on failure/close; neither saturation nor shutdown evicts evidence.
+    """
 
     def __init__(self, owner: "_WireBoundary") -> None:
         self.owner = owner
         self._packets: deque[Packet] = deque()
         self._bytes = 0
-        self._lock = RLock()
+        self._condition = Condition(RLock())
+        self._waiting: Packet | None = None
+        self._last_source: Packet | None = None
+        self._high_packets = self._high_bytes = self._waits = 0
+        self._rejection: str | None = None
 
     def put(self, data: bytes) -> None:
-        with self._lock:
+        with self._condition:
             packet = self.owner.connection.last_packet
             try:
-                require(packet is not None and packet.data == data, "wire_packet_source")
                 require(
-                    len(self._packets) < 64 and self._bytes + len(data) <= 262_144,
-                    "wire_queue_bound",
+                    packet is not None
+                    and packet.data == data
+                    and packet is not self._last_source
+                    and self._waiting is None,
+                    "wire_packet_source",
                 )
+                self._last_source = packet
+                self._waiting = packet
+                if len(self._packets) >= 64 or self._bytes + len(data) > 262_144:
+                    self._waits += 1
+                while len(self._packets) >= 64 or self._bytes + len(data) > 262_144:
+                    require(not self.owner.closing, "wire_queue_closed")
+                    require(not self.owner.violated, "wire_queue_session_fault")
+                    remaining = self.owner.connection._remaining()
+                    self._condition.wait(timeout=min(0.05, remaining))
+                require(not self.owner.closing, "wire_queue_closed")
+                require(not self.owner.violated, "wire_queue_session_fault")
+                self.owner.connection._remaining()
                 self._packets.append(packet)
                 self._bytes += len(data)
-            except BaseException:
+                self._waiting = None
+                self._high_packets = max(self._high_packets, len(self._packets))
+                self._high_bytes = max(self._high_bytes, self._bytes)
+            except BaseException as exc:
+                reason = str(exc) if type(exc) is ObservationError else "wire_queue_failure"
+                self._rejection = (
+                    reason
+                    if reason
+                    in {
+                        "wire_packet_source",
+                        "wire_queue_closed",
+                        "wire_queue_session_fault",
+                        "wire_deadline",
+                        "wire_clock_invalid",
+                    }
+                    else "wire_queue_failure"
+                )
+                self.owner.fail(self._rejection)
                 self.owner.fail("wire_queue_rejected")
                 raise
 
     def take(self) -> Packet | None:
-        with self._lock:
+        with self._condition:
             if not self._packets:
                 return None
             packet = self._packets.popleft()
             self._bytes -= len(packet.data)
+            self._condition.notify_all()
             return packet
 
     def pending(self) -> bool:
-        with self._lock:
-            return bool(self._packets)
+        with self._condition:
+            return bool(self._packets) or self._waiting is not None
+
+    def wake(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+    def residual(self) -> dict[str, int | str | None]:
+        with self._condition:
+            return {
+                "queued_packets": len(self._packets),
+                "queued_bytes": self._bytes,
+                "waiting_packets": int(self._waiting is not None),
+                "waiting_bytes": len(self._waiting.data) if self._waiting is not None else 0,
+                "high_water_packets": self._high_packets,
+                "high_water_bytes": self._high_bytes,
+                "capacity_waits": self._waits,
+                "rejection_reason": self._rejection,
+            }
 
 
 class _WireBoundary(OfflineSDKBoundary):
@@ -166,6 +223,7 @@ class _WireBoundary(OfflineSDKBoundary):
         self.problems: set[str] = set()
         self.queue = _PacketQueue(self)
         self.reader = None
+        self.reader_joined = False
         self.api_hello = b"API\0" + sdk.comm.make_initial_msg("v100..226")
         super().__init__(sdk.client, wrapper, lease, deadline_ns=deadline_ns, clock=clock)
         # The prior port's configured simulation is deliberately erased. Native
@@ -209,15 +267,18 @@ class _WireBoundary(OfflineSDKBoundary):
 
         class OwnedReader(self.sdk.reader):
             def run(self) -> None:
-                native_run(self)
-                if not owner.closing:
-                    owner.fail("wire_reader_stopped")
-                    # Deadline/queue/transport failures must fence the physical
-                    # descriptor even if the caller has stopped driving pump.
-                    try:
-                        connection.disconnect()
-                    except BaseException:
-                        owner.fail("wire_socket_close_failed")
+                try:
+                    native_run(self)
+                except BaseException:
+                    owner.fail("wire_reader_failed")
+                finally:
+                    if not owner.closing:
+                        owner.fail("wire_reader_stopped")
+                        # Fence even when native_run itself raises unexpectedly.
+                        try:
+                            connection.disconnect()
+                        except BaseException:
+                            owner.fail("wire_socket_close_failed")
 
         self.reader = OwnedReader(connection, queue)
         self.reader.daemon = True
@@ -343,21 +404,37 @@ class _WireBoundary(OfflineSDKBoundary):
     def close(self) -> None:
         self._closed = True  # Fence encoder entry before any external close work.
         self.closing = True
+        self.queue.wake()
         self._active = "disconnect"
+        failure = None
         try:
             _bound(self.sdk.client.disconnect)(self._client)
+        except BaseException as exc:
+            failure = exc
         finally:
             self._active = None
+        # Independent cleanup stages: one failure cannot skip physical close,
+        # reader join or the assessment of retained ingress.
+        try:
             if self.connection is not None and not self.connection.fenced:
-                self.connection.disconnect()  # Failures retain lease in the owning runtime.
+                self.connection.disconnect()
+        except BaseException as exc:
+            failure = failure or exc
+        try:
             if self.reader is not None:
                 self.reader.join(timeout=0.2)
-                if self.reader.is_alive():
+                self.reader_joined = not self.reader.is_alive()
+                if not self.reader_joined:
                     self.fail("wire_reader_not_joined")
-            if self.queue.pending() or (
-                self.connection is not None and self.connection.has_buffered_bytes
-            ):
-                self.fail("wire_pending_ingress_at_close")
+        except BaseException as exc:
+            self.fail("wire_reader_not_joined")
+            failure = failure or exc
+        if self.queue.pending() or (
+            self.connection is not None and self.connection.has_buffered_bytes
+        ):
+            self.fail("wire_pending_ingress_at_close")
+        if failure is not None:
+            raise failure
 
 
 @dataclass(frozen=True, slots=True)

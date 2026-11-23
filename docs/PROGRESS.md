@@ -11259,3 +11259,71 @@ Pre-commit Ruff/diff checks run for this delivery; existing exact-source local
 147-test and independent 147+15-test evidence is reused without a full local suite.
 New final-HEAD GitHub CI must be checked after push; no CI result is claimed here.
 No real observation, Broker/TWS/BUY/Slot action, deployment or merge is authorized.
+
+
+## Account Updates retained failure isolated offline (2026-11-22 America/Los_Angeles)
+
+Started a separate repair branch `fix/account-updates-ingress-cleanup` from deployed
+merged PR81 commit `bd2ef5ae1748ac4ea4345c5d83fc4136dc873e65`. Preserved existing
+workspaces, merged history, prior review artifacts and uncommitted Owner changes.
+The previous real observation authorization is spent; no Broker request is made.
+
+Read-only ps/lsof found TWS PID 31646 listening on 7497, no client connection and no
+collection Python process. This current snapshot does not prove run-end cleanup.
+Original intent/approval/raw/result were selected by profile/source/deployment/
+scope/session/time bindings, not modification time. Canonical hashes and original
+file SHA256/inode/mtime/mode/size agree before and after read-only inspection.
+
+Fixed-SDK replay under OS/Python network denial confirms 6185 acquired bytes, 120
+complete frames including handshake, 119 application frames and only 38 retained
+application-frame callback pairs. That retained prefix matches exactly; 81 acquired
+application frames have no saved decoder callbacks. Whole-stream replay reproduces
+EVIDENCE_REJECTED/NATIVE_EVIDENCE_INVALID via callback_mismatch. No incomplete frame
+suffix exists in retained raw bytes; runtime queue/buffer completeness still fails.
+Subscribe completed; unsubscribe has no write record; two physical closes succeeded.
+missing_tags=[] does not establish fields, and transport_fenced=false does not imply
+a still-open socket. The byte queue ceiling was not reached.
+
+Actual FIRST failure remains INDETERMINATE: generic queue rejection lacks subtype,
+occupancy and failure timing. Separate Astra High review agrees with that limit.
+Astra High development has reproduced a deterministic synthetic burst failure in
+the 64-message fail-fast queue (pre-fix 17 passed/1 failed); a bounded backpressure
+repair and independent cleanup stages are in progress. No final review acceptance,
+repair test success or real behavior validation is claimed at this milestone.
+See docs/IBKR_ACCOUNT_UPDATES_RECEIVE_FAILURE.md for redacted evidence and limits.
+
+
+## Account Updates bounded receive repair independently accepted (2026-11-22 America/Los_Angeles)
+
+Astra High development and a separate Astra High incremental review completed the
+frozen eight-file receive/cleanup delta on merged PR81. The 64-message/262144-byte
+queue now applies deadline-limited backpressure without dropping native evidence;
+one already acquired bounded frame is retained while waiting. Source/session/
+deadline checks remain enforced after wakeup. Physical close, Reader join and
+residual checks execute independently after failures. Raw/result/CLI separately
+report socket_fenced, reader_joined, native_close_seen and residual_ingress;
+conservative composite cleanup and existing request/financial permissions remain.
+
+Developer fixed-SDK/FakeSocket verification: 187 affected tests passed/18.27s,
+20 bootstrap/1.532s, 30 generic wire/2.356s. Independent frozen verification:
+202 passed/18.89s (187 affected+3 I/O ordering+12 independent adversarial),
+20 bootstrap/1.427s, 30 generic wire/2.389s. Ruff lint, 349-file format and diff checks
+passed. The independent review has no unresolved finding; its reported bootstrap
+verifier private-lock compatibility issue was fixed before the frozen execution.
+See docs/IBKR_ACCOUNT_UPDATES_RECEIVE_REVIEW.md for the unchanged review and hashes.
+
+All tests used OS/Python network denial. The developer corrected its initial
+private-state protection description: its profile denied a different .local/share
+path, not the real macOS Application Support root. The final independent runs
+denied both roots plus .env/credentials. This protection is not attributed to the
+earlier development executions. No private state was used as a test fixture.
+
+Delivery rechecked all eight frozen fingerprints and reused Python 3.12.16,
+protobuf 7.36.2 and 40 installed dependency versions matching uv.lock (Windows-only
+colorama absent on macOS). New source inventory:
+`ae0b910d6e0074485b388b562653b68cb84485222fe9baf29b19281a88df1230`.
+No dependency/SDK/lock/deployment changes, spending or real Broker requests.
+Historical FIRST remains INDETERMINATE; this synthetic defect repair is not proof
+of the historical first fault or successful repaired real behavior. Original
+intent/approval/raw/result and merged/audit history remain intact. PR submission
+and exact-final-HEAD CI remain pending at this pre-commit milestone; no Merge.

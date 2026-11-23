@@ -7,13 +7,14 @@ This suite requires no SDK installation and must never create a real socket.
 import hashlib
 import socket
 from dataclasses import replace
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
 from test_ibkr_runtime import CONFIG, Clock
 
 from alphaforge.ibkr.observations import ObservationError
-from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, _PacketQueue
+from alphaforge.ibkr.wire import PaperReadOnlyWireAdapter, _PacketQueue, _WireBoundary
 from alphaforge.ibkr.wire_transport import (
     FramedConnection,
     Packet,
@@ -72,6 +73,7 @@ def make(peer=None):
         sdk=SimpleNamespace(minimum_version=100, maximum_version=226),
         api_hello=b"API\0" + frame(b"v100..226"),
         closing=False,
+        violated=False,
         negotiated_version=None,
         trace=WireTrace(clock, max_records=2048, max_bytes=1_048_576),
         fail=problems.add,
@@ -236,16 +238,149 @@ def test_evidence_record_and_byte_bounds_are_explicit_and_digest_is_deterministi
 
 
 def test_queue_bounds_and_source_ownership_do_not_evict_old_packets():
-    conn, owner, _, problems, _ = make()
+    conn, owner, _, problems, clock = make()
     queue = _PacketQueue(owner)
-    conn.last_packet = Packet(b"synthetic", 1, 1)
-    for _ in range(64):
+    for i in range(64):
+        conn.last_packet = Packet(b"synthetic", i + 1, i + 1)
         queue.put(b"synthetic")
-    with pytest.raises(ObservationError, match="wire_queue_bound"):
+    conn.last_packet = Packet(b"synthetic", 65, 65)
+    clock.value = owner.connect_deadline
+    with pytest.raises(ObservationError, match="wire_deadline"):
         queue.put(b"synthetic")
     assert "wire_queue_rejected" in problems
     assert [queue.take().data for _ in range(64)] == [b"synthetic"] * 64
     assert queue.take() is None
+    assert queue.pending()  # The unqueued acquired packet is retained, not discarded.
+    assert queue.residual()["waiting_packets"] == 1
+    assert queue.residual()["rejection_reason"] == "wire_deadline"
     with pytest.raises(ObservationError, match="wire_packet_source"):
         queue.put(b"changed")
     conn.disconnect()
+
+
+@pytest.mark.parametrize("packet_size, capacity", [(1, 64), (65_536, 4)])
+@pytest.mark.parametrize("finish", ["consume", "close", "deadline", "violation"])
+def test_bounded_queue_backpressure_wakes_and_retains_sources(packet_size, capacity, finish):
+    conn, owner, _, problems, clock = make()
+    queue = _PacketQueue(owner)
+    data = b"s" * packet_size
+    sources = [Packet(data, i + 1, i + 1) for i in range(capacity + 1)]
+    for packet in sources[:-1]:
+        conn.last_packet = packet
+        queue.put(data)
+    waiting = Event()
+    remaining = conn._remaining
+
+    def noticed_wait(**kwargs):
+        waiting.set()
+        return remaining(**kwargs)
+
+    conn._remaining = noticed_wait
+    conn.last_packet = sources[-1]
+    failures = []
+
+    def produce():
+        try:
+            queue.put(data)
+        except ObservationError as exc:
+            failures.append(str(exc))
+
+    producer = Thread(target=produce, daemon=True)
+    producer.start()
+    try:
+        assert waiting.wait(1)
+        snapshot = queue.residual()
+        assert snapshot["queued_packets"] == capacity
+        assert snapshot["queued_bytes"] == packet_size * capacity
+        assert snapshot["waiting_packets"] == 1 and producer.is_alive()
+        assert snapshot["high_water_packets"] <= 64
+        assert snapshot["high_water_bytes"] <= 262_144
+        if finish == "consume":
+            assert queue.take() is sources[0]
+        elif finish == "close":
+            owner.closing = True
+        elif finish == "violation":
+            owner.violated = True
+        else:
+            clock.value = owner.connect_deadline
+        queue.wake()
+        producer.join(1)
+        assert not producer.is_alive()
+        if finish == "consume":
+            assert not failures and not problems
+            assert [queue.take() for _ in range(capacity)] == sources[1:]
+            assert not queue.pending()
+        else:
+            expected = {
+                "close": "wire_queue_closed",
+                "deadline": "wire_deadline",
+                "violation": "wire_queue_session_fault",
+            }[finish]
+            assert failures == [expected]
+            assert queue.residual()["rejection_reason"] == expected
+            assert [queue.take() for _ in range(capacity)] == sources[:-1]
+            assert queue._waiting is sources[-1]
+    finally:
+        owner.closing = True
+        queue.wake()
+        producer.join(1)
+        conn.disconnect()
+
+
+@pytest.mark.parametrize("source", ["different_bytes", "duplicate_packet", "no_packet"])
+def test_queue_rejects_source_mismatch_without_laundering_origin(source):
+    conn, owner, _, problems, _ = make()
+    queue = _PacketQueue(owner)
+    conn.last_packet = Packet(b"synthetic", 1, 1)
+    if source == "duplicate_packet":
+        queue.put(b"synthetic")
+    if source == "no_packet":
+        conn.last_packet = None
+    with pytest.raises(ObservationError, match="wire_packet_source"):
+        queue.put(b"changed" if source == "different_bytes" else b"synthetic")
+    assert queue.residual()["rejection_reason"] == "wire_packet_source"
+    assert "wire_queue_rejected" in problems
+    conn.disconnect()
+
+
+def test_reader_unhandled_failure_always_attempts_physical_close():
+    class SyntheticReader(Thread):
+        def __init__(self, connection, queue):
+            super().__init__()
+
+        def run(self):
+            raise KeyboardInterrupt("synthetic reader failure")
+
+    conn, owner, peer, problems, _ = make()
+    owner.sdk.reader = SyntheticReader
+    reader = _WireBoundary._reader_factory(owner, conn, None)
+    reader.start()
+    reader.join(1)
+    assert not reader.is_alive()
+    assert conn.fenced and peer.closed
+    assert {"wire_reader_failed", "wire_reader_stopped"} <= problems
+
+
+def test_failed_sdk_and_physical_close_still_join_reader_and_inspect_ingress():
+    def disconnect(client):
+        raise ValueError("synthetic SDK close failure")
+
+    conn, owner, peer, problems, _ = make()
+    owner.sdk.client = SimpleNamespace(disconnect=disconnect)
+    owner._client = object()
+    owner.queue = _PacketQueue(owner)
+    conn.last_packet = Packet(b"synthetic", 1, 1)
+    owner.queue.put(b"synthetic")
+    joined = []
+    owner.reader = SimpleNamespace(join=lambda **_: joined.append(True), is_alive=lambda: False)
+
+    def failed_close():
+        raise OSError("synthetic physical close failure")
+
+    peer.close = failed_close
+    with pytest.raises(ValueError, match="synthetic SDK close failure"):
+        _WireBoundary.close(owner)
+    assert joined == [True] and owner.reader_joined
+    assert not conn.fenced
+    assert {"wire_socket_close_failed", "wire_pending_ingress_at_close"} <= problems
+    assert owner.queue.pending()

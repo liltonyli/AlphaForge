@@ -397,6 +397,12 @@ def run_once(
     boundary = capture = None
     faults: set[str] = set()
     cancel_completed = cleanup = transport_fenced = collection_completed = False
+    cleanup_details = {
+        "socket_fenced": False,
+        "reader_joined": False,
+        "native_close_seen": False,
+        "residual_ingress": None,
+    }
     phase = "CONSENT"
     result = {
         "profile": profile,
@@ -555,9 +561,20 @@ def run_once(
                         "physical_close_failed",
                     )
                 }
+                cleanup_details = {
+                    "socket_fenced": boundary.connection is not None and boundary.connection.fenced,
+                    "reader_joined": boundary.reader is None or boundary.reader_joined,
+                    "native_close_seen": capture.native_close_seen,
+                    "residual_ingress": boundary.queue.residual()
+                    | {
+                        "buffered_bytes": len(boundary.connection._buffer)
+                        if boundary.connection is not None
+                        else 0,
+                    },
+                }
                 transport_fenced = (
                     boundary.closed
-                    and (boundary.reader is None or not boundary.reader.is_alive())
+                    and cleanup_details["reader_joined"]
                     and capture.native_close_seen
                     and counts["physical_close_confirmed"] >= 1
                     and counts["physical_close_attempt"] == counts["physical_close_confirmed"]
@@ -610,6 +627,7 @@ def run_once(
                     "cancel_write_completed": cancel_completed,
                     "cleanup_complete": cleanup,
                     "transport_fenced": transport_fenced,
+                    **cleanup_details,
                 }
                 evidence.write("raw.json", raw)
                 field_failures = {
@@ -661,6 +679,7 @@ def run_once(
             "collection": "COMPLETED" if collection_completed else "NOT_COMPLETED",
             "cleanup_complete": cleanup,
             "transport_fenced": transport_fenced,
+            **cleanup_details,
             "cancel_write_completed": cancel_completed,
             "unsubscribe_write_completed": cancel_completed if config.account_updates else False,
             "unsubscribe_acknowledged": False,
