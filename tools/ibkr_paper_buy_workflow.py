@@ -40,6 +40,11 @@ def main(argv=None) -> int:
     mode.add_argument("--assess-presend", action="store_true")
     mode.add_argument("--resolve-presend", action="store_true")
     mode.add_argument("--execute-successor", action="store_true")
+    parser.add_argument(
+        "--paper-functional-acceptance",
+        action="store_true",
+        help="Default-off SPY capacity profile; requires execute-successor and fresh TTY consent",
+    )
     parser.add_argument("--orders-history", type=Path, action="append")
     parser.add_argument("--executions-history", type=Path, action="append")
     parser.add_argument("--history-start", help="Original reports' UTC coverage start, ISO 8601")
@@ -49,6 +54,8 @@ def main(argv=None) -> int:
         "--sdk-source", type=Path, help="Optional; defaults to the pinned local SDK path"
     )
     args = parser.parse_args(argv)
+    if args.paper_functional_acceptance and not args.execute_successor:
+        parser.error("--paper-functional-acceptance requires --execute-successor")
     # This branch must not resolve the OS home, read Slot/history, take leases,
     # stage an SDK, open a TTY, or connect. Source inventory is repository-only.
     if not (args.assess_presend or args.resolve_presend or args.execute_successor):
@@ -66,6 +73,7 @@ def main(argv=None) -> int:
 
     from alphaforge.ibkr.activation_io import OperatorTerminal, _private_directory
     from alphaforge.ibkr.observations import require
+    from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE, PROFILE
     from alphaforge.ibkr.paper_buy_runtime import run_successor_once
     from alphaforge.ibkr.paper_buy_workflow import (
         assess_materials,
@@ -153,6 +161,9 @@ def main(argv=None) -> int:
                 deployment_sha256=deployment,
                 terminal=terminal,
                 source_check=check_source,
+                financial_profile=FUNCTIONAL_PROFILE
+                if args.paper_functional_acceptance
+                else PROFILE,
             )
             print(
                 json.dumps(
@@ -162,6 +173,16 @@ def main(argv=None) -> int:
                         "reservation_released": False,
                         "sell_authorized": False,
                         "retry_authorized": False,
+                        **(
+                            {
+                                "financial_profile": FUNCTIONAL_PROFILE,
+                                "settlement_status": "NOT_VERIFIED",
+                                "financing_status": "NOT_VERIFIED",
+                                "strict_contract_pass": False,
+                            }
+                            if args.paper_functional_acceptance
+                            else {}
+                        ),
                     }
                 )
             )

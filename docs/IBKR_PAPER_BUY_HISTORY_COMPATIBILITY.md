@@ -108,3 +108,12 @@ File hashes and automatically generated page inventories bind the reviewed
 original bytes; they do not authenticate Broker origin, prove completeness or
 replace the fresh Owner review. The current real Slot remains BLOCKED because
 the necessary external material and separate closure authorization are absent.
+
+## Functional acceptance does not resolve historical occupancy
+
+The optional [Paper Functional Acceptance V1](IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md)
+profile uses the existing canonical successor only after this same pre-send
+closure workflow. A different financial profile, launcher, checkout, client ID
+or database is not a replacement for original Broker history and Owner closure
+approval. No actual original Broker reports or real closure were supplied by
+its offline implementation task; its tests use explicitly synthetic history.

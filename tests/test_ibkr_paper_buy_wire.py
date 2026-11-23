@@ -136,7 +136,16 @@ def test_native_cash_capture_requires_exact_scope_and_complete_ends(sdk):
     assert c.failed
 
 
-def full_peer(sdk, fake_type, proposal, *, mode="submitted"):
+def full_peer(
+    sdk,
+    fake_type,
+    proposal,
+    *,
+    mode="submitted",
+    summary_tags=None,
+    cash_values=None,
+    cash_currency="USD",
+):
     """Synthetic broker packets, encoded by pinned generated protobuf classes."""
     import importlib
 
@@ -157,10 +166,14 @@ def full_peer(sdk, fake_type, proposal, *, mode="submitted"):
                     reqId=9001,
                     account=proposal.account,
                     tag=tag,
-                    value="1000",
-                    currency="USD",
+                    value=(cash_values or {}).get(tag, "1000"),
+                    currency=cash_currency,
                 )
-                for tag in ("SettledCash", "TotalCashValue", "AvailableFunds", "BuyingPower")
+                for tag in (
+                    summary_tags
+                    if summary_tags is not None
+                    else ("SettledCash", "TotalCashValue", "AvailableFunds", "BuyingPower")
+                )
                 if mode != "missing_settled_cash" or tag != "SettledCash"
             ) + frame("AccountSummaryEnd", 264, reqId=9001)
         if code == 261:

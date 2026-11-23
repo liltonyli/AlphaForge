@@ -7,6 +7,7 @@ from pathlib import Path
 
 from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_buy import PaperBuySlot, RuntimeBinding, digest, replay_slot
+from alphaforge.ibkr.paper_buy_financial import PROFILE as STRICT_FINANCIAL_PROFILE
 from alphaforge.ibkr.paper_buy_financial import BuyProposal
 from alphaforge.ibkr.paper_buy_presend import (
     ResolutionApproval,
@@ -60,6 +61,7 @@ def start_successor(
     consent_at: datetime,
     clock,
     monotonic,
+    financial_profile: str = STRICT_FINANCIAL_PROFILE,
 ) -> PaperBuySlot:
     """Private issuer handoff immediately after fresh controlling-TTY consents.
 
@@ -78,7 +80,9 @@ def start_successor(
         state = replay_slot(header, entries, checkpoint)
         _no_native(path)
         content = successor_content(state, proposal)
-        slot = PaperBuySlot._prepare(proposal, binding, clock=clock, monotonic=monotonic)
+        slot = PaperBuySlot._prepare(
+            proposal, binding, clock=clock, monotonic=monotonic, financial_profile=financial_profile
+        )
         now = slot.state["created_at"]
         require(consent_at <= now < consent_at + timedelta(seconds=5), "successor_consent_expired")
         require(consent_at > state["resolution"]["closed_at"], "successor_consent_not_fresh")
@@ -127,7 +131,11 @@ def replay_successor(state: dict, payload: dict, prefix: tuple) -> dict:
         require(set(attempt) == {"header", "state"}, "successor_attempt_shape")
         header, initial = attempt["header"], attempt["state"]
         require(
-            set(header) == {"profile", "proposal", "binding", "initial_state"},
+            set(header)
+            in (
+                {"profile", "proposal", "binding", "initial_state"},
+                {"profile", "proposal", "binding", "initial_state", "financial_profile"},
+            ),
             "successor_header_shape",
         )
         proposal = proposal_from_content(header["proposal"])

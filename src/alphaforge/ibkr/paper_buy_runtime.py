@@ -41,11 +41,15 @@ from alphaforge.ibkr.paper_buy import (
 )
 from alphaforge.ibkr.paper_buy_diagnostics import BuyStage, failure_stage
 from alphaforge.ibkr.paper_buy_financial import (
-    PREMISES,
-    TAGS,
+    FUNCTIONAL_PROFILE,
     BuyProposal,
     CashObservation,
     PaperPremises,
+    profile_terms,
+    validate_functional_proposal,
+)
+from alphaforge.ibkr.paper_buy_financial import (
+    PROFILE as STRICT_FINANCIAL_PROFILE,
 )
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.sdk_boundary import MESSAGE_IDS, SIGNATURES
@@ -165,8 +169,11 @@ class _BuyBoundary(_WireBoundary):
 class _CaptureSession:
     """Retain SDK callbacks and wire packet identities; no custom wire decoder."""
 
-    def __init__(self, sdk, proposal, clock=monotonic_ns):
+    def __init__(
+        self, sdk, proposal, clock=monotonic_ns, *, financial_profile=STRICT_FINANCIAL_PROFILE
+    ):
         self.sdk, self.proposal, self.clock = sdk, proposal, clock
+        self.tags, _ = profile_terms(financial_profile)
         self.started_ns = clock()
         self.started_at = datetime.now(UTC)
         self.captures = []
@@ -275,7 +282,7 @@ class _CaptureSession:
             o.require(
                 req == 9001
                 and account == p.account
-                and tag in TAGS
+                and tag in self.tags
                 and currency == "USD"
                 and "summary" not in self.ends
                 and tag not in self.summaries,
@@ -285,7 +292,7 @@ class _CaptureSession:
             o.require(number.is_finite() and number >= 0, "buy_summary_amount")
             self.summaries[tag] = number
         elif name == "accountSummaryEnd":
-            o.require(args == (9001,) and set(self.summaries) == set(TAGS), "buy_summary_end")
+            o.require(args == (9001,) and set(self.summaries) == set(self.tags), "buy_summary_end")
             self._end("summary")
         elif name == "position":
             o.require(not self.sent, "buy_unexpected_position_update")
@@ -420,7 +427,7 @@ class _CaptureSession:
             p.session,
             self.started_at,
             datetime.now(UTC),
-            tuple((tag, "USD", self.summaries[tag]) for tag in TAGS),
+            tuple((tag, "USD", self.summaries[tag]) for tag in self.tags),
             "summary" in self.ends,
             "positions" in self.ends,
             "orders" in self.ends,
@@ -545,6 +552,7 @@ def run_once(
     terminal: OperatorTerminal,
     source_check,
     _successor: bool = False,
+    financial_profile: str = STRICT_FINANCIAL_PROFILE,
 ) -> dict:
     """Real entry requires its launcher and owner personally at the terminal.
 
@@ -552,6 +560,15 @@ def run_once(
     Existing slot.sqlite3 always blocks; production has no test-mode argument.
     """
     proposal.validate()
+    tags, premise_terms = profile_terms(financial_profile)
+    if financial_profile == FUNCTIONAL_PROFILE:
+        from alphaforge.ibkr.paper_buy_workflow import canonical_root
+        from alphaforge.ibkr.paper_functional_acceptance import require_rth
+
+        o.require(_successor is True, "functional_canonical_successor_required")
+        o.require(root == canonical_root(), "functional_canonical_root_required")
+        validate_functional_proposal(proposal)
+        require_rth(datetime.now(UTC))
     o.require(type(_successor) is bool, "buy_successor_mode")
     o.require(type(terminal) is OperatorTerminal, "buy_real_terminal_required")
     source_check()
@@ -571,20 +588,27 @@ def run_once(
             "Connection consent also claims this exact fresh attempt; final order approval "
             "is requested only after new cash/quote evidence.\n" + prompt
         )
+    if financial_profile == FUNCTIONAL_PROFILE:
+        prompt = (
+            "PAPER FUNCTIONAL ACCEPTANCE V1 ONLY. Settlement: NOT_VERIFIED; "
+            "financing: NOT_VERIFIED; strict financial contract: NOT PASSED.\n"
+            "Native AvailableFunds/TotalCashValue are capacity observations, not SettledCash.\n"
+            + prompt
+        )
     with failure_stage(BuyStage.CONNECTION_CONSENT):
         answer = terminal.read(prompt, secret=True, deadline_ns=monotonic_ns() + 60_000_000_000)
         o.require(answer == "CONNECT PAPER " + proposal.account, "buy_connection_denied")
     with failure_stage(BuyStage.PREMISES_CONSENT):
         premise_answer = terminal.read(
             "Inspect current TWS balances and every premise:\n"
-            + "\n".join(PREMISES)
+            + "\n".join(premise_terms)
             + "\nType ACCEPT PAPER PREMISES within 60 seconds, then press Enter.\n",
             secret=False,
             deadline_ns=monotonic_ns() + 60_000_000_000,
         )
         o.require(premise_answer == "ACCEPT PAPER PREMISES", "buy_premises_denied")
     premises = PaperPremises(
-        proposal.account, proposal.session, datetime.now(UTC), PREMISES, Decimal(0)
+        proposal.account, proposal.session, datetime.now(UTC), premise_terms, Decimal(0)
     )
     consent_at = datetime.now(UTC)
 
@@ -611,6 +635,7 @@ def run_once(
                     binding,
                     lease,
                     consent_at=consent_at,
+                    financial_profile=financial_profile,
                     clock=lambda: datetime.now(UTC),
                     monotonic=monotonic_ns,
                 )
@@ -633,7 +658,7 @@ def run_once(
                 slot._check_approval(reviewed)
             o.require(monotonic_ns() < deadline, "buy_session_expired")
 
-        capture = _CaptureSession(sdk, proposal)
+        capture = _CaptureSession(sdk, proposal, financial_profile=financial_profile)
         boundary = _BuyBoundary(
             sdk,
             capture.wrapper(),
@@ -652,7 +677,7 @@ def run_once(
             monotonic_ns() + 5_000_000_000,
         )
         contract, order = _sdk_order(proposal, capture.next_id)
-        boundary.invoke("reqAccountSummary", (9001, "All", ",".join(TAGS)))
+        boundary.invoke("reqAccountSummary", (9001, "All", ",".join(tags)))
         boundary.invoke("reqPositions")
         boundary.invoke("reqAllOpenOrders")
         boundary.invoke("reqContractDetails", (9002, contract))

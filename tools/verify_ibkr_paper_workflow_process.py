@@ -9,6 +9,7 @@ import argparse
 import importlib.util
 import json
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -23,6 +24,7 @@ def main() -> int:
     parser.add_argument("--synthetic-root", type=Path, required=True)
     parser.add_argument("--sdk-source", type=Path, required=True)
     parser.add_argument("--phase", choices=("create", "resolve", "execute"), required=True)
+    parser.add_argument("--functional", action="store_true", help="Synthetic profile selection")
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(repository / "src"), str(repository / "tests"), str(repository / "tools")]
@@ -36,6 +38,7 @@ def main() -> int:
     from alphaforge.ibkr.activation_io import OperatorTerminal
     from alphaforge.ibkr.paper_buy import recover_slot
     from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
+    from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE, FUNCTIONAL_TAGS
     from alphaforge.ibkr.sdk_source import stage_sdk
     from alphaforge.paper.storage import StateStore
 
@@ -54,12 +57,25 @@ def main() -> int:
         launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launcher)
         workflow.canonical_root = lambda: root
+        if args.functional:
+            import alphaforge.ibkr.paper_functional_acceptance as functional
+
+            actual_rth_guard = functional.require_rth
+            functional.require_rth = lambda _now: actual_rth_guard(
+                datetime(2026, 11, 23, 15, tzinfo=UTC)
+            )
         peers = []
         original_run = runtime.run_successor_once
         original_init = runtime._BuyActivation.__init__
 
         def synthetic_run(proposal, sdk, **kwargs):
-            peer = full_peer(sdk, FakeSocket, proposal, mode="filled")
+            peer = full_peer(
+                sdk,
+                FakeSocket,
+                proposal,
+                mode="filled",
+                summary_tags=FUNCTIONAL_TAGS if args.functional else None,
+            )
             peers.append(peer)
             runtime._BuyActivation.__init__ = lambda self, check: original_init(
                 self, check, test_factory=lambda: peer
@@ -74,6 +90,8 @@ def main() -> int:
             "--approved-source-sha256",
             launcher.source_digest(),
         ]
+        if args.phase == "execute" and args.functional:
+            arguments.append("--paper-functional-acceptance")
         if args.phase == "resolve":
             coverage = json.loads((root / "synthetic-coverage.json").read_bytes())
             arguments += [
@@ -93,6 +111,10 @@ def main() -> int:
             assert len(peers) == 1 and sum(frame[0] == 203 for frame in peers[0].frames) == 1
             state = recover_slot(root / "slot.sqlite3")
             assert state["status"] == "FILLED_OBSERVED"
+            if args.functional:
+                assert state["financial_profile"] == FUNCTIONAL_PROFILE
+                assert state["settlement_status"] == state["financing_status"] == "NOT_VERIFIED"
+                assert state["strict_contract_pass"] is False
             assert state["original_reservation_released"] and not state["reservation_released"]
             assert (root / "native.sqlite3").exists()
         print("SYNTHETIC_PHASE_OK " + args.phase)
@@ -101,6 +123,7 @@ def main() -> int:
     try:
         with stage_sdk(args.sdk_source) as sdk:
             proposal = sample()[0]
+            proposal = replace(proposal, contract=replace(proposal.contract, con_id=756733))
 
             def reply(peer, code):
                 if code == 271:
