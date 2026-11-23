@@ -31,17 +31,22 @@ def main(argv: list[str] | None = None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--describe", action="store_true")
     modes.add_argument("--observe", action="store_true")
+    parser.add_argument(
+        "--account-updates",
+        action="store_true",
+        help="Select bounded single-account diagnostic download; never cash admission",
+    )
     parser.add_argument("--approved-source-sha256")
     parser.add_argument("--sdk-source", type=Path)
     args = parser.parse_args(argv)
-    from alphaforge.ibkr.cash_readonly import PROFILE
+    from alphaforge.ibkr.cash_readonly import PROFILE, UPDATES_PROFILE
     from alphaforge.ibkr.live_quote_probe import source_digest
 
     if not args.observe:
         print(
             json.dumps(
                 {
-                    "profile": PROFILE,
+                    "profile": UPDATES_PROFILE if args.account_updates else PROFILE,
                     "default": "OFFLINE_NO_NETWORK",
                     "source_sha256": source_digest(ROOT),
                     "broker_connected": False,
@@ -74,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     check_source()
     default_sdk, default_evidence = defaults()
     sdk_source = args.sdk_source or default_sdk
-    evidence_root = default_evidence
+    evidence_root = (
+        default_evidence / "AccountUpdatesV1" if args.account_updates else default_evidence
+    )
     # This profile has its own destination. It never opens/reuses a BUY Slot path.
     require(
         evidence_root.is_absolute()
@@ -90,7 +97,11 @@ def main(argv: list[str] | None = None) -> int:
             secret=True,
             deadline_ns=monotonic_ns() + 60_000_000_000,
         )
-        config = CashConfig(account, 1_000_000 + secrets.randbelow(1_000_000_000))
+        config = CashConfig(
+            account,
+            1_000_000 + secrets.randbelow(1_000_000_000),
+            account_updates=args.account_updates,
+        )
         config.validate()
         # Stage/version-check before creating evidence or asking for connection consent.
         with stage_sdk(sdk_source) as sdk:
@@ -126,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
                                 "cleanup_complete",
                                 "transport_fenced",
                                 "cancel_write_completed",
+                                "unsubscribe_write_completed",
+                                "unsubscribe_acknowledged",
                                 "problems",
                                 "upstream_cause",
                                 "execution_authorized",

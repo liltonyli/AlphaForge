@@ -57,11 +57,11 @@ def run(sdk, request, tmp_path, monkeypatch):
     fake_type = request.getfixturevalue("readiness_fake_socket")
     attempts = []
 
-    def perform(mode="complete", mutate=None):
+    def perform(mode="complete", mutate=None, *, account_updates=False, updates_reply=None):
         directory = tmp_path / str(len(attempts))
         directory.mkdir(mode=0o700)
         evidence = PrivateEvidence(directory, "a" * 32)
-        config = cash.CashConfig(ACCOUNT, 70001)
+        config = cash.CashConfig(ACCOUNT, 70001, account_updates=account_updates)
         observed = {}
         original_init = cash._CashBoundary.__init__
 
@@ -81,6 +81,8 @@ def run(sdk, request, tmp_path, monkeypatch):
                     215,
                     accountsList="U0000001" if mode == "identity" else ACCOUNT,
                 )
+            if code == 206:
+                return updates_reply(peer, observed)
             if code == 262:
                 if mode == "lease":
                     observed["boundary"].lease.epoch = "changed"
@@ -218,6 +220,7 @@ def run(sdk, request, tmp_path, monkeypatch):
                 raw = json.loads(raw_path.read_text())
                 assert cash.digest(raw) == result["raw_sha256"]
                 assert raw["wire"]
+                observed["raw"] = raw
             if "boundary" in observed:
                 observed["lease_released"] = observed["boundary"].lease._fd is None
             return result, peer, opened, observed
@@ -358,6 +361,8 @@ def test_boundary_rejects_other_requests_even_after_success(run):
         "source",
         "dependency",
         "alias",
+        "updates_complete",
+        "updates_denied",
     ],
 )
 def test_actual_launcher_in_new_isolated_process(sdk, tmp_path, mode):
@@ -386,7 +391,7 @@ def test_actual_launcher_in_new_isolated_process(sdk, tmp_path, mode):
         text=True,
         timeout=30,
     )
-    expected = 0 if mode in {"complete", "missing", "explicit_sdk"} else 1
+    expected = 0 if mode in {"complete", "missing", "explicit_sdk", "updates_complete"} else 1
     assert child.returncode == expected, child.stderr
     assert "Traceback" not in child.stderr, child.stderr
     assert ACCOUNT not in child.stdout and "1234.50" not in child.stdout
