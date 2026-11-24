@@ -56,7 +56,7 @@ The local observer runs up to ten seconds after handoff. It retains native packe
      --preserved-buy-sha256 <previously-verified-quiescent-copy-sha256>
    ```
 
-6. Keep the entire private SELL directory, including its database and any native journal. After the session is quiescent, `--inspect-state` verifies private journal/checkpoint evidence offline and reports the transmission fence, status and recorded outbound byte count. If any result is uncertain, retain both BUY and SELL evidence and reservations. Authorize any later broker observation separately. The software offers no resume, retry, auto-sell or release operation.
+6. Keep the entire private SELL directory, including its database and any native journal. After the session is quiescent, `--inspect-state` takes a shared nonblocking lock, verifies the journal/checkpoint and approved physical frame, and returns the recorded lifecycle, transmission fence and outbound byte count. If any result is uncertain, retain both BUY and SELL evidence and reservations. Authorize any later broker observation separately. The software offers no resume, retry, auto-sell or release operation.
 
 ## Offline reproduction
 
@@ -65,6 +65,7 @@ The socket-denied verifier exercises the official SDK over a fictional in-memory
 ```sh
 .venv/bin/python -I tools/verify_ibkr_supervised_lifecycle.py \
   --sdk-source "$HOME/Applications/TWS API 1052.01/source/pythonclient" \
-  tests/test_ibkr_paper_sell.py tests/test_ibkr_paper_sell_wire.py
+  tests/test_ibkr_paper_sell.py tests/test_ibkr_paper_sell_wire.py \
+  tests/test_ibkr_paper_sell_inspection.py
 .venv/bin/python dashboard/scripts/check_protected.py
 ```
