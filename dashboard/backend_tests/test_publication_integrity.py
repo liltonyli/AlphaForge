@@ -14,6 +14,7 @@ from alphaforge.backtesting.execution import ExecutionCosts
 from alphaforge.backtesting.models import DataSource, PriceBasis
 from alphaforge.strategies.mean_reversion import RSIMeanReversion, ZScoreMeanReversion
 from alphaforge.strategies.momentum import BreakoutMomentum, MovingAverageTrend
+from alphaforge.strategies.regimes import RegimeConfig
 from alphaforge.strategies.research import (
     ResearchSpec,
     ResearchWindow,
@@ -203,20 +204,22 @@ def make_publication(tmp_path):
 
     from alphaforge.data.validation import expected_sessions
 
-    def make(model, mode="ordinary"):
+    def make(model, mode="ordinary", *, regime=None):
         dates = expected_sessions("2024-07-02", "2024-07-23")[:6]
         values = (
             [10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
             if mode == "unfilled"
             else [10.0, 11.0, 11.0, 5.5, 5.0, 6.0]
             if mode == "split"
+            else [10.0, 11.0, 11.0, 5.5, 10.0, 12.0]
+            if mode == "multiple_splits"
             else [10.0, 11.0, 12.0, 11.0, 10.0, 12.0]
         )
         frames = {}
         for symbol in ("NVDA",) if mode == "absent" else ("SPY", "QQQ"):
             prices = (
                 [10.0, 11.0, 12.0, 11.0, 10.0, 12.0]
-                if mode == "split" and symbol == "QQQ"
+                if mode in {"split", "multiple_splits"} and symbol == "QQQ"
                 else values
             )
             frames[symbol] = pd.DataFrame(
@@ -233,7 +236,7 @@ def make_publication(tmp_path):
         source = DataSource("synthetic", "semantic-integrity-fixture-v1", PriceBasis.RAW, True)
         window = ResearchWindow("2024-07-02", "2024-07-11")
         corporate = None
-        if mode in {"corporate", "split"}:
+        if mode in {"corporate", "split", "multiple_splits"}:
             evidence = Evidence(
                 "synthetic",
                 source.dataset_id,
@@ -251,7 +254,7 @@ def make_publication(tmp_path):
                 evidence,
             )
             events = (dividend,)
-            if mode == "split":
+            if mode in {"split", "multiple_splits"}:
                 events = (
                     Split(
                         "synthetic-split",
@@ -260,6 +263,18 @@ def make_publication(tmp_path):
                         datetime(2024, 7, 1, tzinfo=UTC),
                         2,
                         1,
+                        evidence,
+                    ),
+                )
+            if mode == "multiple_splits":
+                events += (
+                    Split(
+                        "synthetic-reverse-split",
+                        "SPY",
+                        datetime(2024, 7, 9, 13, 30, tzinfo=UTC),
+                        datetime(2024, 7, 1, tzinfo=UTC),
+                        1,
+                        2,
                         evidence,
                     ),
                 )
@@ -275,7 +290,7 @@ def make_publication(tmp_path):
             frames,
             source,
             window,
-            ResearchSpec(model, symbols=tuple(frames)),
+            ResearchSpec(model, symbols=tuple(frames), regime=regime),
             corporate_data=corporate,
             costs=ExecutionCosts(flat_fee=Decimal("0.01")),
         )
@@ -430,3 +445,69 @@ def test_order_event_cardinality(publication, make_publication, prefix, mutation
         fill["kind"] = "order_rejected"
     rewrite(publication, prefix + "/events.json", events)
     rejected(publication)
+
+
+@pytest.mark.parametrize("trend_band", ["0.01", "0E-1000"])
+def test_regime_decimal_publication(make_publication, trend_band):
+    regime = RegimeConfig(2, 2, 2, trend_band=Decimal(trend_band))
+    path, _ = make_publication(RSIMeanReversion(2), regime=regime)
+    report = json.loads((path / "research.json").read_bytes())
+    stored = report["specification"]["regime"]
+    assert stored == report["provenance"]["configuration"]["specification"]["regime"]
+    for name in ("high_volatility", "trend_band", "drawdown_trigger"):
+        assert stored[name] == str(getattr(regime, name))
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize("prefix", ["strategy", "benchmarks/SPY"])
+@pytest.mark.parametrize("field", ["quantity_before", "quantity_after"])
+def test_published_split_quantity_conflicts(make_publication, prefix, field):
+    path, _ = make_publication(MovingAverageTrend(1, 2), "split")
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+    name = prefix + "/corporate_actions.json"
+    actions = json.loads((path / name).read_text())
+    split = next(action for action in actions if action["kind"] == "split")
+    if prefix == "strategy":
+        assert (split["quantity_before"], split["quantity_after"]) == (36, 72)
+    split[field] += 1
+    rewrite(path, name, actions)
+    rejected(path)
+
+
+def test_multiple_held_splits_and_completed_episode(make_publication):
+    path, result = make_publication(MovingAverageTrend(1, 2), "multiple_splits")
+    splits = [row for row in result.backtest.corporate_actions if row.kind == "split"]
+    assert [(row.quantity_before, row.quantity_after) for row in splits] == [(36, 72), (72, 36)]
+    assert result.metrics["closed_round_trips"] > 0
+    assert all(p.position.symbol != "SPY" for p in result.backtest.snapshots[-1].positions)
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize(
+    ("numerator", "denominator"),
+    [(3, 1), (2, 5), (2, 0), (2, 2), (10**9 + 1, 1), (10**9, 1)],
+)
+def test_published_split_ratios(make_publication, numerator, denominator):
+    path, _ = make_publication(MovingAverageTrend(1, 2), "split")
+    report_path = path / "research.json"
+    report = json.loads(report_path.read_text())
+    config = report["provenance"]["configuration"]
+    contract = config["corporate_data"]
+    split = contract["actions"]["events"][0]
+    split.update(numerator=numerator, denominator=denominator)
+    report["provenance"]["configuration_sha256"] = sha(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    )
+    report_path.write_text(json.dumps(report))
+    for prefix in ("strategy", "benchmarks/SPY"):
+        summary_path = path / prefix / "summary.json"
+        summary = json.loads(summary_path.read_text())
+        summary["data_contract"]["actions"]["events"] = [split]
+        summary_path.write_text(json.dumps(summary))
+    if numerator == 10**9:
+        actions_path = path / "strategy/corporate_actions.json"
+        actions = json.loads(actions_path.read_text())
+        actions[0]["quantity_after"] = actions[0]["quantity_before"] * numerator
+        actions_path.write_text(json.dumps(actions))
+    rehash(path)
+    rejected(path)

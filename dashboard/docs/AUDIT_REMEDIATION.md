@@ -167,3 +167,32 @@ entry. Independent re-review should rerun all five new cases, the original four
 rejections, legitimate producer variants, and compare the protected inventory against the final
 local remediation commit. Implementation testing cannot close
 AF-AUD-01 independently.
+
+## 2026-11-23 — Narrow follow-up on the two producer-contract findings
+
+The starting commit was `eec7f29f89d0164083289c46aaca171afb3ee4c1`. A complete
+producer-generated publication with `RegimeConfig.trend_band=Decimal("0E-1000")`
+returned ERROR, while the ordinary `0.01` control was AVAILABLE. All three
+regime thresholds now use the existing bounded internal parameter parser, which
+preserves their serialized strings and configuration hashes.
+
+The earlier quantity timeline trusted the published split's output and used
+its input only as a truth test. A producer-generated 36-to-72 share split with
+its input changed to 37 passed after regenerating COMPLETE. Strategy and
+benchmark bundles now match split records to the declared event ID, symbol,
+and XNYS session date, then apply the existing split-before-fill ordering.
+The published input must equal accumulated shares. Both ratio components must
+be positive and at most one billion, the ratio must be nontrivial, and exact
+integer division must produce the published output within the producer's share
+bound. Each split declaration must match one record. These checks use share
+quantities and published split terms only.
+
+The regression cases cover the original mutation, zero-held benchmark splits,
+post-split quantity contradictions, fractional and unsupported ratios, the
+one-billion-share limit, and two consecutive held splits followed by a sale
+that closes the episode. The ordinary, absent, and unavailable benchmark
+cases remain part of the targeted selection. Implementation verification is
+recorded in `docs/PROGRESS.md`. A read-only re-review should compare this
+increment to the starting commit, rerun the two findings and the five earlier
+cases, and confirm the protected source inventory against the original feature
+base. Browser acceptance and real IBKR data integration remain unverified.

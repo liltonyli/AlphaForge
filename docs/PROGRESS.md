@@ -10676,3 +10676,34 @@ separate Owner network approval remain required for real Paper API acceptance.
   files were untouched. Browser acceptance remains outstanding and real IBKR data
   integration remains NOT VERIFIED. No private evidence, credentials, Broker access,
   orders, paid service, push, PR, rebase or merge occurred.
+
+## 2026-11-23 — AF-AUD-01 narrow producer-contract remediation
+
+- Verified clean V0.2 branch `feature/dashboard-v0.2-readonly-integration` at
+  `eec7f29f89d0164083289c46aaca171afb3ee4c1`, whose sole parent is
+  `34ab52839e8681b9df9f7a3aeaf83acc4831f2f5`.
+- Reproduced both reviewed defects on that revision with actual synthetic producer
+  outputs. The first run recorded 3 passed, 4 failed, 0 skipped, 96 deselected,
+  including two test assertions that incorrectly required the benchmark to hold
+  shares at the split. Removing that assumption produced 3 passed, 4 failed,
+  0 skipped, 96 deselected. All four failures in the corrected run were expected
+  product behavior mismatches, including contradictions in a zero-held benchmark.
+- Reused internal bounded Decimal parsing for the three regime thresholds.
+  Validated split declarations against accumulated quantities in strategy and
+  benchmark records, including applied ratio, integer divisibility, and share bounds.
+- Focused synthetic verification recorded 42 passed, 0 failed, 0 skipped,
+  67 deselected, including all five earlier cases and a completed episode with
+  two held splits. The actual worktree's full Dashboard backend suite recorded
+  218 passed, 0 failed, 0 skipped, 0 deselected.
+- Frontend tests from the tracked source copy recorded 19 passed, 0 failed,
+  0 skipped, 0 deselected. TypeScript production and test checks, Vite build
+  with the native config loader, Ruff lint and format, offline source guards,
+  and Git whitespace verification passed.
+- Independently compared 147 protected files against the original feature base
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`. Buy/Probe digest
+  `d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063` and
+  Account digest
+  `0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da` matched
+  the published inventory. See `dashboard/docs/AUDIT_REMEDIATION.md` for the
+  targeted review handoff. Independent re-review and browser acceptance are pending.
+  Real IBKR data integration is NOT VERIFIED.

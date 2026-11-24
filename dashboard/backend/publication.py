@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Context, Decimal, DecimalException, localcontext
 
 from .safeio import MAX_FILE, Rejected, decode_json, require, sha
@@ -134,7 +134,7 @@ WINDOW = fields(dict.fromkeys(("start", "end", "holdout_start"), day))
 REGIME_CONFIG = fields(
     {
         **dict.fromkeys(("trend_window", "volatility_window", "drawdown_window"), integer),
-        **decimals("high_volatility", "trend_band", "drawdown_trigger"),
+        **dict.fromkeys(("high_volatility", "trend_band", "drawdown_trigger"), parameter_decimal),
     }
 )
 PARAMETERS = {
@@ -552,6 +552,47 @@ def published_difference(left: str, right: str, difference: str) -> None:
         require(Decimal(left) - Decimal(right) == Decimal(difference))
 
 
+def position_quantities(
+    trades: list[dict], actions: list[dict], contract: dict | None
+) -> dict[str, int]:
+    splits = {}
+    for event in contract["actions"]["events"] if contract is not None else ():
+        if "effective_at" in event:
+            # An XNYS session open falls on its session date in UTC.
+            session = (
+                datetime.fromisoformat(event["effective_at"]).astimezone(UTC).date().isoformat()
+            )
+            key = (event["event_id"], event["symbol"], session)
+            require(key not in splits)
+            splits[key] = (event["numerator"], event["denominator"])
+
+    # Evaluation applies splits before same-session fills. Dividends do not change shares.
+    timeline = sorted(
+        [(a["session"], 0, a) for a in actions if a["kind"] == "split"]
+        + [(t["fill"]["session"], 1, t) for t in trades],
+        key=lambda item: item[:2],
+    )
+    quantities: dict[str, int] = {}
+    for session, kind, row in timeline:
+        if kind == 0:
+            symbol = row["symbol"]
+            before = quantities.get(symbol, 0)
+            require(before >= 0 and row["quantity_before"] == before)
+            numerator, denominator = splits.pop((row["event_id"], symbol, session))
+            require(0 < numerator <= 10**9 and 0 < denominator <= 10**9)
+            require(numerator != denominator)
+            after, remainder = divmod(before * numerator, denominator)
+            require(remainder == 0 and after <= 10**9 and row["quantity_after"] == after)
+            quantities[symbol] = after
+        else:
+            request = row["fill"]["order"]["request"]
+            symbol = request["symbol"]
+            direction = 1 if request["side"] == "buy" else -1
+            quantities[symbol] = quantities.get(symbol, 0) + direction * request["quantity"]
+    require(not splits)
+    return quantities
+
+
 def bundle(
     files: dict[str, bytes],
     prefix: str,
@@ -664,6 +705,7 @@ def bundle(
         else:
             require(event["order_id"] is None)
     require(actual_events == expected_events)
+    actions = []
     if contract is not None:
         actions = decode_json(files[prefix + "corporate_actions.json"])
         sequence(ACTION_RECORD)(actions)
@@ -686,7 +728,10 @@ def bundle(
         for key, value in zip(columns[1:], row[1:], strict=True):
             same_number(value, snapshot[key])
     # Charts are opaque, hash-checked artifacts: no image interpretation or financial claims.
-    return {"summary": summary, **rows}
+    result = {"summary": summary, **rows}
+    if prefix == "strategy/" or contract is not None:
+        result["quantities"] = position_quantities(rows["trades"], actions, contract)
+    return result
 
 
 def subset_contract(contract: dict | None, symbols: set[str]) -> dict | None:
@@ -776,28 +821,7 @@ def _validate_publication(files: dict[str, bytes], report: dict) -> None:
     for name, value in strategy["summary"]["performance"].items():
         same_number(metrics[name]["value"], value)
     require(metrics["executed_fills"] == len(strategy["trades"]))
-    # Evaluation applies split quantities before same-session trades. Dividends
-    # affect episode income, never share counts. Check only this published identity.
-    quantities = {}
-    actions = (
-        decode_json(files["strategy/corporate_actions.json"])
-        if config["corporate_data"] is not None
-        else []
-    )
-    timeline = sorted(
-        [(a["session"], 0, i, a) for i, a in enumerate(actions)]
-        + [(t["fill"]["session"], 1, i, t) for i, t in enumerate(strategy["trades"])],
-        key=lambda item: item[:3],
-    )
-    for _, kind, _, row in timeline:
-        if kind == 0:
-            if row["kind"] == "split" and row["quantity_before"]:
-                quantities[row["symbol"]] = row["quantity_after"]
-        else:
-            request = row["fill"]["order"]["request"]
-            symbol = request["symbol"]
-            direction = 1 if request["side"] == "buy" else -1
-            quantities[symbol] = quantities.get(symbol, 0) + direction * request["quantity"]
+    quantities = strategy["quantities"]
     held = {
         p["position"]["symbol"]: p["position"]["quantity"]
         for p in strategy["snapshots"][-1]["positions"]
