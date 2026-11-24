@@ -11790,3 +11790,9 @@ physical write fencing. A socket-denied synthetic launcher test with a real
 controlling PTY reached a single simulated fill. Separate synthetic process
 exits exercised enrollment, closure, claim and declaration. The accepted
 rollback risks and future Owner procedure are in [the runbook](IBKR_PAPER_SELL_V12.md).
+
+Independent Astra High audit and directed fixes completed for the V1.2
+implementation at 13f61d1. The reviewer approved PR handoff after independent
+wire replay, source inventory comparison and synthetic duplicate-entry checks.
+Development's seven socket-denied SDK suites passed 316 cases with a controlling
+PTY. See the [audit disposition](IBKR_PAPER_SELL_V12.md#independent-audit).

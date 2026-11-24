@@ -114,3 +114,26 @@ claims of these tests. Process-loss simulation does not power-cycle a Mac.
   tests/test_ibkr_paper_sell_inspection.py tests/test_ibkr_paper_buy_presend.py \
   tests/test_ibkr_paper_local_recovery.py
 ```
+
+## Independent audit
+
+An independent Astra High thread reviewed the initial implementation at
+`c9198c4`. It reproduced admission of impossible physical reads, framing,
+clock intervals and identity representations. It also identified the provisional
+marker window and approval expiration during synchronization. The directed
+fixes enforce the published physical boundaries, official runtime timing,
+typed identity, BUY-to-review chronology and a second deadline check after
+synchronization. Both approval screens disclose the enrollment boundary.
+
+On `13f61d112cdfb23ab65d34cc4bb8a4f41b06f7e1` the reviewer concluded GO for
+PR submission and Owner review. Its seven socket-denied SDK suites passed 310
+tests with six controlling-terminal selections excluded. A separate independent
+synthetic CLI case observed all four prompts and one order frame, retained the
+original inode and history and refused another launch. Development ran all
+316 cases, including its real controlling-PTY fixture. These counts overlap.
+The reviewer independently recomputed the protected inventory from Git blobs:
+four files changed, three were added and 168 are protected. The reviewed
+source SHA-256 is
+`1f3d0704f578e9949658629e8e6db198224a4db13a405ae726692e75f64b6e62`.
+The actual private incident, physical Mac power loss and Broker state were
+outside this audit.
