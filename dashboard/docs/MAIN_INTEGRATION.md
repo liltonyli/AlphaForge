@@ -163,3 +163,29 @@ Local verification covers the two findings. Independent acceptance and hosted
 GitHub CI remain pending. Frontend tests, TypeScript and Vite were outside this
 rerun because their inputs were unchanged. AF-AUD-01 remains OPEN for excluded
 Research integration. Real IBKR data integration remains NOT VERIFIED.
+
+## Worktree path identity remediation (2026-11-24)
+
+The starting commit was `885275df07652dbd013a398cfa4552de5af86d7e`.
+On a case-insensitive macOS 15.7.4 volume, a disposable fixture retained its
+bytes and modes after two case-only renames. The old scanner still returned
+`pyproject.toml` and `src/sample.py` for the actual entries `PYPROJECT.TOML`
+and `SRC/sample.py`. An additional `SRC/unexpected.py` directory was absent
+from its inventory.
+
+The scanner now enumerates each visited directory and uses its entry names
+verbatim, including the components of both historical manifest paths. It opens
+children relative to their parent directory descriptors with `O_NOFOLLOW`.
+A protected file entry must be regular before opening and at the mode and
+SHA-256 check. A missing exact spelling fails the worktree comparison.
+
+| Local check | Observed result |
+| --- | --- |
+| Guard regressions on the case-insensitive macOS volume | 40 passed, including 17 new cases. Ten case-only renames cover root names, intermediate directories, leaves and manifest paths. Seven file-type cases cover directories at file paths, a FIFO and directory symlinks. |
+| Dashboard backend | 140 distinct tests passed across the guard (40), other backend (67) and loopback HTTP (33) runs, with 13 upstream deprecation warnings. All 33 HTTP setups were initially denied a sandbox bind and passed on the permitted loopback rerun. |
+| Historical and current evidence | Both original manifests and their 147-file inventory passed. All three layers matched the 161 pinned-main files. The historical HEAD mismatch again identified all 14 missing and seven modified paths while the index and worktree matched main. |
+| Local checkout coverage | The guard passed in a full-history checkout and at a detached synthetic PR merge over pinned main. A depth-one checkout failed on the missing historical base. |
+| Other checks | The offline guard passed for 56 locked packages and 17 TS/TSX sources. Repository Ruff lint, format (380 files) and Git whitespace checks passed. |
+
+The new cases run in the existing Ubuntu Dashboard backend job without
+platform skips. Hosted Linux CI and independent acceptance remain pending.

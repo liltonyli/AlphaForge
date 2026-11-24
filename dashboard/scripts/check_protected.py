@@ -97,14 +97,14 @@ def blob_oid(data: bytes) -> str:
     return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
 
 
-def regular_entry(path: Path) -> tuple[str, str]:
-    def open_regular(name: str, flags: int) -> int:
-        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+def regular_entry(parent_fd: int, name: str) -> tuple[str, str]:
+    def open_regular(filename: str, flags: int) -> int:
+        return os.open(filename, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
 
-    with open(path, "rb", opener=open_regular) as stream:
+    with open(name, "rb", opener=open_regular) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"Expected regular file: {path}")
+            raise ValueError(f"Expected regular file: {name}")
         return (
             "100755" if info.st_mode & stat.S_IXUSR else "100644",
             hashlib.file_digest(stream, "sha256").hexdigest(),
@@ -112,23 +112,29 @@ def regular_entry(path: Path) -> tuple[str, str]:
 
 
 def working_inventory(root: Path) -> Inventory:
-    def fail(error: OSError) -> None:
-        raise error
+    inventory: Inventory = {}
 
-    paths = [root / name for name in (*ROOT_FILES, BEFORE, AFTER) if os.path.lexists(root / name)]
-    for folder in ("dashboard", "dashboard/docs", "src", "tools"):
-        if (root / folder).is_symlink():
-            raise ValueError(f"Ambiguous directory symlink: {folder}")
-    for folder in ("src", "tools"):
-        start = root / folder
-        if not start.exists():
-            continue
-        for parent, dirs, files in os.walk(start, onerror=fail, followlinks=False):
-            directory = Path(parent)
-            if any((directory / name).is_symlink() for name in dirs):
-                raise ValueError(f"Ambiguous directory symlink in {directory}")
-            paths.extend(directory / name for name in files if name.endswith(".py"))
-    return {path.relative_to(root).as_posix(): regular_entry(path) for path in paths}
+    def scan(name: str | Path, parent_fd: int | None, prefix: str) -> None:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    # Only directory entries can supply the spelling of a worktree path.
+                    path = prefix + entry.name
+                    if protected(path) or path in (BEFORE, AFTER):
+                        if not entry.is_file(follow_symlinks=False):
+                            raise ValueError(f"Expected regular file: {path}")
+                        inventory[path] = regular_entry(fd, entry.name)
+                    elif path in ("dashboard", "dashboard/docs", "src", "tools") or (
+                        prefix.startswith(("src/", "tools/")) and entry.is_dir()
+                    ):
+                        # A directory symlink is rejected by the no-follow directory open.
+                        scan(entry.name, fd, path + "/")
+        finally:
+            os.close(fd)
+
+    scan(root, None, "")
+    return inventory
 
 
 def compare(expected: Inventory, actual: Inventory, layer: str) -> None:

@@ -1,5 +1,6 @@
 """Isolated Git fixtures for the protected-source guard. All file contents are synthetic."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,7 @@ def synthetic_repo(tmp_path: Path) -> Path:
     git(tmp_path, "config", "commit.gpgsign", "false")
     for name in (
         "src/core.py",
+        "src/nested/sample.py",
         "tools/check.py",
         "uv.lock",
         "pyproject.toml",
@@ -49,6 +51,59 @@ def test_matching_baseline(synthetic_repo: Path) -> None:
     verify(synthetic_repo)
 
 
+@pytest.mark.parametrize(
+    ("original", "new_name", "missing"),
+    [
+        ("pyproject.toml", "PYPROJECT.TOML", "pyproject.toml"),
+        ("uv.lock", "UV.LOCK", "uv.lock"),
+        ("src", "SRC", "src/core.py"),
+        ("tools", "TOOLS", "tools/check.py"),
+        ("src/nested", "Nested", "src/nested/sample.py"),
+        ("src/core.py", "Core.py", "src/core.py"),
+        ("src/core.py", "core.PY", "src/core.py"),
+        ("dashboard", "Dashboard", guard.BEFORE),
+        ("dashboard/docs", "Docs", guard.BEFORE),
+        (guard.BEFORE, "PROTECTED-before.json", guard.BEFORE),
+    ],
+)
+def test_reject_case_only_rename(
+    synthetic_repo: Path, original: str, new_name: str, missing: str
+) -> None:
+    source = synthetic_repo / original
+    source.rename(source.with_name(new_name))
+    names = os.listdir(source.parent)
+    assert new_name in names and source.name not in names
+    with pytest.raises(ValueError, match="Worktree mismatch") as error:
+        verify(synthetic_repo)
+    assert missing in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["tools/unexpected.py", "src/nested/extra.py", "pyproject.toml"])
+def test_reject_directory_at_file_path(synthetic_repo: Path, name: str) -> None:
+    path = synthetic_repo / name
+    path.unlink(missing_ok=True)
+    path.mkdir()
+    with pytest.raises(ValueError, match="Expected regular file") as error:
+        verify(synthetic_repo)
+    assert name in str(error.value)
+
+
+def test_reject_fifo(synthetic_repo: Path) -> None:
+    os.mkfifo(synthetic_repo / "tools/unexpected.py")
+    with pytest.raises(ValueError, match="Expected regular file: tools/unexpected.py"):
+        verify(synthetic_repo)
+
+
+@pytest.mark.parametrize("name", ["src", "src/nested", "dashboard/docs"])
+def test_reject_directory_symlink(synthetic_repo: Path, name: str) -> None:
+    path = synthetic_repo / name
+    target = synthetic_repo / "unprotected-directory"
+    path.rename(target)
+    path.symlink_to(target, target_is_directory=True)
+    with pytest.raises(OSError):
+        verify(synthetic_repo)
+
+
 @pytest.mark.parametrize("change", ["modify", "add", "delete", "lock", "new_main"])
 def test_reject_protected_delta(synthetic_repo: Path, change: str) -> None:
     if change == "delete":
@@ -67,6 +122,7 @@ def test_reject_protected_delta(synthetic_repo: Path, change: str) -> None:
 
 def test_dashboard_is_outside_protected_scope(synthetic_repo: Path) -> None:
     (synthetic_repo / "dashboard/display.py").write_text("# Synthetic display fixture\n")
+    (synthetic_repo / "dashboard/docs/unrelated.py").mkdir()
     verify(synthetic_repo)
 
 
@@ -130,7 +186,7 @@ def test_reject_same_content_symlink(synthetic_repo: Path, staged: bool) -> None
         with pytest.raises(ValueError, match="Invalid protected file type"):
             verify(synthetic_repo)
     else:
-        with pytest.raises(OSError):
+        with pytest.raises(ValueError, match="Expected regular file: src/core.py"):
             verify(synthetic_repo)
 
 

@@ -11745,3 +11745,15 @@ tests including those 23, with 13 upstream warnings after loopback binding was
 permitted. Offline guards, Ruff lint, the 380-file format check and Git whitespace
 checks passed. The frontend inputs were unchanged. Independent acceptance and
 hosted CI remain pending. See the [verification and handoff](../dashboard/docs/MAIN_INTEGRATION.md#protected-guard-remediation-and-independent-review-handoff-2026-11-24).
+
+## 2026-11-24 — Dashboard V0.2 worktree path identity
+
+Reproduced the incorrect path spellings and omitted Python-named directory on
+a case-insensitive macOS volume. The guard now takes every protected path
+component from an enumerated directory entry and rejects directories at
+protected file paths. The 40 guard regressions and 100 other Dashboard backend
+tests passed, including the 33 HTTP tests rerun with loopback bind permission.
+Historical evidence, the 161-file pinned inventory, the 21-path negative
+control, full and detached PR checkout fixtures, offline guards, Ruff and Git
+whitespace checks passed. Hosted Linux CI and independent acceptance are pending.
+See the [worktree path verification record](../dashboard/docs/MAIN_INTEGRATION.md#worktree-path-identity-remediation-2026-11-24).
