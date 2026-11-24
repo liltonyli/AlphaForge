@@ -103,3 +103,12 @@ The guard is a code-review aid, not an OS security boundary.
 
 No real-data verification, Broker connection or Paper BUY authorization is implied.
 No cloud deployment, push, PR or merge is part of this development stage.
+
+## Pinned main integration
+
+The protected-source guard separately validates the original 147-file historical
+record and the 161-file integration target at main
+`f49f53b8baff704a7cba732a1c14200580175ed7`. Historical manifests are preserved;
+current expected bytes are read directly from pinned Git blobs. See the
+[local integration record](docs/MAIN_INTEGRATION.md) for provenance, inherited
+changes, actual verification and the required reconciliation if main advances.

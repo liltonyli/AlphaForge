@@ -136,7 +136,16 @@ def test_native_cash_capture_requires_exact_scope_and_complete_ends(sdk):
     assert c.failed
 
 
-def full_peer(sdk, fake_type, proposal, *, mode="submitted"):
+def full_peer(
+    sdk,
+    fake_type,
+    proposal,
+    *,
+    mode="submitted",
+    summary_tags=None,
+    cash_values=None,
+    cash_currency="USD",
+):
     """Synthetic broker packets, encoded by pinned generated protobuf classes."""
     import importlib
 
@@ -157,10 +166,15 @@ def full_peer(sdk, fake_type, proposal, *, mode="submitted"):
                     reqId=9001,
                     account=proposal.account,
                     tag=tag,
-                    value="1000",
-                    currency="USD",
+                    value=(cash_values or {}).get(tag, "1000"),
+                    currency=cash_currency,
                 )
-                for tag in ("SettledCash", "TotalCashValue", "AvailableFunds", "BuyingPower")
+                for tag in (
+                    summary_tags
+                    if summary_tags is not None
+                    else ("SettledCash", "TotalCashValue", "AvailableFunds", "BuyingPower")
+                )
+                if mode != "missing_settled_cash" or tag != "SettledCash"
             ) + frame("AccountSummaryEnd", 264, reqId=9001)
         if code == 261:
             return frame("PositionEnd", 262)
@@ -290,6 +304,9 @@ def full_peer(sdk, fake_type, proposal, *, mode="submitted"):
         ("over_fee", "CONFLICT"),
         ("close_fault", "CONFLICT"),
         ("late_position", "DENIED"),
+        ("approval_denied", "DENIED"),
+        ("approval_timeout", "DENIED"),
+        ("missing_settled_cash", "DENIED"),
     ],
 )
 def test_full_orchestration_native_journal_and_recovery(
@@ -328,6 +345,10 @@ def test_full_orchestration_native_journal_and_recovery(
             return "CONNECT PAPER " + p.account
         if "ACCEPT PAPER PREMISES" in prompt:
             return "ACCEPT PAPER PREMISES"
+        if mode == "approval_denied":
+            return "synthetic denial"
+        if mode == "approval_timeout":
+            raise ValueError("operator_approval_expired")
         if mode == "late_position":
             from ibapi.protobuf.Contract_pb2 import Contract
             from ibapi.protobuf.Position_pb2 import Position
@@ -362,11 +383,27 @@ def test_full_orchestration_native_journal_and_recovery(
             source_check=lambda: None,
         )
 
-    if mode == "late_position":
-        with pytest.raises(ValueError, match="readiness_changed"):
+    if expected == "DENIED":
+        from alphaforge.ibkr.paper_buy_diagnostics import BuyStage, BuyStopped
+
+        stage, code = {
+            "late_position": (BuyStage.DISPATCH, "buy_readiness_changed"),
+            "approval_denied": (BuyStage.FINAL_APPROVAL, "buy_owner_denied"),
+            "approval_timeout": (BuyStage.FINAL_APPROVAL, "operator_approval_expired"),
+            "missing_settled_cash": (BuyStage.ACQUISITION, "buy_summary_end"),
+        }[mode]
+        with pytest.raises(BuyStopped) as caught:
             run()
+        assert (caught.value.stage, caught.value.code) == (stage, code)
         assert not [1 for code, _ in peer.frames if code == 203]
-        assert recover_slot(root / "slot.sqlite3")["transmission"] == "NOT_SENT"
+        recovered = recover_slot(root / "slot.sqlite3")
+        assert recovered["transmission"] == "NOT_SENT" and recovered["recovery_only"]
+        assert not recovered["execution_authorized"]
+        assert recovered["reserved_cash"] == D(100) and recovered["reserved_fees"] == D(5)
+        # Revalidation fails before the durable send declaration consumes approval.
+        assert not recovered["approval_consumed"]
+        if mode == "missing_settled_cash":
+            assert recovered["status"] == "CONFLICT"
         return
     result = run()
     assert result["status"] == expected

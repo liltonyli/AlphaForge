@@ -17,10 +17,16 @@ from threading import RLock
 from alphaforge.backtesting.models import decimal_math
 from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_buy_financial import (
+    FUNCTIONAL_PROFILE,
     BuyProposal,
     CashObservation,
     PaperPremises,
     assess_paper_cash,
+    profile_terms,
+    validate_functional_proposal,
+)
+from alphaforge.ibkr.paper_buy_financial import (
+    PROFILE as STRICT_FINANCIAL_PROFILE,
 )
 from alphaforge.paper.codec import dumps
 from alphaforge.paper.dispatch_control import DispatchControl
@@ -110,8 +116,40 @@ class PaperBuySlot:
         *,
         clock: Callable[[], datetime],
         monotonic: Callable[[], int],
+        financial_profile: str = STRICT_FINANCIAL_PROFILE,
     ):
+        self = cls._prepare(
+            proposal, binding, clock=clock, monotonic=monotonic, financial_profile=financial_profile
+        )
+        try:
+            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
+            self._store.initialize(self._header, self._state)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            return self
+        except BaseException:
+            if self._store is not None:
+                self._store.close()
+            raise
+
+    @classmethod
+    def _prepare(
+        cls,
+        proposal: BuyProposal,
+        binding: RuntimeBinding,
+        *,
+        clock: Callable[[], datetime],
+        monotonic: Callable[[], int],
+        financial_profile: str = STRICT_FINANCIAL_PROFILE,
+    ):
+        """Shared fresh in-memory core; persistence owners must bind before use."""
         proposal.validate()
+        profile_terms(financial_profile)
+        if financial_profile == FUNCTIONAL_PROFILE:
+            validate_functional_proposal(proposal)
         binding.validate(proposal)
         self = cls.__new__(cls)
         self._store = None
@@ -121,6 +159,7 @@ class PaperBuySlot:
         self._last = None
         self._pid = os.getpid()
         self._proposal, self._binding = proposal, binding
+        self._financial_profile = financial_profile
         self._approval = None
         self._attempted = False
         self._closed = False
@@ -130,6 +169,8 @@ class PaperBuySlot:
             "proposal": proposal.content(),
             "binding": asdict(binding),
         }
+        if financial_profile == FUNCTIONAL_PROFILE:
+            self._header["financial_profile"] = financial_profile
         self._state = {
             "orders": (),
             "transmission": "NOT_SENT",
@@ -144,19 +185,7 @@ class PaperBuySlot:
             "recovery_only": False,
         }
         self._header["initial_state"] = self._state.copy()
-        try:
-            self._store = StateStore(path, create=True, timeout=0.1, execution=True)
-            self._store.initialize(self._header, self._state)
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            return self
-        except BaseException:
-            if self._store is not None:
-                self._store.close()
-            raise
+        return self
 
     def _sample(self) -> tuple[datetime, int]:
         require(os.getpid() == self._pid and not self._closed, "buy_process_or_closed")
@@ -182,6 +211,11 @@ class PaperBuySlot:
         known_order_ids: tuple[int, ...],
     ) -> dict:
         now, _ = self._sample()
+        require(
+            self._financial_profile
+            == self._header.get("financial_profile", STRICT_FINANCIAL_PROFILE),
+            "buy_profile_changed",
+        )
         self._store.assert_revision()
         self._binding.validate(self._proposal)
         require(
@@ -192,13 +226,22 @@ class PaperBuySlot:
             and order_id > max(known_order_ids, default=-1),
             "buy_order_id_conflict",
         )
+        if self._financial_profile == FUNCTIONAL_PROFILE:
+            from alphaforge.ibkr.paper_functional_acceptance import require_rth
+
+            require_rth(now)
         quote.validate(self._proposal, now)
         financial = assess_paper_cash(
-            self._proposal, observation, premises, retained_reservations=Decimal(0), now=now
+            self._proposal,
+            observation,
+            premises,
+            retained_reservations=Decimal(0),
+            now=now,
+            profile=self._financial_profile,
         )
         # This slot's own reservation is included in planned_debit, not subtracted twice.
         # The fixed database path is exclusive and any existing file denies creation.
-        return {
+        review = {
             "profile": PROFILE,
             "binding": asdict(self._binding),
             "proposal": self._proposal.content(),
@@ -216,6 +259,18 @@ class PaperBuySlot:
             "d4_proof": "INDETERMINATE",
             "fee_semantics": "NOT_A_FEE_UPPER_BOUND",
         }
+
+        if self._financial_profile == FUNCTIONAL_PROFILE:
+            review.update(
+                financial_profile=FUNCTIONAL_PROFILE,
+                acceptance_scope="PAPER_FUNCTIONAL_ONLY",
+                settlement_status="NOT_VERIFIED",
+                financing_status="NOT_VERIFIED",
+                strict_contract_pass=False,
+                native_funds=observation.summary,
+                funding_semantics="CURRENT_NATIVE_CAPACITY_ONLY_NOT_SETTLED_CASH",
+            )
+        return review
 
     def approve(self, review: dict, approval: OwnerApproval) -> None:
         with self._lock:
@@ -280,6 +335,10 @@ class PaperBuySlot:
     def _check_approval(self, review: dict) -> None:
         now, ns = self._sample()
         self._store.assert_revision()
+        if self._financial_profile == FUNCTIONAL_PROFILE:
+            from alphaforge.ibkr.paper_functional_acceptance import require_rth
+
+            require_rth(now)
         require(self._approval.content_sha256 == digest(review), "buy_approval_changed")
         require(now < self._approval.expires_at and ns < self._approval_ns, "buy_approval_expired")
 
@@ -329,42 +388,113 @@ class PaperBuySlot:
         self._store.close()
 
 
-def recover_slot(path: Path) -> dict:
-    """Read-only API at the application layer; no issuer, retry or resume method.
+def replay_slot(header: dict, entries: tuple, state: dict) -> dict:
+    """Shared journal/checkpoint validation; resolution is a closed append grammar."""
+    require(header.get("profile") == PROFILE and bool(state), "buy_recovery_profile")
+    financial_profile = header.get("financial_profile", STRICT_FINANCIAL_PROFILE)
+    profile_terms(financial_profile)
+    if financial_profile == FUNCTIONAL_PROFILE:
+        from alphaforge.ibkr.paper_buy_presend_evidence import proposal_from_content
 
-    StateStore performs its normal local SQLite checks. A declared send is never
-    reclassified NOT_SENT. Even a pre-declaration crash requires owner review.
-    """
-    with_store = StateStore(path, create=False, timeout=0.1, execution=True)
-    try:
-        header, entries, state = with_store.read()
-        require(header.get("profile") == PROFILE and bool(state), "buy_recovery_profile")
-        projected = header["initial_state"].copy()
-        for kind, payload in entries:
+        validate_functional_proposal(proposal_from_content(header["proposal"]))
+    projected = header["initial_state"].copy()
+    prefix = ()
+    for kind, payload in entries:
+        if kind == "RECOVERY":
+            if payload.get("event") in {"successor_start", "successor_core"}:
+                from alphaforge.ibkr.paper_buy_successor import replay_successor
+
+                projected = replay_successor(projected, payload, prefix)
+            else:
+                from alphaforge.ibkr.paper_buy_presend import replay_resolution
+
+                projected = replay_resolution(header, prefix, projected, payload)
+        else:
+            require("resolution" not in projected, "buy_retired_slot")
             require(
                 kind in {"PREPARED", "BROKER"} and type(payload.get("_state_changes")) is dict,
                 "buy_recovery_transition",
             )
+            require(
+                not {"resolution", "successor"}.intersection(payload["_state_changes"]),
+                "buy_recovery_transition",
+            )
+            if "review" in payload:
+                review = payload["review"]
+                require(
+                    review.get("financial_profile", STRICT_FINANCIAL_PROFILE) == financial_profile,
+                    "buy_profile_changed",
+                )
+                if financial_profile == FUNCTIONAL_PROFILE:
+                    require(
+                        review.get("settlement_status") == "NOT_VERIFIED"
+                        and review.get("financing_status") == "NOT_VERIFIED"
+                        and review.get("strict_contract_pass") is False,
+                        "functional_claims",
+                    )
             projected.update(payload["_state_changes"])
             require(
                 projected["reserved_cash"] == header["initial_state"]["reserved_cash"]
                 and projected["reserved_fees"] == header["initial_state"]["reserved_fees"],
                 "buy_recovery_reservation",
             )
-        require(dumps(projected) == dumps(state), "buy_recovery_checkpoint")
-        declared = any(
-            kind == "BROKER" and payload.get("event") == "send_declaration"
-            for kind, payload in entries
-        )
-        require(
-            (state["transmission"] == "POTENTIALLY_SENT") == declared,
-            "buy_recovery_declaration_conflict",
-        )
+        prefix += ((kind, payload),)
+    require(dumps(projected) == dumps(state), "buy_recovery_checkpoint")
+    declared = any(
+        kind == "BROKER" and payload.get("event") == "send_declaration" for kind, payload in entries
+    )
+    require(
+        (state["transmission"] == "POTENTIALLY_SENT") == declared,
+        "buy_recovery_declaration_conflict",
+    )
+    return projected
+
+
+def recover_slot(path: Path) -> dict:
+    """Read-only application API; every original or resolved identity stays fenced."""
+    store = StateStore(path, create=False, timeout=0.1, execution=True)
+    try:
+        header, entries, checkpoint = store.read()
+        state = replay_slot(header, entries, checkpoint)
+        effective_header = state.get("successor_attempt", {}).get("header", header)
+        labels = {}
+        if (
+            state.get("resolution", {}).get("content", {}).get("profile")
+            == "paper-local-presend-recovery-v1"
+        ):
+            labels.update(
+                recovery_profile="paper-local-presend-recovery-v1",
+                broker_history_status="NOT_VERIFIED",
+                strict_history_policy_pass=False,
+                allowed_successor_profile=FUNCTIONAL_PROFILE,
+            )
+        if effective_header.get("financial_profile") == FUNCTIONAL_PROFILE:
+            labels |= {
+                "financial_profile": FUNCTIONAL_PROFILE,
+                "settlement_status": "NOT_VERIFIED",
+                "financing_status": "NOT_VERIFIED",
+                "strict_contract_pass": False,
+            }
+        if "successor_attempt" in state:
+            active = state["successor_attempt"]["state"]
+            return {
+                **state,
+                **active,
+                **labels,
+                "original_status": state["status"],
+                "original_reservation_released": True,
+                "recovery_only": True,
+                "execution_authorized": False,
+                "reservation_released": False,
+                "successor_execution_authorized": False,
+            }
         return {
             **state,
+            **labels,
             "recovery_only": True,
             "execution_authorized": False,
-            "reservation_released": False,
+            "reservation_released": "resolution" in state,
+            "successor_execution_authorized": False,
         }
     finally:
-        with_store.close()
+        store.close()

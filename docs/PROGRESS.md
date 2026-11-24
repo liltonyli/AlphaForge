@@ -1,3 +1,412 @@
+## Paper local recovery decision and implementation (2026-11-23)
+
+Baseline: latest GitHub main `8b5fab7dc6d23a321c26e94610e6d307c8582943`,
+merged PR83. Independent checkout: /private/tmp/alphaforge-paper-safe-recovery,
+branch feature/paper-local-presend-recovery. Original workspace edits, historical
+deployments and state remain unchanged. No real Slot/private evidence/credential
+read, Broker connection, TWS change, closure, order, spending or merge occurred.
+
+Decision: GO for the bounded offline implementation, not actual execution.
+The supplied previous chat-only review was treated as an unverified lead. Both
+developer and independent Astra High decision reviewer inspected original code
+and independently reproduced its 147-file source/deployment checksums. The
+original durable-before-send ordering supports local non-send under explicitly
+trusted execution and evidence custody; it does not prove account-global history.
+See IBKR_PAPER_LOCAL_RECOVERY_DECISION.md for premises, risks and blocked cases.
+
+The new default-off policy reuses the canonical Slot, exact failure replay,
+locks, TTY approval, atomic retirement and existing functional successor. It
+requires the supported historical deployment, a checksum retained from a prior
+inspection and explicit personally known provenance/custody premises. Strict
+history policy remains default. Replay/runtime prohibit cross-profile authority;
+old history is retained and a consumed successor cannot recursively recover.
+
+First local matrix: 68 passed, 8 fork warnings, 23.68s under macOS network and
+actual private-state/key-path read denial plus Python socket denial. Subsequent
+boundary injection found inherited stale cleanup after a commit-success/return-
+exception in the successor adapter. It did not permit sending but made replay
+inconsistent. The adapter now fences all further writes after append uncertainty.
+The developer regression after that repair passed: 397 passed, 49 warnings,
+292.31s. Independent Astra High identified and tested the memory-bookkeeping
+interruption window as part of that repair. Its pre-clock affected matrix passed
+292 tests, 35 warnings, 121.06s. These runs used source inventory
+976ac1234c200ac1dd7f1abe0ec76cca1226f6900bb02b992f9d8350f50ac725.
+
+Final review added teardown <= current UTC and closure >= teardown checks.
+Independent verification of this final version passed all 121 local/attack tests
+(80 developer plus 41 independent), 11 warnings, 29.68s, without failures/skips.
+Independent implementation audit PASS, no unresolved blocking finding. The larger
+matrices were not rerun after this clock-only change and are not attributed to
+the final digest. The final local suite includes actual-launcher TTY closure and
+functional successor. Counts overlap and must not be added together.
+See IBKR_PAPER_LOCAL_RECOVERY_AUDIT.md for the complete scope and fingerprints.
+Final protected inventory (161 files):
+a1cee8fde7df8953f2c49648033ff26444f273e3bb1e536532872b13cafb8b7b.
+
+Locked dependencies were copied into the independent venv from the prior reviewed
+environment. Initial temporary-cache sync attempts lacked offline build packages;
+after verification finished, standard `uv sync --locked --offline` using the
+existing default cache succeeded and installed this candidate's editable package.
+No download or lock modification occurred. All 40 applicable locked dependencies
+matched, Python 3.12.16 and protobuf 7.36.2. Verification explicitly loaded this
+candidate's source through the isolated SDK verifier. No full local suite or
+remote CI result is claimed here. Default describe remains DISABLED; real Slot
+eligibility, personally known custody/provenance and fresh action approvals remain
+outside this offline acceptance. No actual prior-checksum value was read or used.
+Post-sync ordinary Python core/financial/default-CLI verification: 63 passed,
+1 warning, 0.73s under the same OS denial. Final 13 audit fingerprints and protected
+inventory independently match; Ruff lint/format and diff checks passed. These
+checks add no real execution authority.
+
+Delivered https://github.com/liltonyli/AlphaForge/pull/84 from the independent
+branch. Implementation commit: 7d12dda7a07137cdd11867c66bf2bb0f33213fec.
+Only this delivery record changes afterward; protected source/test fingerprints
+remain the independently reviewed versions. PR is open and unmerged, with no
+deployment or action authorization. Exact-final-HEAD CI is pending at this record;
+the PR body records subsequent CI status without borrowing earlier results.
+
+## CI regression: ordinary pytest runtime gate (2026-11-21)
+
+Follow-up independent Astra High verification accepted the bounded test fix:
+ordinary process **1 passed in 0.56 seconds**, isolated process **1 passed in
+0.57 seconds**, both with OS/Python network denial and no SDK staging. Exact
+isolation/source rejections and private-state/TTY sentinels remain; no skip or
+production change. The audit records the final test fingerprint. New-HEAD CI
+delivery is tracked in PR #80; the failed run below remains part of the history.
+
+The coordinating agent reported PR #80 push CI
+[run 44901795275](https://github.com/liltonyli/AlphaForge/actions/runs/44901795275)
+for commit `531e509` failed one test, with 7,332 passed and 872 skipped.
+`test_default_launcher_is_inert_and_has_no_authorization_flags` expected the
+source-selection rejection while ordinary CI pytest correctly stopped first at
+the earlier non-isolated-Python rejection. Earlier local verification had used
+the pinned `-I` harness, so it had not exercised the ordinary-process expectation.
+
+Only that test's expected rejection now accounts for the actual runtime: ordinary
+Python must fail `buy_isolated_python`; supported isolated Python must continue
+to reject missing/wrong source pins with `buy_source_not_approved`. Both assertions
+still run, and neither is skipped. The canonical-root and TTY failure sentinels
+remain in place. No production code, isolation/source check ordering, authority
+gate, source pin or existing audit hash was changed.
+
+Actual directed verification used the same test in two separate Python 3.12.16
+processes, with no SDK staging, Python socket audit denial and the existing macOS
+deny-network sandbox: isolation flag **0: 1 passed in 0.53 seconds**; isolation
+flag **1 (`-I`): 1 passed in 0.27 seconds**. Each reported one existing third-party
+exchange_calendars/NumPy deprecation warning. Targeted Ruff lint/format and diff
+whitespace checks passed. Default describe independently remained inert and
+reported the unchanged aggregate source digest
+`df803a4706e869933905edb95581e66b7642f4acc8bc1f8ea94abb1d4a22f059`.
+
+The same independent reviewer confirmed this bounded test correction under dual
+network denial: ordinary flag 0 **1 passed in 0.56 seconds**, isolated flag 1
+**1 passed in 0.57 seconds**, each with the same existing third-party warning.
+The exact prerequisite/source-pin checks and canonical/TTY sentinels remain; no
+case is skipped. Independent Ruff/format/diff checks passed, and default describe
+confirmed the unchanged aggregate digest. The corrected test fingerprint is
+`88c878d2248a386713040874c821f99a1c95a905717e705d363c88f32eabedd5`.
+The previously reviewed production bytes remain unchanged.
+
+No full-suite rerun or repaired remote CI success is claimed here. A new
+pushed-HEAD CI run is required before reporting the CI failure resolved remotely.
+The developer has not committed or pushed this test/documentation change,
+accessed real private state, or contacted a Broker.
+
+## Owner workflow and successor integration completed (2026-11-21)
+
+This increment is based on candidate commit
+`51c53bb49b4ba1758770d8819c68ac2d072acaf1` in the same dedicated B worktree/branch.
+It now provides a complete default-disabled Owner path: original-history import
+and assessment, exact offline controlling-TTY closure, fresh successor terms,
+atomic claim/initial reservation in the original canonical Slot, new cash/quote
+acquisition, final exact order consent, and the existing one-use BUY issuer/native
+persistence. No real action was performed while implementing or verifying it.
+
+`tools/ibkr_paper_buy_workflow.py` has no canonical-root, fake transport, approval
+file, stdin authorization, environment authorization, reconnect or retry option.
+Default/describe only reads the repository source inventory. Action modes require
+the exact separately reviewed source digest before private-state access or TTY.
+Closure cannot connect; a subsequent new process needs its own fresh terms and
+runtime consent. Account/client/contract metadata, identity, SDK default, source
+inventory and history artifact manifest are prepared automatically. Actual limit,
+fee reserve and maximum-risk decisions remain fresh Owner inputs. Historical
+prices, identities and approvals are never reused.
+
+The new successor Store adapter appends into the original Slot, preserving the
+original header, history and closure. Claim, new header and initial reservation
+commit together before transport creation. Original Slot/client leases remain
+held through execution and teardown. Every nested core transition is reprojected
+before append and again on recovery. Inspection reports the current successor
+reservation as retained, separately from the original reservation's release.
+Any occupied successor, including a pre-send failure or interrupted/unknown/partial
+outcome, blocks another attempt. The old launcher's exists gate is unchanged.
+No new ledger, order encoder, cash/quote rule, fee reducer or native parser was
+introduced. Existing risk, Kill Switch, expiry and physical-write guards remain.
+
+History manifest V2 enumerates original artifacts, explicitly not PDF pages.
+Import contains no approval/premises field. The TTY presents all proposed human
+attestations and exact hashes; original documents are re-read after consent and
+must still match. Owner inspection of every page, actual account/timezone/scope,
+all clients/manual orders and executions remains essential. No arbitrary export
+format is assumed to prove completeness, and broker_history_verified remains
+false. The root agent's separately performed immutable in-memory inspection found
+the actual historical shape compatible with the unchanged strict legacy verifier;
+this development agent never accessed that actual Slot, lock or private material.
+See `IBKR_PAPER_BUY_HISTORY_COMPATIBILITY.md` for that attributed investigation,
+exact required UTC bounds and official history-access limits.
+
+Actual implementation verification used Python 3.12.16 and the pinned official
+SDK 1052.1 through the existing verifier, with Python socket audit denial inside
+the macOS deny-network sandbox:
+
+- Final focused/affected core: workflow, pre-send candidate, BUY core, financial
+  and diagnostics files: **210 passed in 79.54 seconds**. This includes 38 new
+  workflow cases and the 172 prior candidate/core cases. Eight warnings concern
+  the existing and new child-exit tests' fork in a multithreaded process; all
+  before/after-commit child-exit assertions completed successfully.
+- Affected unchanged wire suite after the shared core/runtime refactor:
+  **32 passed in 101.80 seconds**. No full repository suite or remote CI result
+  is asserted for this uncommitted increment.
+- New processes use the actual production launcher's argument/source/canonical/
+  SDK/real controlling-TTY/core chain. Only an external harness substitutes the
+  explicitly synthetic root and FakeSocket. Separate processes create a legacy
+  failure, close it, then obtain fresh terms/consent and send one synthetic BUY
+  with native fill evidence. Another run delivers a real terminal Ctrl-C before
+  final approval; the successor remains NOT_SENT and retains its reservation.
+  A process with no controlling terminal cannot approve with forged stdin text.
+- Other cases cover original-file replacement during review, decline/timeout/
+  interrupt, missing cash, wrong account, partial physical write, unknown/partial/
+  conflicting Broker outcomes, single-use claims, concurrent contenders, changed
+  clients, old-core create rejection and atomic claim/reservation on process exit.
+- Initial workflow verification found argparse accepting the prefix `--approve`
+  as an abbreviation for the source-selection flag. The launcher now explicitly
+  disables abbreviation; the final suite verifies forbidden approval/root/fake
+  flags reject. That initial run was 19 passed/1 failed, not an accepted result.
+- Whole-worktree Ruff lint passed; format check reported **333 files already
+  formatted**; `git diff --check` passed. Repository `uv.lock` was not changed.
+
+The same independent Astra High reviewer separately accepted the incremental
+boundary after source freeze: **161 passed in 82.57 seconds**, including workflow,
+legacy-candidate/BUY compatibility and 15 external adversarial cases, with eight
+fork warnings. After tightening the external probes' exact diagnostic assertions,
+their **15 cases passed in 2.63 seconds**; those are not added to the 161 count.
+Independent real-TTY/FakeSocket subprocess and no-TTY forged-stdin cases passed.
+Nine-file Ruff/format and diff checks passed; all nine source/test/harness hashes
+matched the frozen implementation. The reviewer reported no unresolved blocking
+finding in the increment, while expressly withholding Owner runtime authority
+and Broker-history authentication.
+
+The independently matched protected aggregate source digest is
+`df803a4706e869933905edb95581e66b7642f4acc8bc1f8ea94abb1d4a22f059`.
+`IBKR_PAPER_BUY_OWNER_WORKFLOW_V1.md` supplies concrete default, assessment,
+closure and separately authorized successor commands with that exact pin and
+the known conservative history interval. The earlier candidate audit and progress
+records below remain intact and do not independently authorize the increment.
+Changes remain uncommitted by the developer; no push, PR update, merge, install,
+real --execute invocation, real closure, Broker/TWS action or spending occurred.
+
+## Pre-send candidate independent review completed (2026-11-21)
+
+The separate Astra High reviewer accepted the final frozen candidate within its
+documented offline library scope, after the same-branch P2 causal-timing fixes.
+Independent validation: **178 passed in 10.54 seconds** (172 focused/core plus
+six external adversarial cases), four existing fork warnings, targeted Ruff and
+format checks and diff whitespace check passed. See
+`IBKR_PAPER_BUY_PRESEND_RESOLUTION_AUDIT.md` for exact reviewed hashes, findings,
+trust limits and activation blockers. Earlier pending-review statements below
+are chronological records superseded by this entry. No real Slot closure,
+successor execution integration, deployment or Owner runtime approval occurred.
+Candidate PR/CI delivery is recorded separately in the PR; baseline #78 CI is
+not reused as a candidate CI result.
+
+## Offline pre-send resolution candidate (2026-11-21)
+
+Developed on `feature/paper-buy-presend-resolution` in the separate temporary
+worktree, based on `6304758552ed675e48f466e1dad4dd2b5c478b89`. Added a narrow
+legacy V1 NOT_SENT/CONFLICT acquisition-failure verifier and offline candidate
+resolution API. It reuses StateStore and the original client lease, parses all
+retained wire framing, compares every allowed request against the pinned official
+SDK encoder, and replays Classic/Protobuf callback sources exactly. Missing or
+partial evidence, prepared/consumed approvals, any possible send, native evidence,
+order/fill activity, conflicting state and active ownership all block.
+
+Original historical Broker orders/executions sources require explicit Owner
+page-by-page adjudication with exact account, complete historical/all-client
+scope, continuous attempt coverage, complete page inventory and zero activity.
+The manifest is a human review transcription, not a claimed IBKR export format.
+The program does not authenticate arbitrary original reports: eligibility is
+explicitly UNDER_OWNER_HISTORY_REVIEW and broker_history_verified stays false.
+No current empty orders snapshot, hash or boolean becomes independent proof.
+If this manual adjudication boundary is unacceptable or the necessary historical
+evidence is unavailable, actual resolution remains BLOCKED. The original source,
+deployment and capture completeness must also be explicitly reviewed.
+
+Only after exact separate closure approval can the candidate append a terminal
+resolution and atomically release the original reservation once. Original header,
+entries and amounts remain preserved. A subsequent, separately approved identity
+claim is single-use in the same Slot, with a new session/key and approval nonce
+issued after closure; it grants no execution authority or cash admission. The old
+launcher exists gate is unchanged, and no new launcher or approval UI is enabled.
+No real Slot, lock, private Proposal/Evidence, Broker or TWS was accessed; no real
+resolution, --execute invocation, order, cancellation, deployment or retry occurred.
+
+Actual synthetic verification used Python 3.12.16, the committed uv.lock and
+official local SDK 1052.1. `uv sync --locked --offline` succeeded without spending.
+The first nested Seatbelt launch was denied before execution; the approved retry
+ran the same deny-network sandbox command. Every pytest command below ran through
+`tools/verify_ibkr_supervised_lifecycle.py`, which installs a socket-denying audit
+hook, inside `/usr/bin/sandbox-exec -f /private/tmp/alphaforge-paper-buy-offline.sb`:
+
+- Final focused + affected core: `tests/test_ibkr_paper_buy_presend.py`,
+  `tests/test_ibkr_paper_buy.py`, `tests/test_ibkr_paper_buy_financial.py`, and
+  `tests/test_ibkr_paper_buy_diagnostics.py`: **154 passed in 8.90 seconds**.
+  Four Python deprecation warnings report fork from a multithreaded process;
+  the four actual child-exit tests completed and verified pre/post-commit state.
+  Coverage includes 68 new Classic/Protobuf scenarios, concurrent resolvers,
+  one-time release, repeated/conflicting approval, source mutations, history
+  failures, active locks, and dangling native evidence blocking successor claims.
+- Affected pinned-SDK wire integration: `tests/test_ibkr_paper_buy_wire.py`:
+  **32 passed in 102.17 seconds**. This suite ran before the final narrow native
+  sidecar check, which is covered by the final focused suite above.
+- Whole-worktree Ruff check passed; Ruff format check reported **325 files
+  already formatted**. `git diff --check` passed. No full-suite or CI result is
+  asserted. Earlier 23/118/150-test intermediate runs also passed; the results
+  above describe final focused coverage rather than accumulating those counts.
+
+See `IBKR_PAPER_BUY_PRESEND_RESOLUTION_V1.md` for the closed transition grammar,
+manual evidence trust boundary, global Slot/claim semantics and external blockers.
+Independent Astra High review is being arranged separately; these implementer
+results do not assert independent acceptance or Owner approval. Changes remain
+uncommitted; no push, PR, merge or real-environment installation was performed by
+this development task. Zero spending and the existing Phase 1/BUY restrictions
+remain unchanged.
+
+##### Independent review timing remediation (2026-11-21)
+
+The independent reviewer identified P2: callback source equality and internal
+monotonic ordering did not prevent callback timestamps predating their wire
+packets. A synthetic probe with zero callback timestamps (except teardown) passed
+the prior candidate in both Classic and Protobuf form. The implementation now
+requires connectAck to follow acquisition of the complete handshake and every
+application callback to follow acquisition of its packet's final wire fragment,
+including callbacks captured before the expected summary-failure exception.
+Six new negative cases cover handshake, application and combined timestamp
+contradictions in both encodings. Under the same pinned-SDK/Seatbelt/socket-audit
+denial harness, focused plus affected core tests passed: **160 passed in 8.29
+seconds**, with the same four fork deprecation warnings. Whole-worktree Ruff
+lint/format (325 files) and diff whitespace checks passed. The unchanged wire
+suite was not rerun for this bounded offline replay change. Independent P2
+reverification and the separate recovery-evidence review remain pending; no
+independent acceptance is claimed.
+
+The coordinating agent separately verified baseline main commit
+`6304758552ed675e48f466e1dad4dd2b5c478b89` and post-merge #78 push CI
+[run 44895125225](https://github.com/liltonyli/AlphaForge/actions/runs/44895125225):
+success, both jobs passed. This is the baseline's CI result, not candidate B's CI
+or any runtime/deployment approval. No real Slot or Broker was accessed by this
+development/remediation work.
+
+The same independent P2 review also reproduced a server handshake appearing
+before API hello and initialization callbacks delayed past subsequent requests.
+The final fix now enforces the complete source control-flow order: API hello
+completion, entire handshake, startApi begin/completion, connectAck; initialized
+account and next-ID callbacks before account-summary request begin; and subsequent
+callbacks after market-data request completion. Per-packet receive-time lower
+bounds remain, including on the expected failing callback; negative wire
+monotonic timestamps reject. The first test variants moved only one fragment of
+a fragmented packet, so two and then four new negative cases rejected earlier
+with `presend_frame_bound` rather than the intended temporal diagnostic. Corrected
+fixtures now move each entire fragmented packet while preserving valid framing
+and increasing acquisition clocks. No production relaxation was made for them.
+
+Final focused plus affected core verification: **172 passed in 9.90 seconds**,
+with the same four fork deprecation warnings, under the same pinned-SDK and dual
+network-denial harness. This includes 86 candidate tests and 86 existing core
+tests. Ruff lint/format (325 files) and whitespace checks passed. The unchanged
+32-test wire result above remains the affected integration evidence; no redundant
+wire rerun is asserted. Final source/tests are frozen for independent review;
+the same reviewer has not yet issued final acceptance. Recovery SDK requirements
+were not expanded: reconstruction of a fabricated resolution with arbitrary
+local Python and a fully rewritten journal/approval remains outside the explicitly
+documented trusted local Python boundary, as confirmed by the reviewer. This
+does not claim authenticated Broker history or enable a new issuer.
+
+## Paper BUY consent fix PR delivery (2026-11-21)
+
+Published PR #78: https://github.com/liltonyli/AlphaForge/pull/78 from
+fix/paper-buy-consent-diagnostics to main. The reviewed/tested implementation
+commit is aa397455c2f94e2d1901aae8b250a2f9e4d9c52f. This follow-up changes only this
+progress record; the five independent-review fingerprints and protected source
+digest remain unchanged. Initial GitHub workflow/status connector reads for that
+commit returned empty lists, so no remote CI success is inferred. Subsequent
+remote status is reported on the PR and in the handoff, with its checked head.
+
+Final local acceptance: 118 focused pinned-SDK tests passed, zero skipped;
+425 affected generic regression tests passed with seven opt-in skips, and all
+seven skipped SDK cases passed separately. Ruff lint/format and whitespace passed.
+Canonical Slot/.lock hashes and mtimes, sidecar/native absence, and original
+workspace changes were preserved. No full local suite, deployment, new execution
+authorization or GitHub merge was performed. The existing Slot and missing cash
+evidence still block another BUY. See the diagnosis and independent review above.
+
+## Paper BUY targeted failure diagnosis and consent repair (2026-11-21)
+
+Created isolated branch fix/paper-buy-consent-diagnostics at merged baseline
+025cbb5. Preserved both historical Owner deployment and primary workspace edits.
+Read canonical bytes into memory only; no canonical SQLite open, lock acquisition,
+write, deletion, reset or rename. Slot and .lock now exist; WAL/SHM/rollback journal
+and native database/sidecars are absent. Schema, hash chain and checkpoint
+projection pass. Local state is NOT_SENT/CONFLICT, approval_consumed=false and
+broker_acknowledged=false, with full principal/fee reservations retained.
+
+Retained account-summary callbacks omit SettledCash. Offline projection reproduces
+buy_summary_end at AccountSummaryEnd. This confirms the recorded acquisition
+failure, not the exact cause of the earlier premises stop or every reported later
+invocation. The original 10-second premises deadline is confirmed in deployed
+code; missing timed transcripts leave timeout/mismatch/interruption unresolved.
+No send declaration/placeOrder/order acknowledgment is recorded. This is local
+evidence, not independent proof of Broker nonreceipt. Current existing-slot gate
+blocks further attempts. Source/Proposal/permissions/SDK/client-binding checks
+passed offline; the current lease snapshot showed no open process. No permission
+or future/global client availability is inferred.
+
+Changed only the premise input window to 60 seconds and added fixed, allowlisted
+failure stages/codes. Final 20-second order confirmation, approval/evidence expiry,
+Risk, cash, Kill Switch, idempotency, reservations and persistence remain intact.
+Missing cash still blocks; no retry, reconnect, extra approval or rearm is added.
+Candidate source digest is d36991086afde035873855fe5b1f8bf168b6692cf2f34b45aa5e4bbff7cca346.
+It is not deployed or accepted for a real connection. Full details and remaining
+Owner blockers: IBKR_PAPER_BUY_FAILURE_DIAGNOSIS.md.
+
+Independent gpt-6-astra/high delta review found no final blocking safety finding;
+actual scope, checks and fingerprints are in IBKR_PAPER_BUY_CONSENT_AUDIT.md.
+The initial exact-ValueError type check failed to classify ObservationError;
+fixed using isinstance with the same exact-string allowlist. Initial pinned
+selection: 110 passed/8 failed. The next run: 117 passed/1 failed, exposing only
+an incorrect new test expectation about durable approval consumption. Corrected
+the assertion to the unchanged engine's pre-declaration behavior; the reviewer
+confirmed that single test correction statically. Final pinned-SDK focused verification: 118 passed, zero skipped in 102.12s
+under OS/Python network denial. This includes all consent and state-preservation
+cases plus BUY financial/core/native-wire regression.
+
+Actual completed checks: locked offline uv sync installed 41 locked packages;
+first cache lacked pyarrow, then the existing complete cache succeeded with no
+lockfile change or download. New diagnostics tests passed 24 cases (also
+independently reproduced). Affected lease/terminal/persistence/reconciliation/
+admission/crash regression: 425 passed, 7 explicitly skipped, one existing
+third-party deprecation warning in 10.33s. The seven pinned-SDK cases were then
+run separately: 7 passed, zero skipped in 0.58s. SDK runs used macOS network denial
+plus Python socket denial; generic regression used Python socket denial. A nested
+sandbox launch initially failed before tests; reviewed execution of the same
+network-denied command succeeded. Ruff lint/format and diff whitespace passed.
+No full repository suite is claimed locally. Canonical bytes/mtime and sidecar
+absence were rechecked unchanged after testing.
+
+No execution CLI, Broker connection, order/cancellation, TWS modification, Live
+Trading, paid service or merge was performed. The spent Owner authorization is
+not renewed. V1 cannot retry while the Slot exists, and the upstream reason for
+missing SettledCash remains an external diagnosis blocker.
+
 # Progress
 
 ## PR #76 final main-base delivery preparation (2026-11-18)
@@ -10564,6 +10973,516 @@ inferred from local test results. The original pre-delivery uncommitted record
 above describes its earlier point in time. Fresh source/deployment review and
 separate Owner network approval remain required for real Paper API acceptance.
 
+#### Offline native cash diagnostics candidate (2026-11-21)
+
+Implemented a separate in-memory diagnostic analyzer on baseline
+`6304758552ed675e48f466e1dad4dd2b5c478b89` in the dedicated
+`fix/paper-buy-cash-evidence` worktree. It validates actual completed summary and
+startAPI request bytes, reconstructs the complete retained inbound framing, and
+reuses the pinned official quiet SDK decoder to compare all native callback
+sources and ordering with retained CallbackBridge captures. It separately reports
+missing required cash, USD/account/request/end conflicts and stale receipt times.
+No missing amount is filled or replaced. Reports always deny funding,
+authentication and execution authority; no CashObservation or grant is produced.
+
+The library opens no evidence path, canonical Slot, database, lease, transport or
+client. No CLI or new network profile was added. Existing BUY runtime, financial
+policy, approval, reservation, Kill Switch and unknown-send behavior are unchanged.
+The development agent used only fictional synthetic records and did not access
+real Proposal/Evidence/Slot files, connect to a broker, run an execution launcher,
+change TWS settings, send orders or spend money. Historical native evidence work
+by the coordinating investigator is separate and is not claimed as this agent's
+verification. Missing SettledCash remains an unresolved acquisition blocker;
+`DIAGNOSTIC_READY` never means the funds issue is repaired, and the upstream cause
+remains `UPSTREAM_INDETERMINATE`.
+
+`IBKR_PAPER_BUY_CASH_DIAGNOSTICS.md` specifies the evidence/provenance boundary and
+a minimum proposed future one-shot summary-only read-only investigation. That
+plan is not implemented or authorized, does not widen an existing profile, and
+cannot retire/rearm the historical BUY Slot or reuse spent consent. Official
+account-updates documentation was read on this date; it does not establish an
+alternative value equivalent to the required SettledCash observation.
+
+Actual verification used the existing pinned local 1052.1 SDK in isolated Python,
+OS `sandbox-exec` network denial and the verifier's Python socket audit denial:
+
+- Initial focused diagnostic matrix: **43 passed in 0.23 seconds**.
+- Focused plus affected financial/BUY/native-wire matrix:
+  **137 passed in 102.42 seconds**. This ran the initial 43 diagnostic cases plus
+  `test_ibkr_paper_buy_financial.py`, `test_ibkr_paper_buy.py` and
+  `test_ibkr_paper_buy_wire.py`.
+- After final local hardening of complete-ingress callback time, handshake timing
+  and outgoing message-ID correspondence, the complete diagnostic file reran:
+  **46 passed in 0.23 seconds**. The added cases reject an order message disguised
+  by a read-only operation label and forged packet timing. Existing BUY code did
+  not change; its prior matrix was not repeated for this isolated delta.
+- Ordinary affected CallbackBridge/bootstrap/wire/diagnostics tests ran separately
+  without SDK preloading, still with OS and Python socket denial:
+  **237 passed in 0.62 seconds**, one existing exchange_calendars/NumPy timedelta
+  deprecation warning.
+
+The first attempt to nest `sandbox-exec` inside the managed sandbox was denied by
+macOS before tests started. The same bounded synthetic command was then run under
+the approved outer tool execution with the explicit deny-network profile; no
+network-permitting fallback was used. No full-suite, CI, real-broker success or
+independent collaborator acceptance is implied. Independent review is pending.
+No commit, push, PR, merge, installation or real deployment was performed.
+Final whole-worktree Ruff lint passed; format check reported **324 files already
+formatted**. `git diff --check` passed. Only the new analyzer, its synthetic test
+file, the new diagnostic contract document and this progress log changed.
+
+#### Coordinating historical cash investigation and baseline verification (2026-11-21)
+
+The coordinating investigator, separately from the synthetic-only development
+agent, completed read-only inspection of an in-memory image of the historical
+Slot. Schema, journal hash-chain and checkpoint-projection checks passed. Original
+private-file hashes and modification times matched the pre-inspection baseline
+afterward. No canonical database recovery/lock-write path, broker connection,
+execution launcher or Slot modification was used.
+
+The actual retained summary request was **71 bytes**, completed **71/71**, and
+matched official `createAccountSummaryRequestProto` plus framing byte for byte:
+request ID 9001, group All, and exactly the four required tags including
+SettledCash. With negotiated server 226, all **21 inbound frames** reconstructed
+(one handshake and 20 application frames), leaving no incomplete frame. Pinned
+SDK decoding produced **40 application callbacks**, byte-identical in source,
+packet identity and name to the retained application callbacks; only the two
+local connect/close notifications were outside this application-stream comparison.
+
+The three raw account-summary values were AvailableFunds, BuyingPower and
+TotalCashValue, with matching request/account/USD. No alternative prefix/currency
+contained the absent field; no SettledCash bytes appeared anywhere in the retained
+inbound stream. The only SummaryEnd was the last application packet. Thus the
+retained request/SDK/callback path did not lose SettledCash: the field was already
+absent in the retained raw response. Its upstream cause is still indeterminate;
+no account-type or TWS-bug conclusion is warranted.
+
+The offline analyzer returned DIAGNOSTIC_READY with REQUIRED_CASH_MISSING,
+EVIDENCE_STALE_OR_FUTURE and BROKER_ERROR_OBSERVED. The retained error-callback
+codes 2104/2106/2158 were informational notifications, not an established cause of
+the missing field. Analysis start/end bindings used the original Slot creation
+time and an enclosing interval derived from earliest retained monotonic time and
+last callback time. Those forensic bounds are not an exact recovered original
+acquisition-start claim and cannot establish current financial freshness.
+
+The coordinator also verified main/PR #78 at baseline
+`6304758552ed675e48f466e1dad4dd2b5c478b89`. The post-merge push
+[CI run 44895125225](https://github.com/liltonyli/AlphaForge/actions/runs/44895125225)
+was completed/success, with both jobs passing. This is baseline CI, not CI for the
+uncommitted diagnostic candidate. Independent cash-diagnostics review has started;
+no review acceptance or deployment authorization is inferred.
+
+#### Cash diagnostic directed-review expiry correction (2026-11-21)
+
+Independent review found one P2 boundary inconsistency: the diagnostic accepted
+an acquisition-start age of exactly sixty seconds, while the existing financial
+contract requires strictly less than sixty seconds. This did not grant authority
+(the diagnostic properties remained fixed false), but its observation label did
+not match the documented financial expiry. The analyzer now uses the same strict
+`age < 60` condition. New synthetic cases cover 59.999999, 60 and 60.000001 seconds;
+only the first retains CASH_FIELDS_OBSERVED_ONLY and the latter two report stale
+receipt evidence.
+
+Actual verification after this correction: the complete pinned-SDK focused file
+passed **49 tests in 0.24 seconds**, under OS deny-network and Python socket audit
+denial. Whole-worktree Ruff lint passed; Ruff format check reported **324 files
+already formatted**. The unchanged BUY runtime and its earlier affected wire
+matrix were not rerun for this local diagnostic comparison change. Final directed
+review acceptance remains pending; this entry records remediation, not acceptance,
+deployment or permission for any real acquisition or order.
+
+##### Cash diagnostics independent review and delivery preparation (2026-11-21)
+
+A separate gpt-6-astra/high thread accepted the final limited offline boundary
+after P2 remediation: independent focused 49 passed and independent adversarial
+11 passed, under OS/Python network denial. Exact scope and final three artifact
+fingerprints are recorded in IBKR_PAPER_BUY_CASH_DIAGNOSTICS_AUDIT.md and were
+rechecked by the coordinating agent. This does not authenticate upstream cash
+or authorize a real connection. The implementation is independent of Module B;
+no cross-PR runtime dependency is introduced. PR/HEAD and candidate CI status
+will be recorded in the PR handoff after publication, not inferred from baseline
+CI. The actual Slot, lock, configuration, original deployment, primary worktree
+edits, Dashboard worktrees and stashes remain preserved.
+
+#### Default-disabled cash read-only entry increment (2026-11-21)
+
+This increment continues the original cash-evidence branch from
+`4a667f599cbd925d9c94d735c43d52b277abeff1` / PR #79. The earlier offline-only
+implementation and its audit are retained as history; their no-CLI/no-acquisition
+statements describe that earlier scope. The new candidate adds an independently
+gated, default-disabled runtime and launcher. Earlier technical acceptance does
+not cover this increment or authorize a real connection. The current contract
+and future Owner-command template are appended to
+`IBKR_PAPER_BUY_CASH_DIAGNOSTICS.md`; the coordinator will bind its final concrete
+source fingerprint after incremental review.
+
+The entry reuses the existing pinned SDK, owned wire transport/decoder,
+OperatorTerminal, LocalClientLease and PrivateEvidence. Only API hello/startApi,
+one exact four-tag reqAccountSummary and its corresponding cancellation can be
+sent. Official outgoing protobuf bytes, message IDs and the three-frame bound are
+checked; no order, automatic-binding, quote, positions, ledger/account-updates,
+retry, reconnect or fallback request is available. The actual retained acquisition
+is passed to the existing offline analyzer, with exact runtime UTC/monotonic start
+and end and separate collection, cancel, transport, cleanup, fields and receipt-age
+conclusions. No executable CashObservation, grant or financial authority is added.
+
+Default/describe does not stage/import the broker SDK, use TTY/network, acquire a
+lease or write evidence. Explicit observe takes a fresh hidden Paper-account input
+and a separately fresh scope-digest phrase. Client/session and evidence destination
+are automatic. The fixed independent OS-home CashReadOnlyV1 destination rejects
+symlink ancestors and resolved PaperBuyV1 paths; production has no evidence-root,
+fake-transport, approval or environment bypass option. All injected approval and
+transport replacements exist solely in synthetic test processes.
+
+During design review the coordinator noted that historical BUY may have used a
+different TWS API-write setting. The new standalone closed read profile therefore
+records UNCHANGED_NOT_READBACK and requires no TWS setting toggle. It neither reads
+back nor changes API-write/automatic-binding settings. Exact outgoing frames and
+positive client identity, plus attempts to invoke forbidden SDK methods while the
+connection is open, verify the software's bounded read-only behavior. All existing
+activation gates are untouched. Port/account syntax/callback equality remain
+supporting checks rather than independent Paper authentication; the Owner's current
+Paper identity and readiness inspection remains an explicit fresh attestation.
+
+Review preparation also hardened cleanup: overall cleanup requires cancel-write
+completion and confirmed transport fencing, not just a close flag. Physical-close
+failure/unmatched counts, an unjoined reader, queued packet or partial frame prevent
+cleanup confirmation and retain the local lease in that process. A synthetic first
+close failure followed by a later successful close still preserves the failure and
+retains ownership. Constructor failure occurs before any transport is opened.
+Cancellation blocked by source/clock/identity failure is reported, never bypassed.
+Consent and acquisition KeyboardInterrupt stop without success or retry.
+
+Actual verification used synthetic accounts, amounts and packets only. No real
+Broker connection, real Slot/Proposal/Evidence access, historical deployment,
+execution launcher, TWS setting change or paid service was used. The real observe
+entry was never activated: full-entry tests substitute transport and TTY only in
+a test harness, inside both OS deny-network sandbox and Python socket audit denial.
+
+- Final focused matrix: **126 passed in 11.16 seconds**, covering the new
+  SDK-independent CLI/config file, full native runtime/entry tests and the existing
+  49-case offline diagnostic suite. Ten tests launch a new isolated Python process
+  through the actual launcher main chain (source fingerprint, account input, pinned
+  SDK staging, private evidence and real run_once), without mocking run_once. They
+  cover complete and missing-field acquisition, explicit/default SDK selection,
+  consent denial/timeout/interruption, initial account interruption, wrong source,
+  missing SDK and a synthetic ancestor alias toward a synthetic historical path.
+- Full runtime fault coverage includes short fragmented I/O, informational/fatal
+  errors, wrong identity/request/currency, duplicates/negative fields, missing end,
+  preloaded/late/out-of-scope packets, partial query/cancel writes, source/clock and
+  lease/generation changes, disconnect/physical-close/reader/half-frame/queued-tail
+  faults and acquisition interruption. Eight additional cases attempt forbidden
+  SDK methods while connected, including placeOrder and reqAutoOpenOrders, and
+  verify no forbidden frame reaches FakeSocket.
+- Separately, SDK-independent CLI plus existing callback/bootstrap/wire/runtime/
+  lease/activation-gate regressions ran without SDK preloading: **351 passed in
+  3.76 seconds**, with the existing exchange_calendars/NumPy warning and the
+  existing multithreaded-fork test warning. These ordinary CLI checks also run in
+  normal CI without a pinned-SDK fixture; they are not all skipped SDK tests.
+- Initial new-test iterations exposed two test assumptions about official generated
+  names: CancelAccountSummary (not CancelAccountSummaryRequest) and its request's
+  `group` field (not groupName). They produced 10 failures / 18 passes, then
+  10 failures / 104 passes. The assertions were corrected against official source;
+  product query encoding was already correct. A later intermediate matrix passed
+  118 tests before the final eight connected-method denial cases were added.
+- Final whole-worktree Ruff lint passed; Ruff format check reported **330 files
+  already formatted**. `git diff --check` passed. No full repository test, new CI,
+  real-broker response or independent final acceptance is claimed here.
+
+Source and tests are frozen for independent incremental review. No commit, push,
+PR mutation, merge, installation or deployment was performed by the development
+agent. Missing SettledCash's upstream cause remains unresolved. The new entry is
+implemented but cannot make the old BUY state reusable or authorize another BUY.
+
+#### Incremental review P3 corrections: exact CLI grammar and I/O wording (2026-11-21)
+
+Independent incremental review identified two P3 issues, with no higher-severity
+finding reported for this review round. The first was argparse's default option
+abbreviation: `--approve <64-character value>` could be parsed as the source-digest
+option, and `--obs` as observe. This did not bypass fresh controlling-terminal
+consent or grant execution authority, but it contradicted the documented exact
+CLI grammar. The launcher now sets `allow_abbrev=False`. Two new isolated-process
+cases verify that both abbreviations reject with exit code 2, before SDK, terminal,
+network, lease or evidence access.
+
+The second finding corrected an overbroad description of I/O guards. Source,
+lease and UTC/monotonic authorization checks apply to socket creation, connect and
+outbound writes. The existing receive path checks lease and monotonic deadline;
+it does not invoke the activation's source/UTC guard at every read. Final reporting
+rechecks source/binding, and disconnect intentionally remains unconditional with
+respect to fresh authorization so failure/expiry cannot block cleanup. The current
+design and run_once docstring now state this precisely. No shared transport or
+runtime behavior was changed for this wording correction.
+
+Actual targeted verification after remediation: **19 SDK-independent CLI/config
+tests passed in 1.81 seconds**, under OS deny-network and Python socket audit
+denial, with one existing exchange_calendars/NumPy warning. Ruff lint and format
+checks passed for all three touched Python files; `git diff --check` passed. The
+prior full native/FakeSocket matrix was not repeated for this parser-only behavior
+change and documentation delta. Final independent follow-up acceptance remains
+pending; the coordinator will request closure in the same review thread. No real
+broker invocation, commit, push, PR change, merge or deployment was performed.
+
+The same independent Astra High thread subsequently closed both P3 findings:
+19 targeted tests passed in 1.34 seconds; no unresolved finding remained in the
+incremental scope. Its earlier 126-test matrix and ten independent adversarial
+cases remain separate actual evidence. Source/test fingerprints are recorded in
+`IBKR_PAPER_BUY_CASH_DIAGNOSTICS_AUDIT.md`. The coordinator filled the exact
+reviewed source fingerprint into the Owner commands and checked the default
+describe command, which reported no Broker connection or authority. The entry is
+implemented and software-tested; real cash remains unverified. New PR HEAD/CI
+results are recorded in PR #79, never inferred from its previous successful run.
+
+### Bounded Account Updates diagnostic development (2026-11-23 UTC)
+
+Added an explicit `--account-updates` selection to the default-off cash read-only
+launcher. The existing summary mode remains the default. The new diagnostic
+reuses source-bound controlling-terminal consent, the generated client lease,
+pinned SDK, private evidence and physical cleanup; it sends only one exact
+single-account subscribe and unsubscribe. The separate unsubscribe write receipt
+is never represented as a broker acknowledgment. All four documented account /
+portfolio / time / initial-download callbacks and native counterparts are
+retained and replayed. No fallback, retry, BUY/Slot operation, TWS change, SDK
+upgrade, paid service or real broker request was performed by this development.
+
+The analyzer reports readiness/reset absence or conflict, missing/repeated
+completion, callback/account/window conflicts and settlement key/currency,
+BASE/segment/ledger variants. Future dates and raw settlement text are not
+interpreted or converted to current settled cash. Every result continues to deny
+funding, authentication and execution; the actual missing summary SettledCash
+remains unresolved. See `IBKR_ACCOUNT_UPDATES_DIAGNOSTIC.md` for the official
+basis, interpretation limits and future observation boundary. The coordinating
+investigator's separately retained evidence analysis is not claimed as a
+synthetic development observation.
+
+Actual final delta verification: **147 passed in 14.40 seconds** using
+`tools/verify_ibkr_account_updates.py`, existing SDK 1052.1, Python 3.12.16 and
+protobuf 7.36.2. The matrix includes new Account Updates cases, affected cash
+analyzer/runner regressions, and actual launcher calls in fresh isolated test
+processes. It covers subscribe/unsubscribe exact bytes, partial/missing cleanup,
+all account callbacks including portfolio, future-only settlement text,
+readiness/end/currency/segment/prefix conflicts, replay tampering, offline default,
+new source-bound TTY profile, isolated evidence destination and refused consent.
+All broker bytes and accounts were synthetic. OS `sandbox-exec` denied network
+and access to the real AlphaForge private-state directory; an independent Python
+socket audit hook denied sockets. Temporary leases/evidence were test-only.
+The initial attempt to nest sandbox-exec inside the managed sandbox was denied
+before execution; the same explicit deny-network/private-state command then ran
+through approved outer tool execution. No network-permitting fallback was used.
+
+An independent incremental reviewer found that rejecting a direct inactive
+protobuf helper call did not taint the session if its exception was caught. The
+helper now uses the existing fail-closed `_deny` semantics, and the final matrix
+includes a regression proving no subscribe can follow that caught denial.
+Independent final review is still pending; this milestone claims no acceptance.
+Whole-checkout Ruff lint passed, Ruff format check reported **346 files already
+formatted**, and `git diff --check` passed. No full-suite/CI/broker success is
+claimed, and no commit, PR, merge or real deployment was performed. Work is in an
+isolated candidate checkout; original user modifications and historical evidence
+were not changed.
+
+
+## Frozen Account Updates diagnostic independently accepted (2026-11-22 America/Los_Angeles)
+
+Local uncommitted candidate `/private/tmp/alphaforge-account-updates-dev` on base
+`41330d84414059107dd3b4c1260ade495a7dd09c` is ready only for a separately authorized
+bounded diagnostic observation. Source pin:
+`f1e82907679e2f5e57dcf88738ef23d08fc864045a73399585c4ba295b142b4c`. Default remains offline and mode-specific source/TTY scope is required.
+The existing account input handles identity; no new config or Proposal is needed.
+
+Developer final synthetic matrix: 147 passed in 14.40s. Independent Astra High
+final frozen matrix: 147 passed in 14.82s plus 15 independent adversarial cases in
+1.41s. The independently reproduced P3 inactive protobuf helper fail-closed issue
+was fixed using existing _deny and both regressions passed. No open finding remains
+in this incremental software review. Ruff lint/format and diff checks passed.
+No full-project audit, full local suite, remote CI or real-run success is claimed.
+Both fresh process describe modes report no network/broker/funding/execution
+permission and the reviewed source pin. All installed dependency versions match
+uv.lock; dependency/config files and fixed SDK are unchanged.
+
+Read-only retained-stream replay independently confirms the exact four-tag request,
+three USD response fields and SummaryEnd with missing SettledCash. Original files
+retain matching hashes, inode, modification time and permissions. No real BUY Slot,
+Broker/TWS/action entry or credential access occurred. Existing source/deployments,
+user modifications, worktrees, Dashboard and stashes were preserved.
+See candidate docs/IBKR_CASH_OMISSION_REPLAY_20261122.md,
+docs/IBKR_ACCOUNT_UPDATES_DIAGNOSTIC.md (filled display-only command), and
+docs/IBKR_ACCOUNT_UPDATES_DIAGNOSTIC_AUDIT.md. Previous real-run authority is spent;
+new observation is not authorized by this review, and root cause/cash remain unknown.
+
+
+## Account Updates GitHub delivery preparation (2026-11-22 America/Los_Angeles)
+
+Remote main was fetched and verified as 41330d84414059107dd3b4c1260ade495a7dd09c.
+Created independent feature/paper-account-updates-diagnostics from that base.
+All eight reviewed production/test/tool files match the independent Astra High
+fingerprints; aggregate source remains
+`f1e82907679e2f5e57dcf88738ef23d08fc864045a73399585c4ba295b142b4c`.
+Only module source, synthetic tests and redacted documentation are selected.
+No .env, raw evidence, SDK, Slot, private configuration or temporary artifact is
+read or included for delivery. Prior development and independent review records
+are retained; no squash/rebase or existing workspace/stash modification is needed.
+Pre-commit Ruff/diff checks run for this delivery; existing exact-source local
+147-test and independent 147+15-test evidence is reused without a full local suite.
+New final-HEAD GitHub CI must be checked after push; no CI result is claimed here.
+No real observation, Broker/TWS/BUY/Slot action, deployment or merge is authorized.
+
+
+## Account Updates retained failure isolated offline (2026-11-22 America/Los_Angeles)
+
+Started a separate repair branch `fix/account-updates-ingress-cleanup` from deployed
+merged PR81 commit `bd2ef5ae1748ac4ea4345c5d83fc4136dc873e65`. Preserved existing
+workspaces, merged history, prior review artifacts and uncommitted Owner changes.
+The previous real observation authorization is spent; no Broker request is made.
+
+Read-only ps/lsof found TWS PID 31646 listening on 7497, no client connection and no
+collection Python process. This current snapshot does not prove run-end cleanup.
+Original intent/approval/raw/result were selected by profile/source/deployment/
+scope/session/time bindings, not modification time. Canonical hashes and original
+file SHA256/inode/mtime/mode/size agree before and after read-only inspection.
+
+Fixed-SDK replay under OS/Python network denial confirms 6185 acquired bytes, 120
+complete frames including handshake, 119 application frames and only 38 retained
+application-frame callback pairs. That retained prefix matches exactly; 81 acquired
+application frames have no saved decoder callbacks. Whole-stream replay reproduces
+EVIDENCE_REJECTED/NATIVE_EVIDENCE_INVALID via callback_mismatch. No incomplete frame
+suffix exists in retained raw bytes; runtime queue/buffer completeness still fails.
+Subscribe completed; unsubscribe has no write record; two physical closes succeeded.
+missing_tags=[] does not establish fields, and transport_fenced=false does not imply
+a still-open socket. The byte queue ceiling was not reached.
+
+Actual FIRST failure remains INDETERMINATE: generic queue rejection lacks subtype,
+occupancy and failure timing. Separate Astra High review agrees with that limit.
+Astra High development has reproduced a deterministic synthetic burst failure in
+the 64-message fail-fast queue (pre-fix 17 passed/1 failed); a bounded backpressure
+repair and independent cleanup stages are in progress. No final review acceptance,
+repair test success or real behavior validation is claimed at this milestone.
+See docs/IBKR_ACCOUNT_UPDATES_RECEIVE_FAILURE.md for redacted evidence and limits.
+
+
+## Account Updates bounded receive repair independently accepted (2026-11-22 America/Los_Angeles)
+
+Astra High development and a separate Astra High incremental review completed the
+frozen eight-file receive/cleanup delta on merged PR81. The 64-message/262144-byte
+queue now applies deadline-limited backpressure without dropping native evidence;
+one already acquired bounded frame is retained while waiting. Source/session/
+deadline checks remain enforced after wakeup. Physical close, Reader join and
+residual checks execute independently after failures. Raw/result/CLI separately
+report socket_fenced, reader_joined, native_close_seen and residual_ingress;
+conservative composite cleanup and existing request/financial permissions remain.
+
+Developer fixed-SDK/FakeSocket verification: 187 affected tests passed/18.27s,
+20 bootstrap/1.532s, 30 generic wire/2.356s. Independent frozen verification:
+202 passed/18.89s (187 affected+3 I/O ordering+12 independent adversarial),
+20 bootstrap/1.427s, 30 generic wire/2.389s. Ruff lint, 349-file format and diff checks
+passed. The independent review has no unresolved finding; its reported bootstrap
+verifier private-lock compatibility issue was fixed before the frozen execution.
+See docs/IBKR_ACCOUNT_UPDATES_RECEIVE_REVIEW.md for the unchanged review and hashes.
+
+All tests used OS/Python network denial. The developer corrected its initial
+private-state protection description: its profile denied a different .local/share
+path, not the real macOS Application Support root. The final independent runs
+denied both roots plus .env/credentials. This protection is not attributed to the
+earlier development executions. No private state was used as a test fixture.
+
+Delivery rechecked all eight frozen fingerprints and reused Python 3.12.16,
+protobuf 7.36.2 and 40 installed dependency versions matching uv.lock (Windows-only
+colorama absent on macOS). New source inventory:
+`ae0b910d6e0074485b388b562653b68cb84485222fe9baf29b19281a88df1230`.
+No dependency/SDK/lock/deployment changes, spending or real Broker requests.
+Historical FIRST remains INDETERMINATE; this synthetic defect repair is not proof
+of the historical first fault or successful repaired real behavior. Original
+intent/approval/raw/result and merged/audit history remain intact. PR submission
+and exact-final-HEAD CI remain pending at this pre-commit milestone; no Merge.
+
+## Paper Functional Acceptance V1 implementation (2026-11-23 UTC)
+
+Developed in an isolated checkout of main `759ffda`, preserving the original
+workspace's modified/untracked Owner documents. The explicitly authorized scope
+is offline Paper-only software work; no real Broker connection/order, TWS change,
+Canonical Slot closure/change, real client lease, spending or merge was performed.
+
+The default-off `paper-functional-acceptance-v1` selector extends the existing
+BUY/Risk/Stop/official SDK/SQLite/native-evidence pipeline and canonical successor
+workflow. It requires exact SPY conId 756733, one-share BUY LMT/DAY, XNYS RTH,
+positive native USD AvailableFunds and TotalCashValue, positive fee reserve,
+complete empty positions/open-orders observations, the USD 2,000 ceiling and
+fresh exact controlling-TTY approvals. It does not synthesize SettledCash or
+amplify capacity using BuyingPower. Functional review/recovery/launcher results
+explicitly retain settlement/financing NOT_VERIFIED and strict_contract_pass=false.
+The strict default profile's header/review shape, native tags and requirements
+remain unchanged. Both paths retain no-retry/no-resend behavior and reservations
+for unknown outcomes. An old occupied Slot cannot be bypassed using this profile.
+
+Actual developer verification so far: Python 3.12.16 with `uv sync --locked`;
+62 existing pure financial/Slot tests passed; expanded ordinary pytest selection
+118 passed / 14 expected pinned-SDK skips; the socket-audit-denying pinned-SDK
+functional matrix passed all 46 tests. The actual launcher PTY subprocess matrix
+(strict/functional, success/final interruption) passed all 4 tests in 29.26s.
+Initial PTY execution was blocked by filesystem sandbox /dev/tty EPERM; the
+successful rerun used approved filesystem escalation with socket audit denial,
+FakeSocket and synthetic temporary state still enforced. No real-terminal Owner
+consent was inferred from the test harness. Synthetic RTH time is substituted for
+runtime scenarios; separate tests exercise actual XNYS holidays, early closes,
+DST and close boundaries with explicit timestamps. Ruff lint and 354-file format
+checks passed including the independent test file. The affected pinned-SDK
+wire/presend/workflow regression completed with 158 passed in 194.38s (including
+the four PTY cases); eight existing fork-in-threaded-process deprecation warnings
+were emitted, with no failure. The expanded inert-launcher selector check passed
+separately. NumPy/exchange-calendars deprecation warnings in pure/calendar tests
+are also retained rather than represented as clean external runtime evidence.
+Independent incremental review remains pending at this milestone.
+
+The candidate source inventory is
+`95866b6001c42b69d8c99f3b62db6768ebf9e860d25be17fa276cb5d231fc9f1`.
+See docs/IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md for native-field source semantics,
+future separately authorized source-pinned Owner entry, and present blockers.
+No actual Broker history originals were supplied; #80's historical interval is
+attributed to its existing documentation, not a new private Slot inspection.
+Real process/lease eligibility, offline Owner closure and new independent
+network/order authorization remain absent. No strict financial contract pass or
+real native fill/funding evidence is claimed by these synthetic results.
+
+## Paper Functional Acceptance V1 independent increment verified (2026-11-23 UTC)
+
+The separate Astra incremental review completed without a confirmed blocking
+implementation finding. It made no production edits. Its combined run under
+macOS OS network denial and process-wide Python socket audit denial passed
+103 tests in 102.49s: 53 independent adversarial cases, 46 functional cases and
+4 actual-launcher synthetic PTY cases. The final expanded inert-selector test
+also passed independently (1 test, 0.06s). Independent coverage includes RTH
+closure before the first physical send and after exactly one byte, retained
+unknown reservations, no retry, profile/claim tamper rejection, native field
+scope/amount errors and unchanged strict behavior. Ruff and diff checks passed.
+See docs/IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_AUDIT.md for exact commands, reviewed
+file hashes, warning details and bounded review conclusions.
+
+The independently recomputed source inventory remains
+`95866b6001c42b69d8c99f3b62db6768ebf9e860d25be17fa276cb5d231fc9f1`.
+This acceptance applies only to the reviewed offline software increment.
+Actual Broker history originals, real process/lease eligibility, Owner pre-send
+closure approval and new independent connection/order authorization remain
+unresolved. Settlement and financing remain NOT_VERIFIED; no strict financial
+contract pass, live applicability, real fill or actual funding proof is claimed.
+No real Canonical Slot or TWS setting was changed, no order was submitted, no
+service was purchased and no GitHub merge occurred. Publication and exact-HEAD
+CI remain for the parent delivery step.
+
+## Paper Functional Acceptance V1 PR delivery (2026-11-23 UTC)
+
+Published [PR #83](https://github.com/liltonyli/AlphaForge/pull/83) from the
+independently audited implementation commit
+`1e8f508cbf5b70adaf44c638dcd86b9773da69c5`, based on main `759ffda`.
+This delivery record changes documentation only; the reviewed source inventory
+and all twelve recorded audit-artifact fingerprints still match. Original
+workspace document hashes, modified/untracked status and five stashes were
+rechecked unchanged. The isolated implementation checkout was clean at commit.
+
+Remote CI was queued at publication. Exact final-HEAD results are tracked in the
+PR body and linked Actions run; no remote success is inferred from local tests.
+The PR remains open and unmerged. All real history, closure, deployment and
+fresh Broker connection/order authorization blockers above remain unresolved.
+
 ## 2026-11-19 — Dashboard V0.2 isolated read-only implementation
 
 - Independently fetched and verified origin/main at
@@ -10784,3 +11703,29 @@ inside the holdings table. The Dashboard backend regression passed 100 tests
 with 13 upstream deprecation warnings after the loopback bind was permitted.
 Offline source and lock guards, Git whitespace checks, and all 147 protected
 source inventory entries passed. Real IBKR data integration remains unverified.
+
+## Dashboard V0.2 pinned-main local integration (2026-11-24)
+
+Fetched and verified main `f49f53b8baff704a7cba732a1c14200580175ed7`, unchanged
+from the previously observed target. Locally merged it into the audited Dashboard
+HEAD `27174ead11d94f105dab83f016a1b0970ef54c40`, retaining all prior history.
+Only this progress document conflicted; main's entire text and every Dashboard
+insertion were preserved. No financial-core conflict or feature-side protected
+source change occurred. Main contributes 14 added and 7 modified protected files,
+zero deletions; all 161 current files exactly match its pinned tree.
+
+Historical 147-file manifests remain unchanged. The guard now separates historical
+Git-blob/hash evidence from pinned-current-main working/index comparisons and
+executes no financial-core functions. Eight synthetic Git regressions cover its
+boundaries. Full Dashboard backend: 108 passed, 13 upstream deprecation warnings;
+frontend: 25 passed; no failures or skips in final runs. Typechecks, production
+build, offline guards, repository Ruff lint/format and whitespace checks passed.
+The first backend attempt had 33 sandbox loopback-bind setup errors; permitted
+reruns passed. Runtime Dashboard sources, USD formatting and exact disclosures
+remain unchanged. Research remains UNAVAILABLE; Trading remains read-only.
+
+GO for local PR preparation against this pinned main. Full repository CI remains
+pending future GitHub delivery. No push/PR/GitHub merge, real Broker/private-state
+access, orders or spending occurred. This integration does not add execution or
+deployment approval. See [integration evidence](../dashboard/docs/MAIN_INTEGRATION.md)
+for exact commands, inventory delta, reconciliation rationale and remaining limits.
