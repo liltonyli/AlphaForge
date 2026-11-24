@@ -278,3 +278,29 @@ def test_sell_manifest_only_admits_reviewed_delta(synthetic_repo: Path, monkeypa
     (synthetic_repo / "src/core.py").write_text("# unreviewed change\n")
     with pytest.raises(ValueError, match="Worktree mismatch"):
         guard.sell_inventory(synthetic_repo, baseline)
+
+
+def test_v11_requires_exact_source_digest_and_predecessor(tmp_path, monkeypatch):
+    previous = {
+        path: ("100644", "old")
+        for path in (
+            "src/alphaforge/ibkr/bootstrap.py",
+            "src/alphaforge/ibkr/paper_buy_runtime.py",
+            "src/alphaforge/ibkr/paper_sell.py",
+            "src/alphaforge/ibkr/paper_sell_runtime.py",
+            "tools/ibkr_paper_sell_once.py",
+        )
+    }
+    head = dict.fromkeys(previous, ("100644", "new"))
+    monkeypatch.setattr(guard, "git_inventory", lambda root, revision: head)
+    monkeypatch.setattr(
+        guard, "validate_integration", lambda root, expected: {"file": "unreviewed"}
+    )
+    with pytest.raises(ValueError, match="source digest"):
+        guard.sell_v11_inventory(tmp_path, previous)
+    head[next(iter(previous))] = ("100755", "new")
+    with pytest.raises(ValueError, match="file mode"):
+        guard.sell_v11_inventory(tmp_path, previous)
+    head["src/unreviewed.py"] = ("100644", "new")
+    with pytest.raises(ValueError, match="inventory delta"):
+        guard.sell_v11_inventory(tmp_path, previous)

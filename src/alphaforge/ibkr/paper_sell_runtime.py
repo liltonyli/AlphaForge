@@ -14,6 +14,8 @@ from time import monotonic_ns, sleep
 from alphaforge.backtesting.models import Side, decimal_math
 from alphaforge.ibkr import observations as o
 from alphaforge.ibkr.activation_io import OperatorTerminal, _private_directory
+from alphaforge.ibkr.bootstrap import bootstrap_fields
+from alphaforge.ibkr.callback_bridge import _encode
 from alphaforge.ibkr.paper_buy import OwnerApproval, RuntimeBinding, digest
 from alphaforge.ibkr.paper_buy_runtime import (
     _BuyActivation,
@@ -26,7 +28,15 @@ from alphaforge.ibkr.paper_buy_runtime import (
     _wait,
 )
 from alphaforge.ibkr.paper_functional_acceptance import require_rth, rth_close
-from alphaforge.ibkr.paper_sell import PREMISES, PROFILE, SellProposal, SellSlot, Snapshot, assess
+from alphaforge.ibkr.paper_sell import (
+    PREMISES,
+    PROFILE,
+    SellProposal,
+    SellSlot,
+    Snapshot,
+    assess,
+    refuse_unanchored_sell,
+)
 from alphaforge.ibkr.paper_sell_history import HISTORY, SPY, load_link, pinned_materials
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.paper.codec import dumps
@@ -57,6 +67,52 @@ class _SellCapture(_CaptureSession):
         self.last_status = None
         self.status_fills = {}
         self.last_position = Decimal(1)
+        self.expected_position_source = None
+
+    def _bootstrap_fields(self, name, source, cls):
+        if name == "positionProtoBuf" and not self.sent:
+            return bootstrap_fields(
+                name, source, cls, verify_missing_position_primary=self._verify_missing_primary
+            )
+        return super()._bootstrap_fields(name, source, cls)
+
+    def _verify_missing_primary(self, message):
+        from ibapi.decoder_utils import decodeContract
+
+        c = message.contract
+        # Scope the exception to the one observed stock representation. The common
+        # validator has already verified presence of account, cost and core fields.
+        o.require(
+            self.message_id == 261
+            and self.pending is None
+            and not self.positions
+            and "positions" not in self.ends
+            and message.account == self.proposal.account
+            and Decimal(message.position) == 1
+            and (c.conId, c.symbol, c.secType, c.currency, c.exchange)
+            == (SPY.con_id, SPY.symbol, SPY.security_type, SPY.currency, "ARCA")
+            and {field.name for field, _ in c.ListFields()}
+            <= {
+                "conId",
+                "symbol",
+                "secType",
+                "currency",
+                "exchange",
+                "strike",
+                "localSymbol",
+                "tradingClass",
+            }
+            and (not c.HasField("strike") or c.strike == 0)
+            and all(
+                not c.HasField(k) or getattr(c, k) == SPY.symbol
+                for k in ("localSymbol", "tradingClass")
+            ),
+            "sell_position_omission_scope",
+        )
+        contract = decodeContract(c)
+        o.require(contract.primaryExchange == "", "sell_position_sdk_default")
+        args = (message.account, contract, Decimal(message.position), message.avgCost)
+        self.expected_position_source = _encode((args, {}), 262144, native=True)
 
     def _status(self, status):
         o.require(status in o.STATUSES, "sell_unknown_status")
@@ -68,6 +124,15 @@ class _SellCapture(_CaptureSession):
     def _project(self, name, args):
         p = self.proposal
         if name == "position":
+            if self.expected_position_source is not None:
+                from ibapi.contract import Contract
+
+                o.require(
+                    type(args[1]) is Contract
+                    and self.captures[-1].source == self.expected_position_source,
+                    "sell_position_sdk_correspondence",
+                )
+                self.expected_position_source = None
             account, c, quantity, cost = args
             _spy(c)
             o.require(
@@ -235,6 +300,12 @@ class _SellBoundary(_BuyBoundary):
             )
         o.require((code - 200 if code > 200 else code) in supported, "sell_unrecognized_packet")
         super().decode(packet)
+        if code in (261, 262):
+            name = "position" if code == 261 else "positionEnd"
+            o.require(
+                [c.name for c in self.capture.captures[before:]] == [name + "ProtoBuf", name],
+                "sell_position_callback_pair",
+            )
         o.require(
             any(
                 c.name != "nativeClassicFields" and not c.name.endswith("ProtoBuf")
@@ -269,6 +340,10 @@ class _SellActivation(_BuyActivation):
         super().__init__(check)
         self.guard = guard
 
+    def open_socket(self):
+        o.require(self.test_factory is not None, "sell_real_transport_disabled")
+        return super().open_socket()
+
     @contextmanager
     def authorized_io(self):
         with self.guard():
@@ -285,6 +360,7 @@ def run_owner(
     xml_pin,
     slot_pin,
 ):
+    refuse_unanchored_sell()
     o.require(type(terminal) is OperatorTerminal, "sell_tty_required")
     root = sell_root()
     os.close(_private_directory(root))

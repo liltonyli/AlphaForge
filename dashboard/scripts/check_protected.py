@@ -19,6 +19,8 @@ ROOT_FILES = ("uv.lock", "pyproject.toml")
 SELL_BASE = "c6d6304d322a08a78b0dcad82cfc59f1bf0c5ab6"
 SELL_MANIFEST = "docs/IBKR_PAPER_SELL_SOURCE.json"
 SELL_MANIFEST_SHA256 = "dfa77e98228ec4912d660c3c05987c74a52cf3d8d68292d18a9d7bc4ed4a9938"
+SELL_V11_BASE = "39e64455af9b013f05e1e820e0dc2775022d9bdd"
+SELL_V11_DIGEST = "588e91f26a00d18ae1c55f5813a72d519c0c52647c7239af89bf79464b7d86a5"
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -216,9 +218,11 @@ def validate_integration(root: Path, expected: Inventory) -> dict[str, str]:
     return {p: digest for p, digest in hashes.items() if protected(p)}
 
 
-def sell_inventory(root: Path, baseline: Inventory) -> Inventory:
+def sell_inventory(
+    root: Path, baseline: Inventory, *, historical_commit: str | None = None
+) -> Inventory:
     """Only the explicitly reviewed SELL delta may extend the frozen main inventory."""
-    head = git_inventory(root, "HEAD")
+    head = git_inventory(root, historical_commit or "HEAD")
     entry = head[SELL_MANIFEST]
     raw = git(root, "cat-file", "blob", entry[1])
     if entry[0] != "100644" or hashlib.sha256(raw).hexdigest() != SELL_MANIFEST_SHA256:
@@ -233,10 +237,32 @@ def sell_inventory(root: Path, baseline: Inventory) -> Inventory:
             raise ValueError(f"Incorrect protected predecessor: {path}")
         expected[path] = tuple(change["after"])
     expected[SELL_MANIFEST] = entry
-    current = validate_integration(root, expected)
+    if historical_commit:
+        compare(expected, head, "Historical SELL")
+        current = content_hashes(root, {p: v for p, v in expected.items() if protected(p)})
+    else:
+        current = validate_integration(root, expected)
     if current != manifest["files"] or compact_digest(current) != manifest["source_sha256"]:
         raise ValueError("SELL protected source hashes differ from the reviewed inventory")
     return expected
+
+
+def sell_v11_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    changed = {
+        "src/alphaforge/ibkr/bootstrap.py",
+        "src/alphaforge/ibkr/paper_buy_runtime.py",
+        "src/alphaforge/ibkr/paper_sell.py",
+        "src/alphaforge/ibkr/paper_sell_runtime.py",
+        "tools/ibkr_paper_sell_once.py",
+    }
+    if set(previous) != set(head) or {p for p in previous if previous[p] != head[p]} != changed:
+        raise ValueError("Unreviewed SELL V1.1 inventory delta")
+    if any(head[p][0] != previous[p][0] for p in changed):
+        raise ValueError("Unreviewed SELL V1.1 file mode")
+    if compact_digest(validate_integration(root, head)) != SELL_V11_DIGEST:
+        raise ValueError("Unreviewed SELL V1.1 source digest")
+    return head
 
 
 def main() -> None:
@@ -247,9 +273,10 @@ def main() -> None:
     hashes = content_hashes(ROOT, {p: v for p, v in baseline.items() if protected(p)})
     if len(hashes) != 161 or compact_digest(hashes) != MAIN_DIGEST:
         raise ValueError("Pinned main protected inventory differs from the audited baseline")
-    for ancestor in (TARGET_MAIN, AUDITED_HEAD, SELL_BASE):
+    for ancestor in (TARGET_MAIN, AUDITED_HEAD, SELL_BASE, SELL_V11_BASE):
         git(ROOT, "merge-base", "--is-ancestor", ancestor, "HEAD")
-    current = sell_inventory(ROOT, baseline)
+    previous = sell_inventory(ROOT, baseline, historical_commit=SELL_V11_BASE)
+    current = sell_v11_inventory(ROOT, previous)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

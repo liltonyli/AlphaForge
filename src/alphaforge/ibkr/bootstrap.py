@@ -446,7 +446,9 @@ def bind_bootstrap(name: str, args: tuple, kwargs: dict) -> object:
     return signature.bind(*args, **kwargs).arguments[argument]
 
 
-def bootstrap_fields(name: str, source: ProtobufEvidence, cls: type) -> dict:
+def bootstrap_fields(
+    name: str, source: ProtobufEvidence, cls: type, *, verify_missing_position_primary=None
+) -> dict:
     require(type(source) is ProtobufEvidence, "bootstrap_message_type")
     require(source.type_name == cls.__module__ + "." + cls.__name__, "bootstrap_message_type")
     try:
@@ -520,8 +522,17 @@ def bootstrap_fields(name: str, source: ProtobufEvidence, cls: type) -> dict:
                 ("exchange", "exchange"),
                 ("primaryExch", "primaryExchange"),
             ):
-                require(message.contract.HasField(native), "bootstrap_missing_field")
-                result["contract." + classic] = getattr(message.contract, native)
+                if (
+                    name == "positionProtoBuf"
+                    and native == "primaryExch"
+                    and not message.contract.HasField(native)
+                    and verify_missing_position_primary is not None
+                ):
+                    verify_missing_position_primary(message)
+                    result["contract.primaryExchange"] = ""
+                else:
+                    require(message.contract.HasField(native), "bootstrap_missing_field")
+                    result["contract." + classic] = getattr(message.contract, native)
         if name == "openOrderProtoBuf":
             require(
                 message.HasField("order") and message.HasField("orderState"),
@@ -544,6 +555,11 @@ def bootstrap_fields(name: str, source: ProtobufEvidence, cls: type) -> dict:
                 result[key] = Decimal(result[key])
         return result
     except Exception as exc:
-        if str(exc) in {"bootstrap_unknown_fields", "bootstrap_missing_field"}:
+        if str(exc) in {
+            "bootstrap_unknown_fields",
+            "bootstrap_missing_field",
+            "sell_position_omission_scope",
+            "sell_position_sdk_default",
+        }:
             raise
         raise ValueError("bootstrap_invalid_message") from None

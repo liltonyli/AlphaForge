@@ -83,6 +83,11 @@ def synthetic_peer(sdk, fake, mode):
                     primaryExch="ARCA",
                 ),
             )
+            if mode == "omitted_primary":
+                row.contract.ClearField("primaryExch")
+                row.contract.exchange = "ARCA"
+                row.contract.localSymbol = row.contract.tradingClass = "SPY"
+                row.contract.strike = 0
             packet = sdk.comm.make_msg_proto(261, row.SerializeToString())
             if mode == "no_position_end":
                 return packet
@@ -180,6 +185,8 @@ def synthetic_peer(sdk, fake, mode):
 
 @pytest.fixture
 def harness(sdk, request, tmp_path, monkeypatch):
+    # Exercise the historical issuer only inside the socket-denied fake peer.
+    monkeypatch.setattr(runtime, "refuse_unanchored_sell", lambda: None)
     root = tmp_path / "synthetic-sell"
     root.mkdir(mode=0o700)
     for name in ("AlphaForge_First_Paper_BUY.xml", "preserved-buy.sqlite3"):
@@ -255,7 +262,7 @@ def harness(sdk, request, tmp_path, monkeypatch):
             if "MINIMUM_LIMIT" in prompt:
                 return "100 5 0"
             if "APPROVE PAPER SELL" in prompt:
-                if mode == "deny":
+                if mode in ("deny", "omitted_primary"):
                     return "MATCHED"
                 if mode == "source_change":
                     source_changed.append(True)
@@ -635,3 +642,33 @@ def test_pinned_successor_copy_and_xml(sdk, local_slot, monkeypatch, tmp_path, h
     assert run()["status"] == "FILLED_OBSERVED"
     assert sum(code == 203 for code, _ in peer.frames) == 1
     assert path.read_bytes() == raw
+
+
+def test_omitted_primary_same_read_reaches_separate_consent(harness, sdk):
+    from ibapi.protobuf.Position_pb2 import Position
+
+    from alphaforge.ibkr.callback_bridge import _arguments
+
+    run, peer, root = harness("omitted_primary")
+    with pytest.raises(ValueError, match="sell_owner_denied"):
+        run()
+    _, entries, state = read_slot(root / "sell.sqlite3")
+    sources = next(v for _, v in entries if v.get("event") == "admission_sources")
+    captures = sources["callbacks"]
+    i = next(i for i, c in enumerate(captures) if c["name"] == "positionProtoBuf")
+    assert [c["name"] for c in captures[i : i + 4]] == [
+        "positionProtoBuf",
+        "position",
+        "positionEndProtoBuf",
+        "positionEnd",
+    ]
+    (proto,), _ = _arguments(bytes.fromhex(captures[i]["source"]))
+    raw = Position.FromString(proto.data)
+    assert raw.contract.exchange == "ARCA" and not raw.contract.HasField("primaryExch")
+    (_acct, contract, quantity, _cost), _ = _arguments(bytes.fromhex(captures[i + 1]["source"]))
+    assert quantity == 1 and contract.primaryExchange == ""
+    combined = sdk.comm.make_msg_proto(261, proto.data) + sdk.comm.make_msg_proto(262, b"")
+    assert any(
+        combined in bytes.fromhex(r["data"]) for r in sources["wire"] if r["direction"] == "inbound"
+    )
+    assert state["phase"] == "CLAIMED" and not any(code == 203 for code, _ in peer.frames)

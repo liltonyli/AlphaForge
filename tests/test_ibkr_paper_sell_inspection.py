@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from test_ibkr_paper_sell import LINK, P
@@ -113,3 +114,86 @@ def test_reject_hash_consistent_incompatible_journal(tmp_path, slot, fault):
     store.close()
     with pytest.raises(ValueError):
         inspect_sell(tmp_path)
+
+
+def test_unanchored_recovery_never_claims_or_releases(tmp_path, slot, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import alphaforge.ibkr.paper_sell_runtime as runtime
+    from alphaforge.ibkr.paper_sell import assess_sell_presend
+
+    store, binding = slot
+    with ThreadPoolExecutor(2) as pool:
+        assert pool.submit(assess_sell_presend, tmp_path).result()["reason"] == (
+            "sell_snapshot_unavailable_or_invalid"
+        )
+    store.commit("START", {"premises": PREMISES, "at": datetime.now(UTC), "reserved": 0})
+    store.commit("BROKER", {"wire": (), "callbacks": (), "stage": "acquisition"})
+    store.close()
+    db = tmp_path / "sell.sqlite3"
+    before = db.read_bytes()
+    for _ in range(2):
+        report = assess_sell_presend(tmp_path)
+        assert report["decision"] == "NO_GO" and report["reserved_shares"] == 1
+        assert report["reason"] == "independent_recovery_anchor_unavailable"
+        assert report["presend_recovery_eligible"] is report["successor_authorized"] is False
+    assert db.read_bytes() == before
+
+    monkeypatch.setattr(runtime, "sell_root", lambda: tmp_path)
+    for replacement in ("deleted", "rebuilt", "restored"):
+        if replacement == "deleted":
+            db.unlink()
+        elif replacement == "rebuilt":
+            db.write_bytes(b"fictional replacement")
+        else:
+            db.write_bytes(before)
+        assert assess_sell_presend(tmp_path)["decision"] == "NO_GO"
+        with pytest.raises(ValueError, match="independent_recovery_anchor_unavailable"):
+            runtime.run_owner(
+                None,
+                None,
+                source_sha256=binding.source_sha256,
+                deployment_sha256=binding.deployment_sha256,
+                check_source=None,
+                xml_pin="0" * 64,
+                slot_pin="0" * 64,
+            )
+        assert db.exists() == (replacement != "deleted")
+
+
+@pytest.mark.parametrize("malformed", ["", "tuple", "decimal_share", "bool_share"])
+def test_assessment_cli_replays_only_synthetic_snapshot(
+    tmp_path, slot, monkeypatch, capsys, malformed
+):
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    import alphaforge.ibkr.paper_sell_runtime as runtime
+
+    launcher_path = Path(__file__).resolve().parents[1] / "tools/ibkr_paper_sell_once.py"
+    spec = importlib.util.spec_from_file_location("sell_assessment_cli", launcher_path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    store, _ = slot
+    if malformed == "tuple":
+        store.commit("BROKER", ("unexpected tuple",))
+    elif malformed:
+        store.commit(
+            "INTERRUPTED", {}, reserved_shares=Decimal(1) if malformed == "decimal_share" else True
+        )
+    store.close()
+    db = tmp_path / "sell.sqlite3"
+    original = db.read_bytes()
+    monkeypatch.setattr(runtime, "sell_root", lambda: tmp_path)
+    for _ in range(2):
+        assert launcher.main(["--assess-presend"]) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["decision"] == "NO_GO"
+        assert report["reason"] == (
+            "sell_snapshot_unavailable_or_invalid"
+            if malformed
+            else "independent_recovery_anchor_unavailable"
+        )
+        assert report["successor_authorized"] is report["presend_recovery_eligible"] is False
+    assert db.read_bytes() == original
