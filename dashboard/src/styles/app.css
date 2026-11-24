@@ -172,8 +172,13 @@ footer { padding-top: 32px; color: var(--muted); font-size: 11px; text-align: ce
 .evidence-meta dd, .health-grid dd { margin: 0; color: var(--text); }
 .evidence-meta ul { padding-left: 20px; line-height: 1.8; }
 .quote-values { display: flex; flex-wrap: wrap; gap: 20px 48px; margin: 0 24px; }
-.quote-values strong { display: block; font-size: 1.25rem; margin-top: 8px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.quote-values > div { min-width: 0; }
+.quote-values .usd-amount { margin-top: 8px; font-size: 1.25rem; font-weight: 700; }
 .financial-value { font-size: 1.5rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.usd-amount { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.usd-amount summary { cursor: pointer; }
+.usd-amount summary::marker { color: var(--muted); font-size: .6em; }
+.usd-exact { display: block; max-inline-size: 24ch; margin-top: 4px; color: var(--muted); font-size: .75rem; font-weight: 400; letter-spacing: normal; user-select: all; }
 .health-grid, .future-stages { margin: 20px 24px; line-height: 1.8; }
 .future-stages { padding-left: 20px; }
 @media (max-width: 600px) { .evidence-meta dl, .health-grid { grid-template-columns: 1fr; gap: 4px; } .evidence-meta dd, .health-grid dd { margin-bottom: 10px; } }

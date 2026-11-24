@@ -134,6 +134,43 @@ test('available views show account and stale quote evidence with research unavai
   for (const Page of [Health, Trading]) assert.match(render(Page, state), /历史 \/ 已过期/);
 });
 
+test('rounded account, quote and position amounts disclose their unchanged exact values', () => {
+  const bundle = fixture();
+  bundle.dashboard.account.data!.values.TotalCashValue = '0.0000';
+  bundle.dashboard.account.data!.positions = [
+    { symbol: 'MSFT', currency: 'USD', quantity: '1.025', average_cost: '9999.995' },
+  ];
+  validateDashboard(bundle.dashboard);
+  const original = structuredClone(bundle);
+  const state: LoadState = { state: 'ready', bundle, now: Date.parse(time) };
+  const overview = render(Overview, state);
+  assert.match(overview, /usd-display">约 2,000\.12<\/span>/);
+  assert.match(overview, /usd-display">0\.00<\/span>.*?<code class="usd-exact">0\.0000<\/code>/);
+  assert.equal((overview.match(/class="metric-value financial-value">未知<\/div>/g) ?? []).length, 2);
+  const quotes = [...overview.matchAll(/<details class="usd-amount"><summary><span class="usd-display">约 500\.00 USD<\/span><span class="sr-only">，查看SPY ([买卖])价原始金额（USD）<\/span><\/summary><code class="usd-exact">(.*?)<\/code><\/details>/g)];
+  assert.deepEqual(quotes.map(([, side, raw]) => [side, raw]), [
+    ['买', '500.00000000000000001'],
+    ['卖', '500.00000000000000002'],
+  ]);
+  const portfolio = render(Portfolio, state);
+  assert.match(portfolio, /<td>1\.025<\/td><td><details class="usd-amount"><summary>/);
+  assert.match(portfolio, /usd-display">约 10,000\.00<\/span>/);
+  assert.match(portfolio, /查看MSFT 平均成本原始金额（USD）<\/span><\/summary><code class="usd-exact">9999\.995<\/code>/);
+  assert.deepEqual(bundle, original);
+});
+
+test('USD disclosures can wrap at existing mobile card and table boundaries', () => {
+  const css = readFileSync('src/styles/app.css', 'utf8');
+  assert.match(css, /\.metric-grid\s*\{\s*display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
+  assert.match(css, /@media \(max-width: 1100px\) \{[^@]*\.metric-grid\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(css, /@media \(max-width: 380px\) \{[^@]*\.metric-grid\s*\{\s*grid-template-columns: 1fr/);
+  assert.match(css, /\.quote-values\s*\{[^}]*flex-wrap: wrap/);
+  assert.match(css, /\.quote-values > div\s*\{[^}]*min-width: 0/);
+  assert.match(css, /\.table-scroll\s*\{[^}]*overflow-x: auto/);
+  assert.match(css, /\.usd-amount\s*\{[^}]*white-space: normal; overflow-wrap: anywhere/);
+  assert.match(css, /\.usd-exact\s*\{[^}]*max-inline-size: 24ch;[^}]*user-select: all/);
+});
+
 test('unknown holdings stay distinct from an empty completed report', () => {
   const f = fixture();
   Object.assign(f.dashboard.account, { availability: 'UNAVAILABLE', source_status: null, data: null, trust: null, observed_at: null, freshness: 'UNKNOWN', reason_codes: ['NO_DATA'] });

@@ -10765,3 +10765,22 @@ Verified 100 backend, 21 frontend and 6 headless Chrome tests, all passing with
 zero skips or deselections. Typecheck, build, offline guards, Ruff and all 147
 protected source hashes passed. See the [boundary matrix and independent
 re-review steps](../dashboard/VERIFICATION.md). Real IBKR remains NOT VERIFIED.
+
+## Dashboard V0.2 USD display polish (2026-11-24)
+
+Account balances, SPY bid and ask, and position average costs display grouped
+USD amounts with two fractional digits. Integer arithmetic rounds ties away
+from zero and marks amounts whose numeric value changed. A keyboard-accessible
+disclosure exposes each source string as selectable text, including distinct
+bid and ask values that round to the same amount. A nonzero negative sub-cent
+amount can display as approximately -0.00. Exact zero displays as 0.00.
+
+Frontend verification passed 25 tests, including rounding, source precision,
+and responsive CSS regressions. TypeScript checks and the Vite production
+build passed. Six production browser checks passed against a synthetic
+loopback snapshot at 1440, 390, and 320 pixels. They covered keyboard and touch
+disclosure, equal rounded quotes, and wrapping a 128-character source value
+inside the holdings table. The Dashboard backend regression passed 100 tests
+with 13 upstream deprecation warnings after the loopback bind was permitted.
+Offline source and lock guards, Git whitespace checks, and all 147 protected
+source inventory entries passed. Real IBKR data integration remains unverified.
