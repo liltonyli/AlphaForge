@@ -18,8 +18,8 @@ function fixture(): Bundle {
       account: { availability: 'LIMITED', source_status: 'OBSERVED', observed_at: null, exported_at: time, read_at: time, trust: 'OWNER_SELECTED_UNAUTHENTICATED_RESULT', freshness: 'UNKNOWN', reason_codes: ['SOURCE_UNAUTHENTICATED', 'OBSERVATION_TIME_NOT_PUBLISHED'], data: { currency: 'USD', values: { NetLiquidation: '2000.1234567890123456789', TotalCashValue: null, BuyingPower: null, AvailableFunds: null }, positions: [], pnl: null } },
       quote: { availability: 'LIMITED', source_status: 'LIVE_QUOTE_OBSERVED', observed_at: observed, exported_at: time, read_at: time, trust: 'OWNER_SELECTED_UNAUTHENTICATED_RESULT', freshness: 'RECENT', reason_codes: ['SOURCE_UNAUTHENTICATED', 'CONTRACT_AND_TYPE_NOT_PUBLISHED', 'ONE_SHOT_ONLY'], data: { symbol: 'SPY', currency: 'USD', bid: '500.00000000000000001', ask: '500.00000000000000002', bid_received_at: observed, ask_received_at: observed, finished_at: time, exchange_timestamp: null, market_data_type: null, contract_verified: false } },
     },
-    research: { schema_version: 1, read_at: time, availability: 'AVAILABLE', reason_codes: ['HISTORICAL_RESEARCH'], runs: [{ run_id: 'a'.repeat(32), generated_at: time, strategy: 'moving_average_trend', illustrative: true, metrics: { total_return: '0.1', maximum_drawdown: '0.02', annualized_return: null }, freshness: 'STALE', reason_codes: ['HISTORICAL_RESEARCH'], verification: 'COMPLETE_INVENTORY_SHA256' }] },
-    health: { schema_version: 1, read_at: time, service: 'READ_ONLY', broker_connection: 'UNKNOWN', execution_available: false, account: { availability: 'LIMITED', freshness: 'UNKNOWN' }, quote: { availability: 'LIMITED', freshness: 'RECENT' }, research: 'AVAILABLE' },
+    research: { schema_version: 1, read_at: time, availability: 'UNAVAILABLE', reason_codes: ['NO_SOURCE_CONFIGURED'], runs: [] },
+    health: { schema_version: 1, read_at: time, service: 'READ_ONLY', broker_connection: 'UNKNOWN', execution_available: false, account: { availability: 'LIMITED', freshness: 'UNKNOWN' }, quote: { availability: 'LIMITED', freshness: 'RECENT' }, research: 'UNAVAILABLE' },
   };
 }
 const pages = [Overview, Health, Portfolio, Strategies, Trading];
@@ -28,7 +28,7 @@ function render(Page: typeof Overview, state: LoadState) { return renderToStatic
 test('synthetic API contracts preserve precision and original status', () => {
   const f = fixture();
   assert.equal(validateDashboard(f.dashboard).account.data?.values.NetLiquidation, '2000.1234567890123456789');
-  assert.equal(validateResearch(f.research).runs[0].illustrative, true);
+  assert.deepEqual(validateResearch(f.research).runs, []);
   assert.equal(validateHealth(f.health).broker_connection, 'UNKNOWN');
   assert.equal(displayFreshness(f.dashboard.quote, Date.parse(time)), 'RECENT');
   assert.equal(displayFreshness(f.dashboard.quote, Date.parse(time) + 21000), 'STALE');
@@ -62,7 +62,7 @@ test('all five pages have loading and fail-closed error states without old value
   }
 });
 
-test('available views keep actual account, synthetic research, and stale quote separate', () => {
+test('available views show account and stale quote evidence with research unavailable', () => {
   const state: LoadState = { state: 'ready', bundle: fixture(), now: Date.parse(time) + 31000 };
   const overview = render(Overview, state);
   assert.match(overview, /2000\.1234567890123456789/);
@@ -74,7 +74,7 @@ test('available views keep actual account, synthetic research, and stale quote s
   assert.match(portfolio, /来源结果报告零持仓/);
   assert.match(portfolio, /未经独立认证/);
   assert.match(portfolio, /账户盈亏未知/);
-  assert.match(render(Strategies, state), /合成研究示例/);
+  assert.match(render(Strategies, state), /V0.2 研究数据接入不可用/);
   assert.doesNotMatch(portfolio, /0\.02|0\.1<\/dd>/);
   for (const Page of [Health, Trading]) assert.match(render(Page, state), /历史 \/ 已过期/);
 });
@@ -88,10 +88,12 @@ test('unknown holdings stay distinct from an empty completed report', () => {
   assert.doesNotMatch(html, /来源结果报告零持仓/);
 });
 
-test('invalid research displays a validation failure with no research metrics', () => {
-  const f = fixture(); f.research = { ...f.research, availability: 'ERROR', runs: [], reason_codes: ['INVALID_PUBLICATION'] };
-  validateResearch(f.research);
-  assert.match(render(Strategies, { state: 'ready', bundle: f, now: Date.now() }), /研究发布校验失败/);
+test('client rejects research availability, payloads and reasons outside V0.2', () => {
+  const { research, health } = fixture();
+  for (const change of [{ availability: 'AVAILABLE' }, { runs: [{ total_return: '0.1' }] }, { reason_codes: ['HISTORICAL_RESEARCH'] }]) {
+    assert.throws(() => validateResearch({ ...research, ...change }), /INVALID_RESPONSE/);
+  }
+  assert.throws(() => validateHealth({ ...health, research: 'AVAILABLE' }), /INVALID_RESPONSE/);
 });
 
 test('only fixed same-origin GETs with redirect rejection are sent', async () => {

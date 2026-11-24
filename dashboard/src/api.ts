@@ -7,16 +7,15 @@ export interface AccountData { currency: 'USD'; values: Record<'NetLiquidation' 
 export interface QuoteData { symbol: 'SPY'; currency: 'USD'; bid: string; ask: string; bid_received_at: string; ask_received_at: string; finished_at: string; exchange_timestamp: null; market_data_type: null; contract_verified: false }
 export interface Evidence<T> { availability: Availability; source_status: string | null; observed_at: string | null; exported_at: string | null; read_at: string; trust: string | null; freshness: Freshness; reason_codes: string[]; data: T | null }
 export interface Dashboard { schema_version: 1; read_at: string; execution_available: false; broker_connection: 'UNKNOWN'; account: Evidence<AccountData>; quote: Evidence<QuoteData> }
-export interface ResearchRun { run_id: string; generated_at: string; strategy: string; illustrative: boolean; metrics: Record<'total_return' | 'maximum_drawdown' | 'annualized_return', string | null>; freshness: 'STALE'; reason_codes: string[]; verification: 'COMPLETE_INVENTORY_SHA256' }
-export interface Research { schema_version: 1; read_at: string; runs: ResearchRun[]; availability: Availability; reason_codes: string[] }
-export interface Health { schema_version: 1; read_at: string; service: 'READ_ONLY'; broker_connection: 'UNKNOWN'; execution_available: false; account: { availability: Availability; freshness: Freshness }; quote: { availability: Availability; freshness: Freshness }; research: Availability }
+export interface Research { schema_version: 1; read_at: string; runs: []; availability: 'UNAVAILABLE'; reason_codes: ['NO_SOURCE_CONFIGURED'] }
+export interface Health { schema_version: 1; read_at: string; service: 'READ_ONLY'; broker_connection: 'UNKNOWN'; execution_available: false; account: { availability: Availability; freshness: Freshness }; quote: { availability: Availability; freshness: Freshness }; research: 'UNAVAILABLE' }
 export interface Bundle { dashboard: Dashboard; research: Research; health: Health }
 const statuses = ['AVAILABLE', 'LIMITED', 'UNAVAILABLE', 'ERROR'];
 const freshness = ['UNKNOWN', 'RECENT', 'STALE'];
 const symbols = ['SPY', 'QQQ', 'NVDA', 'AMD', 'MSFT'];
 const accountReasons = ['SOURCE_UNAUTHENTICATED', 'OBSERVATION_TIME_NOT_PUBLISHED'];
 const quoteReasons = ['SOURCE_UNAUTHENTICATED', 'CONTRACT_AND_TYPE_NOT_PUBLISHED', 'ONE_SHOT_ONLY'];
-const reasons = [...accountReasons, ...quoteReasons, 'NO_SOURCE_CONFIGURED', 'NO_DATA', 'INVALID_SNAPSHOT', 'OBSERVATION_EXPIRED', 'HISTORICAL_RESEARCH', 'INVALID_PUBLICATION'];
+const reasons = [...accountReasons, ...quoteReasons, 'NO_SOURCE_CONFIGURED', 'NO_DATA', 'INVALID_SNAPSHOT', 'OBSERVATION_EXPIRED'];
 function check(value: unknown): asserts value { if (!value) throw new Error('INVALID_RESPONSE'); }
 function object(value: unknown, fields: string[]): Record<string, unknown> {
   check(value !== null && typeof value === 'object' && !Array.isArray(value));
@@ -76,14 +75,14 @@ export function validateDashboard(value: unknown): Dashboard {
   return value as Dashboard;
 }
 export function validateResearch(value: unknown): Research {
-  const r = object(value, ['schema_version', 'read_at', 'runs', 'availability', 'reason_codes']); base(r); reasonList(r.reason_codes); check(['AVAILABLE', 'UNAVAILABLE', 'ERROR'].includes(String(r.availability)) && Array.isArray(r.runs) && r.runs.length <= 8);
-  check(r.availability === 'AVAILABLE' ? r.runs.length > 0 : r.runs.length === 0);
-  const ids = new Set();
-  r.runs.forEach((value) => { const run = object(value, ['run_id', 'generated_at', 'strategy', 'illustrative', 'metrics', 'freshness', 'reason_codes', 'verification']); check(typeof run.run_id === 'string' && /^[a-f0-9]{32}$/.test(run.run_id) && !ids.has(run.run_id)); ids.add(run.run_id); time(run.generated_at); check(Date.parse(run.generated_at) <= Date.parse(String(r.read_at))); check(['moving_average_trend', 'breakout_momentum', 'rsi_mean_reversion', 'zscore_mean_reversion'].includes(String(run.strategy)) && typeof run.illustrative === 'boolean' && run.freshness === 'STALE' && run.verification === 'COMPLETE_INVENTORY_SHA256'); check(JSON.stringify(run.reason_codes) === '["HISTORICAL_RESEARCH"]'); const metrics = object(run.metrics, ['total_return', 'maximum_drawdown', 'annualized_return']); Object.values(metrics).forEach((v) => { if (v !== null) decimal(v); }); });
+  const r = object(value, ['schema_version', 'read_at', 'runs', 'availability', 'reason_codes']);
+  base(r);
+  check(r.availability === 'UNAVAILABLE' && Array.isArray(r.runs) && r.runs.length === 0);
+  check(Array.isArray(r.reason_codes) && r.reason_codes.length === 1 && r.reason_codes[0] === 'NO_SOURCE_CONFIGURED');
   return value as Research;
 }
 export function validateHealth(value: unknown): Health {
-  const r = object(value, ['schema_version', 'read_at', 'service', 'broker_connection', 'execution_available', 'account', 'quote', 'research']); base(r); check(r.service === 'READ_ONLY' && r.broker_connection === 'UNKNOWN' && r.execution_available === false && statuses.includes(String(r.research)));
+  const r = object(value, ['schema_version', 'read_at', 'service', 'broker_connection', 'execution_available', 'account', 'quote', 'research']); base(r); check(r.service === 'READ_ONLY' && r.broker_connection === 'UNKNOWN' && r.execution_available === false && r.research === 'UNAVAILABLE');
   for (const kind of ['account', 'quote']) { const state = object(r[kind], ['availability', 'freshness']); check(statuses.includes(String(state.availability)) && freshness.includes(String(state.freshness))); }
   return value as Health;
 }

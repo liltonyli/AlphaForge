@@ -31,7 +31,7 @@ def test_no_broker_or_execution_dependencies():
         "typing",
         "uuid",
     }
-    relative = {"safeio", "schema", "research", "publication"}
+    relative = {"safeio", "schema"}
     for path in (ROOT / "dashboard/backend").glob("*.py"):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):

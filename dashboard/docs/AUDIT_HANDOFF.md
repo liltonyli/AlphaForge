@@ -1,5 +1,30 @@
 # Independent audit handoff — Dashboard V0.2
 
+## Current reduced-scope acceptance
+
+AF-AUD-01 remains **OPEN** for full Research integration. Its reader, validator
+and configuration input have been removed from V0.2. Their last implementation
+and regression suite are preserved at `3aa92d3401d5e13494b1cca100bab8fed5e0943a`.
+The following checks cover the reduced delivery:
+
+1. Run the Dashboard backend suite with synthetic inputs. The research tests
+   place a complete producer publication and a rehashed forgery in the working
+   directory and prohibit file opens during calls to all three API adapters.
+   Check that the old CLI option is rejected, health reports UNAVAILABLE, and
+   the fixed research response contains an empty list.
+2. Trace the fixed GET routes and verify that only the approved display snapshot
+   feeds account, positions and SPY quote evidence. Check unknown paths, static
+   assets, Host/Origin, methods, directory identity and connection deadlines.
+   The prior AF-AUD-02/03 closures apply only to their original filesystem and
+   application-level HTTP scopes.
+3. Verify the five Chinese pages against the built frontend. Check the unavailable
+   Strategies notice, refresh, navigation, themes and read-only Trading page.
+   Browser interaction acceptance and real IBKR integration are **NOT VERIFIED**.
+4. Recompute the protected inventory against the original feature base and run
+   the hash-pinned frontend client guard. Use synthetic evidence only.
+
+## Historical handoff
+
 > Historical implementation handoff below, preserved for the audited revision
 > `eee6baca8e4be0e354c42c4ad132c31a7aaae596`. The subsequent independent audit returned
 > NO-GO with AF-AUD-01 (blocking MEDIUM), AF-AUD-02 (LOW) and AF-AUD-03 (LOW).

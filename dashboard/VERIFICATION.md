@@ -1,4 +1,37 @@
-# V0.2 local verification — 2026-11-19 (America/Los_Angeles)
+# V0.2 reduced-scope verification — 2026-11-24
+
+Parent: `3aa92d3401d5e13494b1cca100bab8fed5e0943a`. The tested server has
+no research reader. Full Research acceptance remains open under AF-AUD-01.
+The following are local implementation checks using synthetic data.
+
+| Current check | Passed | Failed | Skipped | Deselected |
+| --- | ---: | ---: | ---: | ---: |
+| Dashboard backend excluding the separate loopback test file | 67 | 0 | 0 | 0 |
+| Entire loopback HTTP test file | 33 | 0 | 0 | 0 |
+| Frontend Node and React tests | 19 | 0 | 0 | 0 |
+
+The backend runs together cover the full Dashboard test directory. The producer
+fixture generated 13 upstream deprecation warnings. TypeScript production and test
+typechecks, the Vite production build, Ruff lint and format checks, the offline
+source/lock guard and the protected digest guard passed. Frontend tests and build
+used the candidate files and existing installed dependencies in a temporary directory.
+
+A separate Python audit-hook probe recorded file opens during each API adapter
+call with an approved synthetic display snapshot. Research opened zero files.
+Dashboard and health each opened only `snapshot.json` twice and reopened its
+directory to check identity. The displayed synthetic holding and exact bid
+matched their inputs. Repository regression tests additionally exercised a complete
+synthetic publication and a modified publication with an updated artifact hash,
+with file opens forbidden during the API calls.
+
+All 147 protected files matched the original base
+`025cbb534304ad25c1a4bd7c25b5a8b7da356d65` and the protected inventory.
+Browser acceptance and real IBKR integration remain NOT VERIFIED. See the
+[current audit handoff](docs/AUDIT_HANDOFF.md) for the independent review scope.
+
+## Historical verification
+
+## V0.2 local verification — 2026-11-19 (America/Los_Angeles)
 
 This records actual local checks, not real Broker integration or collaborator acceptance.
 The original V0.1 verification history is preserved verbatim in

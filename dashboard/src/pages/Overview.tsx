@@ -12,7 +12,7 @@ export function Overview() {
     <AccountMetrics /><QuotePanel />
     <div className="content-grid">
       <Panel title={zh.overviewActivity} >
-        <p className="panel-copy">{bundle?.research.availability === 'ERROR' ? '研究发布校验失败' : bundle?.research.runs.length ? `已验证 ${bundle.research.runs.length} 份完整历史研究发布；与账户数据分开展示。` : '尚无已验证的完整研究发布。'}</p><EvidenceMeta item={bundle?.dashboard.account} />
+        <p className="panel-copy">{zh.strategyEmpty.title}</p><EvidenceMeta item={bundle?.dashboard.account} />
         <div className="panel-bottom"><PageLink page="strategies">{zh.researchLink}</PageLink></div>
       </Panel>
       <Panel title={zh.scopeTitle} className="scope-panel">

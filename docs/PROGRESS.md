@@ -10736,3 +10736,20 @@ separate Owner network approval remain required for real Paper API acceptance.
   `0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da`
   matched the existing inventory. Independent acceptance and browser acceptance
   remain pending. Real IBKR data integration remains NOT VERIFIED.
+
+## Dashboard V0.2 research scope reduction (2026-11-24)
+
+Removed the Dashboard research reader, publication validator and source selection
+from the delivery after the review of `3aa92d3401d5e13494b1cca100bab8fed5e0943a`.
+AF-AUD-01 remains OPEN for full Research. Its code and tests remain in that parent.
+The research GET always returns UNAVAILABLE and an empty list. Health reports the
+same status. The five Chinese pages retain the account, positions, SPY quote,
+health and read-only Trading views. Strategies explains the V0.2 exclusion.
+
+Local verification passed 100 backend and 19 frontend tests with zero failures,
+skips or deselections. Typechecks, build, Ruff and offline guards passed.
+The 147 protected files matched the feature base. AF-AUD-02/03 retain their
+original directory identity and HTTP scope. Independent reduced-scope review and
+browser acceptance are pending. Real IBKR data integration is NOT VERIFIED.
+See [verification](../dashboard/VERIFICATION.md) and the
+[independent audit handoff](../dashboard/docs/AUDIT_HANDOFF.md).

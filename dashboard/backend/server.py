@@ -11,7 +11,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Timer
 
-from .research import read_run
 from .safeio import Rejected, decode, directory, encode, entries, read_file, require, stamp
 from .schema import utc_now, validate_snapshot, view
 
@@ -27,14 +26,12 @@ REQUEST_SECONDS = 2.0
 @dataclass(frozen=True)
 class Config:
     display_dir: Path | None = None
-    research_runs: tuple[Path, ...] = ()
     frontend: Path | None = None
 
     def __post_init__(self) -> None:
-        require(len(self.research_runs) <= 8)
         if self.display_dir is not None:
             require(self.display_dir.name == "dashboard-display-v1")
-        for path in (self.display_dir, self.frontend, *self.research_runs):
+        for path in (self.display_dir, self.frontend):
             require(path is None or (path.is_absolute() and ".." not in path.parts))
 
 
@@ -74,27 +71,18 @@ def dashboard(config: Config) -> dict:
     return result
 
 
-def research(config: Config) -> dict:
-    now = utc_now()
-    result = {
+def research(_config: Config) -> dict:
+    return {
         "schema_version": 1,
-        "read_at": now.isoformat(),
+        "read_at": utc_now().isoformat(),
         "runs": [],
         "availability": "UNAVAILABLE",
         "reason_codes": ["NO_SOURCE_CONFIGURED"],
     }
-    if config.research_runs:
-        try:
-            result["runs"] = [read_run(path, now) for path in config.research_runs]
-            require(len({run["run_id"] for run in result["runs"]}) == len(result["runs"]))
-            result.update(availability="AVAILABLE", reason_codes=["HISTORICAL_RESEARCH"])
-        except (Rejected, OSError, ValueError, TypeError, KeyError, OverflowError):
-            result.update(runs=[], availability="ERROR", reason_codes=["INVALID_PUBLICATION"])
-    return result
 
 
 def health(config: Config) -> dict:
-    display, reports = dashboard(config), research(config)
+    display = dashboard(config)
     return {
         "schema_version": 1,
         "read_at": display["read_at"],
@@ -103,7 +91,7 @@ def health(config: Config) -> dict:
         "execution_available": False,
         "account": {k: display["account"][k] for k in ("availability", "freshness")},
         "quote": {k: display["quote"][k] for k in ("availability", "freshness")},
-        "research": reports["availability"],
+        "research": "UNAVAILABLE",
     }
 
 
@@ -240,12 +228,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--display-dir", type=Path)
-    parser.add_argument("--research-run", action="append", type=Path, default=[])
     parser.add_argument("--frontend", type=Path)
     args = parser.parse_args()
     try:
         require(1024 <= args.port <= 65535)
-        config = Config(args.display_dir, tuple(args.research_run), args.frontend)
+        config = Config(display_dir=args.display_dir, frontend=args.frontend)
         with LocalServer(args.port, config) as server:
             print(f"Read-only Dashboard: http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

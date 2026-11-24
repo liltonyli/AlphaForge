@@ -59,12 +59,12 @@ export const zh = {
   performanceTitle: '账户绩效',
   performanceText: '尚无实际账户绩效。研究回测与合成测试结果不会作为真实账户收益展示。',
   strategyTitle: '研究记录',
-  strategyEmpty: { title: '为下一项研究留白', description: '尚无已导入的策略、回测或研究结果。当前页面不代表任何策略已启动。' },
+  strategyEmpty: { title: 'V0.2 研究数据接入不可用', description: '此版本不读取研究发布文件，也不展示回测绩效。当前页面不代表任何策略已启动。' },
   researchPrinciples: '研究约定',
   principles: [
     { title: '来源可追溯', detail: '研究结论需要可验证的数据与版本记录。' },
     { title: '结果分开展示', detail: '合成测试、历史回测与真实账户绩效独立标识。' },
     { title: '先验证，再解读', detail: '没有证据时保留未知，不推断收益或就绪状态。' },
   ],
-  footer: 'V0.2 本地只读 · 研究与真实账户分开展示',
+  footer: 'V0.2 本地只读',
 } as const;

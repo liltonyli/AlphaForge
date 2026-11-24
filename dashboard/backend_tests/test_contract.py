@@ -140,6 +140,9 @@ def test_export_end_to_end_no_reference_following(
     tmp_path, account, quote, approved_source, monkeypatch
 ):
     monkeypatch.setattr(export, "utc_now", lambda: NOW)
+    account["positions"] = [
+        {"symbol": "SPY", "currency": "USD", "quantity": "2", "average_cost": "410.25"}
+    ]
     a = approved_source(account, "account")
     q = approved_source(quote, "quote")
     # A deliberately prohibited target exists, but the reference is never opened.
@@ -157,7 +160,9 @@ def test_export_end_to_end_no_reference_following(
     result = server.dashboard(server.Config(destination))
     assert "source_sha256" not in json.dumps(result)
     assert result["quote"]["freshness"] == "STALE"
-    assert result["account"]["data"]["positions"] == []
+    assert result["account"]["data"]["positions"] == account["positions"]
+    assert result["account"]["data"]["values"]["NetLiquidation"] == "2000.1234567890123456789"
+    assert result["quote"]["data"]["bid"] == quote["prices"]["1"]["value"]
     assert a[0].read_bytes() == encode(account)
     assert q[0].read_bytes() == encode(quote)
 

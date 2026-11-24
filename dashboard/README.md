@@ -48,11 +48,9 @@ uv run --offline --no-sync python -m dashboard.backend.server \
   --display-dir /absolute/owner-selected/dashboard-display-v1
 ```
 
-An optional `--research-run /absolute/selected/run-<32-lowercase-hex>` may be repeated
-up to eight times. Each selected directory must have the existing `COMPLETE.json`
-protocol and the supported research inventory. No directory search or latest-run
-selection is performed. Legacy, pending, failed, incomplete or inconsistent publications
-fail closed. Research hashes prove file correspondence, not scientific validity.
+V0.2 excludes research publications. The research GET has a fixed unavailable
+response, and the service has no research path option or reader. AF-AUD-01
+remains OPEN for future full research integration.
 
 Paths must be absolute and contain no symlink components or `..`. On macOS, use
 canonical `/private/tmp/...` rather than the `/tmp` symlink for synthetic exercises.
@@ -62,15 +60,15 @@ Real display directories belong outside the repository and remain private.
 
 | Page | Read-only contribution |
 | --- | --- |
-| Overview | Separate account measures, SPY bid/ask evidence and research publication count |
+| Overview | Separate account measures, SPY bid/ask evidence and research integration status |
 | Health | Local service accessibility, data validation/freshness, unknown Broker and risk state |
 | Portfolio | Source-declared positions, explicit reported-empty versus unknown, no inferred P&L |
-| Strategies | Complete validated publication summaries, synthetic/history labels and exact ratio strings |
+| Strategies | Explicit V0.2 unavailability and the existing research principles |
 | Trading | Paper-only architectural placeholder; metadata and future stages, no execution controls |
 
 Every page includes loading, unavailable and fail-closed error presentation. Retained
 quote observations age to historical/STALE. Account observation time remains unknown.
-Research is always historical/STALE, irrespective of report generation time.
+The Strategies page has no performance data.
 
 ## Verification
 
@@ -84,7 +82,7 @@ uv run --offline --no-sync ruff check .
 uv run --offline --no-sync ruff format --check .
 ```
 
-Python tests use explicit synthetic fixtures. The publication compatibility test invokes
+Python tests use explicit synthetic fixtures. The publication exclusion test invokes
 the existing synthetic research producer in the **test process only**. The server never
 imports it. Unit tests deny outbound socket calls; `test_http.py` is a separately identified
 loopback HTTP integration suite using ephemeral ports, not a Broker/network unit test.

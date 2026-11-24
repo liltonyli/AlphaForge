@@ -1,8 +1,8 @@
-"""Synthetic publication compatibility and tampering rejection."""
+"""A producer publication in the working directory never becomes a V0.2 input."""
 
 import json
-import os
-from datetime import UTC, datetime, timedelta
+import sys
+from datetime import timedelta
 
 import pandas as pd
 import pytest
@@ -16,10 +16,10 @@ from alphaforge.strategies.research import (
     run_synthetic_research,
     write_research_report,
 )
-from dashboard.backend import research
-from dashboard.backend.safeio import Rejected, sha
-from dashboard.backend.server import Config
-from dashboard.backend.server import research as api_research
+from dashboard.backend import server
+from dashboard.backend.safeio import sha
+
+from .conftest import NOW
 
 
 @pytest.fixture
@@ -53,106 +53,41 @@ def publication(tmp_path):
     return write_research_report(result, tmp_path).parent
 
 
-def test_existing_producer_is_consumed(publication):
-    result = research.read_run(publication, datetime.now(UTC))
-    assert result["illustrative"] is True
-    assert result["verification"] == "COMPLETE_INVENTORY_SHA256"
-    assert result["freshness"] == "STALE"
-    assert "provenance" not in result
-    assert api_research(Config(research_runs=(publication,)))["availability"] == "AVAILABLE"
-
-
-@pytest.mark.parametrize(
-    "mutation",
-    [
-        "hash",
-        "inventory",
-        "traversal",
-        "pending",
-        "failed",
-        "missing",
-        "extra",
-        "nested",
-        "symlink",
-        "oversized",
-        "future",
-        "label",
-        "metric",
-    ],
-)
-def test_invalid_publication(publication, mutation):
-    marker = publication / "COMPLETE.json"
-    manifest = json.loads(marker.read_text())
-    if mutation == "hash":
-        (publication / "signals.json").write_text("[]")
-    elif mutation == "inventory":
-        manifest["expected_artifacts"].append("missing.json")
-    elif mutation == "traversal":
-        manifest["expected_artifacts"].append("../private.json")
-    elif mutation in {"pending", "failed"}:
-        marker.rename(publication / f"{mutation.upper()}.json")
-    elif mutation == "missing":
-        marker.unlink()
-    elif mutation == "extra":
-        (publication / "extra.json").write_text("{}")
-    elif mutation == "nested":
-        (publication / "unexpected").mkdir()
-    elif mutation == "symlink":
-        (publication / "signals.json").unlink()
-        (publication / "signals.json").symlink_to("/synthetic/prohibited")
-    elif mutation == "oversized":
-        (publication / "signals.json").write_bytes(b"x" * 2_097_153)
-    elif mutation == "future":
-        manifest["report_generated_at_utc"] = "2099-01-01T00:00:00Z"
-    elif mutation in {"label", "metric"}:
-        path = publication / "research.json"
-        value = json.loads(path.read_text())
-        if mutation == "label":
-            value["label"] = "Real account profits"
-        else:
-            value["metrics"]["total_return"]["value"] = 123
-        path.write_text(json.dumps(value))
-        manifest["artifacts_sha256"]["research.json"] = sha(path.read_bytes())
-    if marker.exists():
+@pytest.mark.parametrize("forged", [False, True], ids=["complete", "forged-rehashed"])
+def test_api_ignores_publications(publication, forged, monkeypatch):
+    if forged:
+        signals = publication / "signals.json"
+        signals.write_text("[]")
+        marker = publication / "COMPLETE.json"
+        manifest = json.loads(marker.read_bytes())
+        manifest["artifacts_sha256"]["signals.json"] = sha(signals.read_bytes())
         marker.write_text(json.dumps(manifest))
-    with pytest.raises((Rejected, OSError)):
-        research.read_run(publication, datetime.now(UTC))
-    response = api_research(Config(research_runs=(publication,)))
-    assert response["availability"] == "ERROR" and response["runs"] == []
+
+    monkeypatch.chdir(publication)
+    monkeypatch.setattr(server, "utc_now", lambda: NOW)
+    config = server.Config(frontend=publication)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("An API adapter attempted filesystem access")
+
+    with monkeypatch.context() as guard:
+        for name in ("os.open", "os.scandir", "os.listdir", "io.open", "builtins.open"):
+            guard.setattr(name, forbidden)
+        assert server.research(config) == {
+            "schema_version": 1,
+            "read_at": NOW.isoformat(),
+            "availability": "UNAVAILABLE",
+            "reason_codes": ["NO_SOURCE_CONFIGURED"],
+            "runs": [],
+        }
+        assert "research" not in server.dashboard(config)
+        assert server.health(config)["research"] == "UNAVAILABLE"
 
 
-def test_multifile_mutation(publication, monkeypatch):
-    original = research.collect
-    calls = 0
-
-    def collect(fd, prefix=""):
-        nonlocal calls
-        result = original(fd, prefix)
-        if not prefix:
-            calls += 1
-            if calls == 1:
-                (publication / "signals.json").write_text("[]")
-        return result
-
-    monkeypatch.setattr(research, "collect", collect)
-    with pytest.raises(Rejected):
-        research.read_run(publication, datetime.now(UTC))
-
-
-def test_directory_swap(publication, monkeypatch):
-    original = research.collect
-    swapped = False
-
-    def collect(fd, prefix=""):
-        nonlocal swapped
-        result = original(fd, prefix)
-        if not prefix and not swapped:
-            swapped = True
-            moved = publication.with_name("moved")
-            os.rename(publication, moved)
-            publication.symlink_to(moved, target_is_directory=True)
-        return result
-
-    monkeypatch.setattr(research, "collect", collect)
-    with pytest.raises((Rejected, OSError)):
-        research.read_run(publication, datetime.now(UTC))
+def test_retired_reader_configuration_is_rejected(tmp_path, monkeypatch):
+    with pytest.raises(TypeError):
+        server.Config(research_runs=(tmp_path,))
+    monkeypatch.setattr(sys, "argv", ["server", "--research-run", str(tmp_path)])
+    with pytest.raises(SystemExit) as failure:
+        server.main()
+    assert failure.value.code == 2

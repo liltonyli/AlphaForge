@@ -48,6 +48,9 @@ def test_service_routes_and_headers(service):
         assert headers["X-Content-Type-Options"] == "nosniff"
         assert "Access-Control-Allow-Origin" not in headers
         assert b"/Users/" not in body and b"Traceback" not in body
+    report = json.loads(request(service, path="/api/v1/research/runs")[2])
+    assert report["availability"] == "UNAVAILABLE" and report["runs"] == []
+    assert json.loads(request(service, path="/api/v1/health")[2])["research"] == "UNAVAILABLE"
     assert service.server_address[0] == "127.0.0.1"
     assert request(service, path="/")[0] == 200
     assert request(service, path="/assets/test-123.js")[0] == 200
@@ -66,6 +69,10 @@ def test_methods_rejected(service, method):
     [
         "/api/v1/dashboard?x=1",
         "/api/v1/order",
+        "/api/v1/research",
+        "/api/v1/research/runs/COMPLETE.json",
+        "/api/v1/research/runs?run=selected",
+        "/research.json",
         "/../.env",
         "/assets/%2e%2e/secret",
         "//evil.test",

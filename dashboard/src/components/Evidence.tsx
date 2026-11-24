@@ -6,7 +6,7 @@ const reasons: Record<string, string> = {
   SOURCE_UNAUTHENTICATED: '原始结果未经独立认证', OBSERVATION_TIME_NOT_PUBLISHED: '源记录未发布观察时间',
   CONTRACT_AND_TYPE_NOT_PUBLISHED: '源记录未发布完整合约与行情类型，无法独立核验', ONE_SHOT_ONLY: '已结束的单次观察，非持续订阅',
   NO_SOURCE_CONFIGURED: 'Owner 尚未选择显示来源', NO_DATA: '未发现已发布显示快照', INVALID_SNAPSHOT: '快照校验失败，已隐藏数据',
-  OBSERVATION_EXPIRED: '历史观察，不代表当前行情', HISTORICAL_RESEARCH: '历史研究，不代表账户表现', INVALID_PUBLICATION: '研究发布校验失败',
+  OBSERVATION_EXPIRED: '历史观察，不代表当前行情',
 };
 export const availabilityLabels = { AVAILABLE: '可用', LIMITED: '受限证据', UNAVAILABLE: '不可用', ERROR: '校验失败' };
 export function LoadNotice() {
