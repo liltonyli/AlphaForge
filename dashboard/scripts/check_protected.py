@@ -16,6 +16,10 @@ MAIN_DIGEST = "a1cee8fde7df8953f2c49648033ff26444f273e3bb1e536532872b13cafb8b7b"
 BEFORE = "dashboard/docs/protected-before.json"
 AFTER = "dashboard/docs/protected-after.json"
 ROOT_FILES = ("uv.lock", "pyproject.toml")
+SELL_BASE = "c6d6304d322a08a78b0dcad82cfc59f1bf0c5ab6"
+SELL_MANIFEST = "docs/IBKR_PAPER_SELL_SOURCE.json"
+SELL_MANIFEST_SHA256 = "dfa77e98228ec4912d660c3c05987c74a52cf3d8d68292d18a9d7bc4ed4a9938"
+AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
 type Inventory = dict[str, tuple[str, str]]
@@ -81,7 +85,7 @@ def git_inventory(root: Path, commit: str | None) -> Inventory:
         path = os.fsdecode(name)
         if commit is None and last != "0":
             raise ValueError(f"Unresolved index entry: {path}")
-        if not protected(path) and path not in (BEFORE, AFTER):
+        if not protected(path) and path not in AUDIT_FILES:
             continue
         oid = middle if commit is None else last
         if (commit is not None and middle != "blob") or mode not in ("100644", "100755"):
@@ -121,11 +125,11 @@ def working_inventory(root: Path) -> Inventory:
                 for entry in entries:
                     # Only directory entries can supply the spelling of a worktree path.
                     path = prefix + entry.name
-                    if protected(path) or path in (BEFORE, AFTER):
+                    if protected(path) or path in AUDIT_FILES:
                         if not entry.is_file(follow_symlinks=False):
                             raise ValueError(f"Expected regular file: {path}")
                         inventory[path] = regular_entry(fd, entry.name)
-                    elif path in ("dashboard", "dashboard/docs", "src", "tools") or (
+                    elif path in ("dashboard", "dashboard/docs", "docs", "src", "tools") or (
                         prefix.startswith(("src/", "tools/")) and entry.is_dir()
                     ):
                         # A directory symlink is rejected by the no-follow directory open.
@@ -204,7 +208,7 @@ def validate_integration(root: Path, expected: Inventory) -> dict[str, str]:
     )
     for name in pending.split(b"\0"):
         path = os.fsdecode(name)
-        if protected(path) or path in (BEFORE, AFTER):
+        if protected(path) or path in AUDIT_FILES:
             raise ValueError(f"Index differs from verified HEAD: {path}")
     hashes = content_hashes(root, expected)
     expected_files = {p: (mode, hashes[p]) for p, (mode, _) in expected.items()}
@@ -212,17 +216,43 @@ def validate_integration(root: Path, expected: Inventory) -> dict[str, str]:
     return {p: digest for p, digest in hashes.items() if protected(p)}
 
 
+def sell_inventory(root: Path, baseline: Inventory) -> Inventory:
+    """Only the explicitly reviewed SELL delta may extend the frozen main inventory."""
+    head = git_inventory(root, "HEAD")
+    entry = head[SELL_MANIFEST]
+    raw = git(root, "cat-file", "blob", entry[1])
+    if entry[0] != "100644" or hashlib.sha256(raw).hexdigest() != SELL_MANIFEST_SHA256:
+        raise ValueError("Unreviewed SELL source manifest")
+    manifest = json.loads(raw)
+    if manifest["base"] != SELL_BASE or manifest["base_source_sha256"] != MAIN_DIGEST:
+        raise ValueError("Incorrect SELL source baseline")
+    expected = baseline.copy()
+    for path, change in manifest["delta"].items():
+        previous = list(baseline[path]) if path in baseline else None
+        if not protected(path) or change["before"] != previous:
+            raise ValueError(f"Incorrect protected predecessor: {path}")
+        expected[path] = tuple(change["after"])
+    expected[SELL_MANIFEST] = entry
+    current = validate_integration(root, expected)
+    if current != manifest["files"] or compact_digest(current) != manifest["source_sha256"]:
+        raise ValueError("SELL protected source hashes differ from the reviewed inventory")
+    return expected
+
+
 def main() -> None:
     check_repository(ROOT)
     records = historical_evidence(ROOT)
-    expected = git_inventory(ROOT, TARGET_MAIN)
-    current = validate_integration(ROOT, expected | records)
-    if len(current) != 161 or compact_digest(current) != MAIN_DIGEST:
+    baseline = git_inventory(ROOT, TARGET_MAIN) | records
+    compare(baseline, git_inventory(ROOT, SELL_BASE), "Integrated main")
+    hashes = content_hashes(ROOT, {p: v for p, v in baseline.items() if protected(p)})
+    if len(hashes) != 161 or compact_digest(hashes) != MAIN_DIGEST:
         raise ValueError("Pinned main protected inventory differs from the audited baseline")
-    for ancestor in (TARGET_MAIN, AUDITED_HEAD):
+    for ancestor in (TARGET_MAIN, AUDITED_HEAD, SELL_BASE):
         git(ROOT, "merge-base", "--is-ancestor", ancestor, "HEAD")
+    current = sell_inventory(ROOT, baseline)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
-    print(f"PASS: HEAD, index and worktree each match 161 protected files at {TARGET_MAIN}.")
+    print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
+    print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
 
 
 if __name__ == "__main__":

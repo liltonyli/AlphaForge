@@ -243,3 +243,38 @@ def test_reject_incomplete_repository_operation(synthetic_repo: Path) -> None:
     (synthetic_repo / ".git/index.lock").touch()
     with pytest.raises(ValueError, match="Unfinished Git operation"):
         verify(synthetic_repo)
+
+
+def test_sell_manifest_only_admits_reviewed_delta(synthetic_repo: Path, monkeypatch) -> None:
+    import hashlib
+    import json
+
+    baseline = guard.git_inventory(synthetic_repo, "synthetic-main")
+    path = "src/new_sell.py"
+    (synthetic_repo / path).write_text("# explicitly reviewed synthetic SELL file\n")
+    git(synthetic_repo, "add", path)
+    added = guard.git_inventory(synthetic_repo, None)[path]
+    current = guard.content_hashes(
+        synthetic_repo, {p: v for p, v in (baseline | {path: added}).items() if guard.protected(p)}
+    )
+    manifest = json.dumps(
+        {
+            "base": guard.SELL_BASE,
+            "base_source_sha256": guard.MAIN_DIGEST,
+            "files": current,
+            "source_sha256": guard.compact_digest(current),
+            "delta": {path: {"before": None, "after": added}},
+        }
+    ).encode()
+    inventory = synthetic_repo / guard.SELL_MANIFEST
+    inventory.parent.mkdir(exist_ok=True)
+    inventory.write_bytes(manifest)
+    git(synthetic_repo, "add", guard.SELL_MANIFEST)
+    git(synthetic_repo, "commit", "-qm", "Reviewed fictional delta")
+    with pytest.raises(ValueError, match="Unreviewed SELL"):
+        guard.sell_inventory(synthetic_repo, baseline)
+    monkeypatch.setattr(guard, "SELL_MANIFEST_SHA256", hashlib.sha256(manifest).hexdigest())
+    assert guard.sell_inventory(synthetic_repo, baseline)[path] == added
+    (synthetic_repo / "src/core.py").write_text("# unreviewed change\n")
+    with pytest.raises(ValueError, match="Worktree mismatch"):
+        guard.sell_inventory(synthetic_repo, baseline)
