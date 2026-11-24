@@ -5,8 +5,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from .publication import validate_publication
 from .safeio import MAX_TOTAL, decode, directory, entries, read_file, require, sha, stamp
-from .schema import SYMBOLS, decimal, hash_value, keys, timestamp
+from .schema import SYMBOLS, hash_value, keys, timestamp
 
 BASE = {
     "summary.json",
@@ -16,12 +17,6 @@ BASE = {
     "events.json",
     "equity.csv",
     "equity.png",
-}
-STRATEGIES = {
-    "moving_average_trend",
-    "breakout_momentum",
-    "rsi_mean_reversion",
-    "zscore_mean_reversion",
 }
 METRICS = {"total_return", "maximum_drawdown", "annualized_return"}
 
@@ -95,34 +90,8 @@ def read_run(path: Path, now: datetime) -> dict:
         # Only projected fields are accepted into the API; provenance paths are never returned.
         require(report.get("run_id") == manifest["run_id"])
         require(report.get("report_generated_at_utc") == manifest["report_generated_at_utc"])
-        require(type(report.get("strategy")) is str and report["strategy"] in STRATEGIES)
-        source = keys(
-            report.get("source"), {"provider", "dataset_id", "price_basis", "illustrative"}
-        )
-        require(type(source["illustrative"]) is bool)
-        require(type(source["provider"]) is str and 0 < len(source["provider"]) <= 128)
-        require(type(source["dataset_id"]) is str and 0 < len(source["dataset_id"]) <= 256)
-        require(
-            source["price_basis"] in {"raw_executable", "split_adjusted", "total_return_adjusted"}
-        )
-        require(source["provider"].lower() != "synthetic" or source["illustrative"] is True)
-        label = (
-            "Illustrative synthetic research"
-            if source["illustrative"]
-            else ("Historical research; unvalidated signals, no profitability claim")
-        )
-        require(report.get("label") == label)
-        metrics = {}
-        require(type(report.get("metrics")) is dict)
-        for name in sorted(METRICS):
-            measure = keys(report["metrics"].get(name), {"value", "unavailable_reason"})
-            value, reason = measure["value"], measure["unavailable_reason"]
-            if value is None:
-                require(type(reason) is str and 0 < len(reason) <= 256)
-            else:
-                decimal(value)
-                require(reason is None)
-            metrics[name] = value
+        validate_publication(files, report)
+        metrics = {name: report["metrics"][name]["value"] for name in sorted(METRICS)}
         require(collect(fd) == files and stamp(os.fstat(fd)) == before)
         with directory(path) as current:
             require(stamp(os.fstat(current)) == before)
@@ -130,7 +99,7 @@ def read_run(path: Path, now: datetime) -> dict:
             "run_id": manifest["run_id"],
             "generated_at": generated.isoformat(),
             "strategy": report["strategy"],
-            "illustrative": source["illustrative"],
+            "illustrative": report["source"]["illustrative"],
             "metrics": metrics,
             "freshness": "STALE",
             "reason_codes": ["HISTORICAL_RESEARCH"],

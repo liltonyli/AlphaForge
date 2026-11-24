@@ -69,3 +69,100 @@ React server-rendering and source assertions do **not** execute browser effects,
 navigation or a mobile layout engine. The unavailable browser tool leaves real desktop/mobile
 navigation, appearance switching, focus behavior, refresh lifecycle and visual layout as
 explicit acceptance checks for the independent reviewer. No screenshot is claimed.
+
+## 2026-11-23 — Targeted audit remediation verification
+
+Parent/audited implementation: `eee6baca8e4be0e354c42c4ad132c31a7aaae596`.
+The exact full SHA, branch, worktree, clean initial state and original-base ancestry
+were checked before changes. The prior independent audit returned NO-GO; this section
+records implementation verification only, not a replacement acceptance decision.
+See [finding disposition and re-review handoff](docs/AUDIT_REMEDIATION.md).
+
+No dependencies were changed or downloaded. The existing Python 3.12 environment and
+installed frontend dependencies were reused. Python bytecode/pytest caches were disabled;
+synthetic data and frontend test/build outputs were placed under `/private/tmp`. The
+frontend was tested from a byte-identical copy of tracked source/manifests with the existing
+node_modules copied into that temporary directory. Actual V0.2 source was used for the final
+backend and affected regression runs. No other existing worktree or stash was modified.
+
+| Check | Actual result |
+| --- | --- |
+| Four original audit reproductions against unchanged implementation | **4 failed as expected**, each `DID NOT RAISE Rejected` |
+| Final targeted semantic-integrity suite | **63 passed**, 0 failed/skipped/deselected; 505 upstream warnings |
+| Final complete Dashboard backend suite | **172 passed**, 0 failed/skipped/deselected; 601 upstream warnings |
+| Existing frontend tests | **19 passed**, 0 failed/skipped |
+| TypeScript production/test typechecks and production build | **PASS** |
+| Affected Python regression selection below | **187 passed, 64 skipped, 0 deselected**, 331 upstream warnings |
+| Offline frontend network/lock/source checks | **PASS** |
+| Protected inventory and existing digest algorithms | **PASS**, 147 files unchanged |
+| Ruff lint / format check and Git whitespace check | **PASS** |
+| Browser-control availability retry | **Blocked**, `The browser access host is unavailable` |
+| Browser interaction/mobile/refresh/disconnect acceptance | **NOT VERIFIED** |
+| Remote CI and real-data integration | **NOT VERIFIED**, neither performed |
+
+Commands (run from the V0.2 root unless noted):
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src MPLBACKEND=Agg \
+MPLCONFIGDIR=/private/tmp/alphaforge-remediation-mpl \
+.venv/bin/python -m pytest dashboard/backend_tests -q -p no:cacheprovider \
+  --basetemp=/private/tmp/alphaforge-remediation-verified-backend --tb=short
+
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src MPLBACKEND=Agg \
+MPLCONFIGDIR=/private/tmp/alphaforge-remediation-mpl \
+.venv/bin/python -m pytest -q -p no:cacheprovider \
+  tests/test_research.py tests/test_strategy_audit.py tests/test_strategies.py \
+  tests/test_ibkr_account_positions.py tests/test_ibkr_live_quote_probe.py \
+  --basetemp=/private/tmp/alphaforge-remediation-final-regression --tb=short
+
+# In the temporary copy of dashboard/:
+npm test
+npm run build
+
+# In the V0.2 worktree:
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python dashboard/scripts/check_protected.py
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python dashboard/scripts/check_offline.py
+.venv/bin/ruff check --no-cache .
+.venv/bin/ruff format --check --no-cache .
+git diff --check
+```
+
+The semantic suite includes the four rehashed original attacks, malformed shapes for
+every required JSON kind, provenance/schema/strategy/source conflicts, corresponding
+metric and CSV conflicts, signal/order references, source/reason bounds, and optional
+corporate artifacts. Twenty legitimate producer cases cover all four supported models
+with normal, unfilled, absent-input, explicitly omitted, and corporate-action benchmarks.
+
+Directory-race coverage includes a new directory, symlink, and disappearance. HTTP
+coverage now includes an absolute deadline for trickled request lines/headers, subsequent
+health responsiveness, joined watchdogs and oversized request-line recovery. The service
+uses only one handler plus one watchdog; it does not claim availability under sustained
+local flooding or preemption of stalled OS disk I/O.
+
+Intermediate results are retained here: the initial non-HTTP/HTTP expanded runs passed
+141 and 29 tests respectively; an early complete run passed 170 tests. After adding two
+string-bound regressions, one full run reported **171 passed, 1 failed** because the new
+slow-client test assumed EOF, whereas macOS returned `ConnectionResetError` after the
+server correctly shut down the connection. The test now accepts EOF or TCP reset as
+closure while retaining the health-response and elapsed-time assertions. Production
+server behavior was not weakened. The final complete run above passed all 172 tests.
+
+All 64 regression skips still originate from the missing `pinned_readback_sdk` fixture
+in ordinary pytest, with reason `Requires verify_ibkr_account_positions.py under OS denial`.
+The dedicated SDK/OS-denial harness was not invoked. These are not passes or real-Broker
+acceptance. The existing Git provenance regression ran this time in its disposable synthetic
+repository; it did not create a commit in another existing project worktree. Warnings
+remain the exchange_calendars/NumPy timedelta deprecations.
+
+Protected values before and after remediation (also matched to the original base bytes):
+
+```text
+file_count: 147
+buy_probe_sha256: d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063
+account_artifact_sha256: 0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da
+```
+
+No frontend source was changed. No Broker, private account evidence, execution approval,
+durable slot or execution database was accessed. No financial engine or protected source
+was modified. Local remediation is ready for targeted independent re-review; browser
+acceptance and real-data authorization remain separate, outstanding gates.

@@ -13,21 +13,25 @@ def test_no_broker_or_execution_dependencies():
         "ast",
         "contextlib",
         "collections",
+        "csv",
         "dataclasses",
         "datetime",
         "decimal",
         "hashlib",
         "http",
+        "io",
         "json",
         "os",
         "pathlib",
         "re",
         "stat",
+        "socket",
         "sys",
+        "threading",
         "typing",
         "uuid",
     }
-    relative = {"safeio", "schema", "research"}
+    relative = {"safeio", "schema", "research", "publication"}
     for path in (ROOT / "dashboard/backend").glob("*.py"):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):

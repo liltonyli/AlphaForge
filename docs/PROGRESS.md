@@ -10602,3 +10602,37 @@ separate Owner network approval remain required for real Paper API acceptance.
   acceptance and browser QA. The branch is ready for independent offline audit; real-data
   integration is NOT VERIFIED. No collaborator approval or existing BUY authorization
   validity is inferred from the unchanged protected digests.
+
+## 2026-11-23 — Dashboard V0.2 targeted audit remediation
+
+- Verified the exact audited parent `eee6baca8e4be0e354c42c4ad132c31a7aaae596`,
+  original base ancestry, correct V0.2 feature branch/worktree and initially clean state.
+  Preserved the original implementation and independent NO-GO audit history.
+- Reproduced all four AF-AUD-01 failures before modifying production code: each rehashed
+  malformed/contradictory publication was incorrectly accepted and its rejection test failed.
+  Added strict existing-publication schemas and cross-file source, strategy, provenance,
+  metrics, ledger/CSV and declared-benchmark consistency checks without importing the
+  research engine into the service or creating new financial metrics. Synthetic source
+  classification is bound to the current producer contract, not a human-readable label.
+- AF-AUD-02: recheck the consumed directory descriptor and safely reopened configured path;
+  replaced, missing and symlink directories clear results. AF-AUD-03: a two-second absolute
+  socket deadline ends slow requests, with one synchronous handler and one joined watchdog.
+  No unbounded workers/queues, outbound connections or framework dependencies were added.
+- Final verification: semantic-integrity suite 63 passed; complete backend 172 passed;
+  frontend 19 passed; typecheck/build, Ruff, source guards and Git whitespace checks passed.
+  Affected core regression: 187 passed, 64 skipped, 0 deselected. Skips still require the
+  specialized pinned-SDK/OS-denial fixture harness and are not passes.
+- Verification history includes the four intentional original red tests and one subsequent
+  TCP-close assertion failure (macOS reset versus EOF), corrected in the test without
+  changing server behavior. Detailed commands/results and audit dispositions are in
+  `dashboard/VERIFICATION.md` and `dashboard/docs/AUDIT_REMEDIATION.md`.
+- All 147 protected files and existing digest algorithms remain unchanged from the audited
+  parent and original base. No protected source, dependency lock, risk/execution module,
+  existing other worktree or stash was changed. No private evidence, Broker connection,
+  account access, real-source import/export, order, paid service, push, PR or merge occurred.
+- Browser-control retry still reports "The browser access host is unavailable". Browser
+  interaction/mobile/refresh/disconnect acceptance and real-data integration remain NOT
+  VERIFIED. Sustained local floods and OS-stalled disk I/O are not availability guarantees.
+- The local remediation is prepared for a focused commit on the same branch and targeted
+  independent re-review. This implementation milestone does not claim reviewer approval
+  or reverse the prior release NO-GO; browser acceptance remains outstanding.

@@ -1,0 +1,111 @@
+# Dashboard V0.2 targeted remediation — 2026-11-23
+
+This is an implementation disposition and targeted re-review handoff, not independent
+acceptance. The original audit verdict remains NO-GO until the reviewer reassesses the
+changes and outstanding browser acceptance. Real-data integration is NOT VERIFIED.
+
+## Revision and scope
+
+- Audited implementation/parent: `eee6baca8e4be0e354c42c4ad132c31a7aaae596`.
+- Original base: `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`.
+- Same branch: `feature/dashboard-v0.2-readonly-integration`.
+- Same worktree: `/Users/tonyli/Desktop/AlphaForge/AlphaForge-dashboard-v0.2`.
+- Exact HEAD, branch, root, clean status and base ancestry were checked before edits.
+- No changes to protected source, dependencies, financial engines, execution, approvals,
+  SQLite, other worktrees or stashes. No Broker connection, private evidence access,
+  real-source export, orders, push, PR or merge.
+
+## Findings and implementation disposition
+
+| Finding | Original severity / disposition | Implemented remediation | Acceptance |
+| --- | --- | --- | --- |
+| AF-AUD-01 | MEDIUM / blocking | Strict publication structures and cross-file relationships | Targeted independent re-review pending |
+| AF-AUD-02 | LOW / nonblocking | Descriptor identity and configured-path recheck after consumption | Targeted independent re-review pending |
+| AF-AUD-03 | LOW / nonblocking | Absolute accepted-connection deadline, one joined watchdog | Targeted independent re-review pending |
+
+### AF-AUD-01: research publication integrity
+
+Before changing production code, the four audit reproductions were added as rejection
+tests against an exact tracked-file copy of the original implementation. All four failed
+with `DID NOT RAISE Rejected`: truncated signals; altered research return; relabelled
+synthetic provenance; removal of declared benchmark files. Every mutation recomputed
+the unauthenticated COMPLETE inventory/hashes. These are intentional red-test results,
+not four failures remaining after remediation.
+
+`backend/publication.py` follows the existing producer contracts in:
+
+- `src/alphaforge/strategies/{research,provenance,base,evaluation}.py`;
+- `src/alphaforge/backtesting/{reporting,models,contracts,actions}.py`.
+
+The service does not import or execute these producer modules. Test fixtures invoke only
+their synthetic producer paths. The validator checks exact required JSON fields, types,
+supported provenance schema, configuration digest, source/software/strategy declarations,
+dataset hash inventories, signal/order/fill identities and sessions, snapshot/CSV
+correspondence, and duplicated published metrics. It checks already-published difference
+identities using the producer's Decimal context; it does not calculate new performance
+metrics from prices, replay accounting, or change values in the output.
+
+The currently implemented producer supports only `synthetic_demonstration_only`,
+`provider=synthetic`, `illustrative=true`, and raw synthetic prices. That structural
+contract is checked across research, configuration and report bundles; changing prose
+labels cannot authorize a historical-data adapter. Unknown/unsupported schemas fail
+closed. Four existing built-in strategies remain supported; custom/legacy reports
+remain outside the Dashboard contract.
+
+Benchmark inventory is derived from declarations and published input symbols, not solely
+from the writer-controlled COMPLETE list. A declared benchmark with input data requires
+its full bundle even when there were no fills. An absent-input benchmark must have the
+producer's unavailable state and no bundle. Explicitly omitted optional benchmarks are
+permitted; undeclared artifact bundles are rejected. Corporate-action report extensions
+are required exactly when declared, including the producer's benchmark subset semantics.
+
+All JSON artifacts and the equity CSV are structurally checked. PNG charts remain opaque,
+bounded, hash-checked files: they are neither interpreted nor served. Methodology and
+scientific validity are not independently established. Unique metrics such as annualized
+return are type-checked, not recomputed from the equity curve. Consistently forged files
+remain possible for a local writer; neither a matching hash nor internal agreement is
+authenticated Broker/market-data provenance.
+
+### AF-AUD-02: display-directory substitution
+
+The reader captures the original directory descriptor fingerprint, checks it after the
+two snapshot reads, then safely walks the configured absolute path again and compares
+the directory fingerprint. Owner/mode, no-follow and size restrictions remain unchanged.
+Tests replace the directory with a new directory, a symlink, or no directory between
+reads; all cases clear account/quote data. This is bounded consistency checking, not
+protection against a hostile process with the same user rights.
+
+### AF-AUD-03: slow clients
+
+The server retains one synchronous request handler and a finite listen backlog. A single
+two-second watchdog starts when the accepted handler is set up. It shuts down both
+socket directions even if the peer keeps making progress, so the inactivity timeout
+cannot be extended by trickling headers. Handler finalization cancels and joins the
+watchdog before the next request. There is no worker pool, growing thread population,
+application task queue, new framework, or new outbound connection primitive.
+
+Loopback tests cover trickled request lines and headers, subsequent health responsiveness,
+connection shutdown, timer reclamation, and recovery from an oversized request line.
+The tests shorten the same deadline to 0.3 seconds and assert the next health request
+completes within 1.5 seconds. They do not turn the service into a hardened multiuser host.
+Sustained local connection floods can still deny availability; a socket deadline cannot
+preempt an OS-stalled disk read or arbitrary Python computation. Existing file/count/byte
+bounds remain in force. No OS-enforced filesystem/network isolation is claimed.
+
+## Verification and remaining gates
+
+See the dated remediation section in `../VERIFICATION.md` for commands and actual counts.
+The original independent audit and implementation history are retained unchanged.
+The 64 SDK-dependent core skips are not passes. Browser automation was checked again
+and returned `The browser access host is unavailable`; browser interactions, mobile
+layout, refresh cancellation and disconnect behavior remain NOT VERIFIED.
+
+Independent targeted re-review should:
+
+1. Re-run all four original mutations with recomputed COMPLETE manifests, then inspect
+   source/classification, metric, optional-benchmark and corporate-artifact checks.
+2. Re-run directory replacement and slow-client tests, including Host/Origin/method guards.
+3. Compare protected inventory/digests with the audited parent and original base.
+4. Complete browser acceptance separately; do not infer it from SSR or static checks.
+5. Issue a new acceptance verdict. This implementation record does not close the audit
+   on behalf of its reviewer and does not authorize real-data integration.

@@ -119,13 +119,26 @@ Metric values are Decimal **ratio** strings or null, not percentages. Unknown me
 reasons are validated locally but arbitrary source prose is not forwarded. The four
 existing built-in strategy names are supported. Custom/legacy research is rejected.
 
-The exact COMPLETE inventory and every artifact hash are checked, with required
-research/signals and strategy report artifacts and complete included benchmark bundles.
-Nested paths are limited to the existing strategy/benchmarks structure. File contents
-are read twice under descriptor-relative checks before publication of the response.
-Only the selected, validated summary fields are projected; charts and arbitrary
-provenance are not served. Hash validation is not an audit of the underlying research
-methodology, a cryptographic provenance signature or a profitability claim.
+The exact COMPLETE inventory and every artifact hash are checked. In addition,
+`backend/publication.py` validates the existing producer's JSON structures, provenance
+schema/configuration digest, strategy/source declarations, duplicated metrics,
+signal/order/fill relationships, and snapshot/CSV correspondence. Only the current
+synthetic demonstration producer contract is admitted: synthetic provider, illustrative
+classification and raw synthetic prices must agree across the publication. A label
+cannot establish a historical adapter or authenticated provenance.
+
+Declared benchmarks with supplied data require complete bundles, including unavailable
+comparisons caused by no fills. Absent-input benchmarks require the published unavailable
+reason and no bundle. Explicitly omitted optional benchmarks are allowed; undeclared
+bundles and missing/contradictory corporate-action extensions are rejected. Recomputed
+COMPLETE hashes do not waive these checks. Unsupported structures/schemas fail closed.
+
+Nested paths remain limited to the existing strategy/benchmarks structure. File contents
+are read twice under descriptor-relative checks before the response. Only selected
+summary fields are projected; charts and arbitrary provenance are not served. PNG charts
+remain opaque bounded hash-checked artifacts. Published arithmetic identities are checked,
+but no new financial metrics are calculated. Internal consistency does not authenticate
+the source, audit research methodology, or establish profitability.
 
 `GET /api/v1/health` returns schema/read time, `service: "READ_ONLY"`, unknown Broker
 connection, false execution availability, account/quote availability and freshness,
@@ -137,10 +150,15 @@ HTTP errors are fixed `{"error":"REQUEST_REJECTED"}` or
 `{"error":"READ_UNAVAILABLE"}`. Data-level validation failures return HTTP 200 with
 ERROR availability and null data/empty runs. Private exception text is never returned.
 
-Limits: 8 KiB total request headers/line, 2-second accepted-connection timeout,
+Limits: 8 KiB total request headers/line, 2-second absolute accepted-connection deadline
+and socket inactivity timeout (one synchronous handler and one joined watchdog),
 2 MiB per file/response, 16 MiB per publication, 64 entries per research directory,
 64 publication files and eight explicitly selected research runs. Frontend API response
 reading is independently limited to 64 KiB and a five-second deadline.
+The deadline closes a slow client's socket even when bytes keep arriving. It does not
+preempt OS-stalled filesystem operations; sustained local floods remain outside the
+availability guarantee. Display reads also recheck the original directory identity and
+the safely reopened configured path before returning a consumed snapshot.
 
 See `synthetic-responses.json` for literal synthetic examples. They are test data,
 not market/account observations. The server defaults to empty configuration, not these examples.

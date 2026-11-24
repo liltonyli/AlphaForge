@@ -1,5 +1,12 @@
 # Independent audit handoff — Dashboard V0.2
 
+> Historical implementation handoff below, preserved for the audited revision
+> `eee6baca8e4be0e354c42c4ad132c31a7aaae596`. The subsequent independent audit returned
+> NO-GO with AF-AUD-01 (blocking MEDIUM), AF-AUD-02 (LOW) and AF-AUD-03 (LOW).
+> See [targeted remediation and re-review](AUDIT_REMEDIATION.md) for the 2026-11-23
+> changes. Implementation verification is not independent acceptance; browser QA and
+> targeted re-review remain outstanding. Real-data integration remains NOT VERIFIED.
+
 ## Scope and baseline
 
 - Repository: `liltonyli/AlphaForge`.

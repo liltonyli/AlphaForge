@@ -2,14 +2,17 @@
 
 import argparse
 import http.client
+import os
 import re
+import socket
 import sys
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Timer
 
 from .research import read_run
-from .safeio import Rejected, decode, directory, encode, entries, read_file, require
+from .safeio import Rejected, decode, directory, encode, entries, read_file, require, stamp
 from .schema import utc_now, validate_snapshot, view
 
 CSP = (
@@ -18,6 +21,7 @@ CSP = (
     "form-action 'none'; frame-ancestors 'none'"
 )
 API_PATHS = {"/api/v1/dashboard", "/api/v1/research/runs", "/api/v1/health"}
+REQUEST_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -40,10 +44,14 @@ def dashboard(config: Config) -> dict:
     if config.display_dir is not None:
         try:
             with directory(config.display_dir, private=True) as fd:
+                before = stamp(os.fstat(fd))
                 require(set(entries(fd)) <= {"snapshot.json"})
                 data = read_file(fd, "snapshot.json", private=True)
                 source = validate_snapshot(decode(data), now)
                 require(read_file(fd, "snapshot.json", private=True) == data)
+                require(stamp(os.fstat(fd)) == before)
+                with directory(config.display_dir, private=True) as current:
+                    require(stamp(os.fstat(current)) == before)
             reason = "NO_DATA"
         except FileNotFoundError:
             source = None
@@ -134,8 +142,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        self.connection.settimeout(2)
+        self.connection.settimeout(REQUEST_SECONDS)
         self.rfile = HeaderBudget(self.rfile)
+        # One active handler and one joined watchdog: no worker pool or task queue.
+        # A socket inactivity timeout alone can be prolonged by trickled bytes.
+        self.deadline = Timer(REQUEST_SECONDS, self.expire_connection)
+        self.deadline.daemon = True
+        self.deadline.start()
+
+    def expire_connection(self) -> None:
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        finally:
+            self.deadline.cancel()
+            self.deadline.join()
 
     def log_message(self, format: str, *args: object) -> None:
         pass

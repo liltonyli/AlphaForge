@@ -286,3 +286,36 @@ def test_api_clears_first_read_when_reread_fails(
     assert result["account"]["source_status"] is None
     assert result["account"]["availability"] == ("ERROR" if mode == "change" else "UNAVAILABLE")
     assert "2000.123456789" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("replacement", ["directory", "symlink", "missing"])
+def test_api_rejects_display_directory_replacement(
+    tmp_path, account, approved_source, monkeypatch, replacement
+):
+    monkeypatch.setattr(export, "utc_now", lambda: NOW)
+    monkeypatch.setattr(server, "utc_now", lambda: NOW)
+    target = tmp_path / "dashboard-display-v1"
+    export.export_snapshot(target, {"account": approved_source(account)})
+    original = server.read_file
+    swapped = False
+
+    def changing(fd, name, **kwargs):
+        nonlocal swapped
+        data = original(fd, name, **kwargs)
+        if not swapped:
+            swapped = True
+            moved = target.with_name("old-display")
+            target.rename(moved)
+            if replacement == "symlink":
+                target.symlink_to(moved, target_is_directory=True)
+            elif replacement == "directory":
+                target.mkdir(mode=0o700)
+                (target / "snapshot.json").write_bytes(b"{invalid")
+                (target / "snapshot.json").chmod(0o600)
+        return data
+
+    monkeypatch.setattr(server, "read_file", changing)
+    result = server.dashboard(server.Config(target))
+    assert result["account"]["availability"] in {"ERROR", "UNAVAILABLE"}
+    assert result["account"]["data"] is None and result["quote"]["data"] is None
+    assert "2000.123456789" not in json.dumps(result)

@@ -2,10 +2,13 @@
 
 import http.client
 import json
-from threading import Thread
+import socket
+import time
+from threading import Event, Thread
 
 import pytest
 
+from dashboard.backend import server as server_module
 from dashboard.backend.server import Config, LocalServer
 
 
@@ -106,3 +109,74 @@ def test_duplicate_host(service):
     assert response.status == 403
     response.read()
     conn.close()
+
+
+@pytest.mark.parametrize("prefix", [b"G", b"GET /api/v1/health HTTP/1.1\r\nX-Slow: "])
+def test_overall_deadline_releases_slow_client(service, monkeypatch, prefix):
+    # Shorten the deadline for the test. The peer keeps sending within the
+    # inactivity timeout; only the absolute watchdog can interrupt that progress.
+    monkeypatch.setattr(server_module, "REQUEST_SECONDS", 0.3)
+    accepted = Event()
+    stopped = Event()
+    setup = server_module.Handler.setup
+
+    def observed(handler):
+        setup(handler)
+        accepted.set()
+
+    monkeypatch.setattr(server_module.Handler, "setup", observed)
+    peer = socket.create_connection(("127.0.0.1", service.server_port), timeout=2)
+    peer.sendall(prefix)
+    assert accepted.wait(2)
+
+    def trickle():
+        while not stopped.wait(0.04):
+            try:
+                peer.sendall(b"x")
+            except OSError:
+                break
+
+    writer = Thread(target=trickle)
+    writer.start()
+    start = time.monotonic()
+    try:
+        assert request(service, path="/api/v1/health")[0] == 200
+        assert time.monotonic() - start < 1.5
+        # The old connection has been shut down, not merely ignored.
+        peer.settimeout(1)
+        try:
+            while peer.recv(4096):
+                pass
+        except ConnectionResetError:
+            pass  # TCP may report shutdown with unread request bytes as RST.
+    finally:
+        stopped.set()
+        writer.join(timeout=2)
+        peer.close()
+    assert not writer.is_alive()
+
+
+def test_deadline_is_cancelled_and_joined(service, monkeypatch):
+    timers = []
+    timer = server_module.Timer
+
+    def tracked(*args, **kwargs):
+        item = timer(*args, **kwargs)
+        timers.append(item)
+        return item
+
+    monkeypatch.setattr(server_module, "Timer", tracked)
+    for _ in range(10):
+        assert request(service, path="/api/v1/health")[0] == 200
+    # A final request starts only after the preceding handler has joined its timer.
+    assert len(timers) == 10 and all(not t.is_alive() for t in timers[:-1])
+
+
+def test_excessive_request_line_does_not_stop_service(service):
+    with socket.create_connection(("127.0.0.1", service.server_port), timeout=2) as peer:
+        peer.sendall(b"GET /" + b"x" * 9000 + b" HTTP/1.1\r\n\r\n")
+        try:
+            assert peer.recv(4096) == b""
+        except ConnectionResetError:
+            pass
+    assert request(service, path="/api/v1/health")[0] == 200

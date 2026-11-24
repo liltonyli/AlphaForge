@@ -23,7 +23,9 @@ def require(condition: object) -> None:
         raise Rejected("INVALID_DATA")
 
 
-def decode(data: bytes) -> dict:
+def decode_json(data: bytes) -> object:
+    """Strict JSON for object and sequence publication artifacts alike."""
+
     def pairs(items: list) -> dict:
         result = {}
         for key, value in items:
@@ -32,11 +34,15 @@ def decode(data: bytes) -> dict:
         return result
 
     try:
-        result = json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: require(False))
-        require(type(result) is dict)
-        return result
+        return json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: require(False))
     except (ValueError, UnicodeError, RecursionError):
         raise Rejected("INVALID_DATA") from None
+
+
+def decode(data: bytes) -> dict:
+    result = decode_json(data)
+    require(type(result) is dict)
+    return result
 
 
 def encode(value: dict) -> bytes:

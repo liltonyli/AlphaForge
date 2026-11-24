@@ -1,0 +1,306 @@
+"""Synthetic publications: recomputed hashes must not hide contradictory contents."""
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from alphaforge.backtesting.actions import ActionSchedule, CashDividend, Evidence
+from alphaforge.backtesting.contracts import CorporateData, ExecutionContract, frame_sha256
+from alphaforge.backtesting.execution import ExecutionCosts
+from alphaforge.backtesting.models import DataSource, PriceBasis
+from alphaforge.strategies.mean_reversion import RSIMeanReversion, ZScoreMeanReversion
+from alphaforge.strategies.momentum import BreakoutMomentum, MovingAverageTrend
+from alphaforge.strategies.research import (
+    ResearchSpec,
+    ResearchWindow,
+    run_synthetic_research,
+    write_research_report,
+)
+from dashboard.backend.research import read_run
+from dashboard.backend.safeio import Rejected, sha
+from dashboard.backend.server import Config, research
+
+from .test_research import publication as publication
+
+
+def rewrite(publication: Path, name: str, value: object) -> None:
+    """Mutate only a synthetic fixture and re-sign its unauthenticated byte inventory."""
+    path = publication / name
+    path.write_text(json.dumps(value))
+    rehash(publication)
+
+
+def rehash(publication: Path) -> None:
+    marker = publication / "COMPLETE.json"
+    manifest = json.loads(marker.read_text())
+    files = sorted(p for p in publication.rglob("*") if p.is_file() and p != marker)
+    manifest["expected_artifacts"] = [p.relative_to(publication).as_posix() for p in files]
+    manifest["artifacts_sha256"] = {
+        p.relative_to(publication).as_posix(): sha(p.read_bytes()) for p in files
+    }
+    marker.write_text(json.dumps(manifest))
+
+
+def rejected(publication: Path) -> None:
+    with pytest.raises(Rejected):
+        read_run(publication, datetime.now(UTC))
+    response = research(Config(research_runs=(publication,)))
+    assert response["availability"] == "ERROR" and response["runs"] == []
+
+
+@pytest.mark.parametrize("case", ["truncated", "return", "classification", "benchmark"])
+def test_original_audit_reproductions(publication, case):
+    report = json.loads((publication / "research.json").read_text())
+    if case == "truncated":
+        (publication / "signals.json").write_text("{truncated")
+    elif case == "return":
+        report["metrics"]["total_return"]["value"] = "99"
+        (publication / "research.json").write_text(json.dumps(report))
+    elif case == "classification":
+        report["source"].update(provider="yahoo", illustrative=False)
+        report["label"] = "Historical research; unvalidated signals, no profitability claim"
+        (publication / "research.json").write_text(json.dumps(report))
+    else:
+        for path in (publication / "benchmarks").rglob("*"):
+            if path.is_file():
+                path.unlink()
+    rehash(publication)
+    rejected(publication)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "signals.json",
+        "strategy/summary.json",
+        "strategy/orders.json",
+        "strategy/trades.json",
+        "strategy/snapshots.json",
+        "strategy/events.json",
+        "benchmarks/SPY/summary.json",
+        "benchmarks/SPY/orders.json",
+        "benchmarks/SPY/trades.json",
+        "benchmarks/SPY/snapshots.json",
+        "benchmarks/SPY/events.json",
+    ],
+)
+def test_all_required_json_structures_are_checked(publication, name):
+    rewrite(publication, name, {"unsupported_schema": 2})
+    rejected(publication)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "schema",
+        "strategy",
+        "implementation",
+        "source",
+        "empty_source",
+        "reason_bound",
+        "dataset",
+        "config_hash",
+        "metric",
+        "metric_type",
+        "signal_strategy",
+        "signal_missing",
+        "signal_extra",
+        "trade_order",
+        "benchmark_comparison",
+        "benchmark_difference",
+        "benchmark_reason",
+        "benchmark_duplicate",
+        "csv",
+        "snapshot_type",
+        "duplicate_json",
+        "nan",
+        "cash",
+        "benchmark_source",
+        "extra_field",
+    ],
+)
+def test_rehashed_semantic_conflicts(publication, case):
+    name = "research.json"
+    report = json.loads((publication / name).read_text())
+    if case == "schema":
+        report["provenance"]["schema_version"] = True
+    elif case == "strategy":
+        report["strategy"] = "moving_average_trend"
+    elif case == "implementation":
+        report["strategy_implementation"] = "alphaforge.strategies.momentum.MovingAverageTrend"
+    elif case == "source":
+        report["source"]["dataset_id"] = "contradictory-synthetic-dataset"
+    elif case == "empty_source":
+        report["source"]["dataset_id"] = ""
+    elif case == "reason_bound":
+        report["metrics"]["annualized_return"] = {
+            "value": None,
+            "unavailable_reason": "x" * 257,
+        }
+    elif case == "dataset":
+        report["provenance"]["datasets"][0]["provider"] = "yahoo"
+    elif case == "config_hash":
+        report["provenance"]["configuration_sha256"] = "0" * 64
+    elif case == "metric":
+        report["metrics"]["transaction_fees"]["value"] = "99"
+    elif case == "metric_type":
+        report["metrics"]["executed_fills"] = False
+    elif case.startswith("signal_"):
+        name = "signals.json"
+        report = json.loads((publication / name).read_text())
+        if case == "signal_strategy":
+            report[0]["strategy"] = "moving_average_trend"
+        elif case == "signal_missing":
+            report.pop()
+        else:
+            report[0]["private_reference"] = "/synthetic/never-open"
+    elif case == "trade_order":
+        name = "benchmarks/SPY/trades.json"
+        report = json.loads((publication / name).read_text())
+        report[0]["fill"]["order"]["request"]["quantity"] += 1
+    elif case == "benchmark_comparison":
+        report["benchmarks"][0]["comparison"]["benchmark"]["total_return"] = "99"
+    elif case == "benchmark_difference":
+        report["benchmarks"][0]["comparison"]["total_return_difference"] = "99"
+    elif case == "benchmark_reason":
+        report["benchmarks"][1]["unavailable_reason"] = "arbitrary excuse"
+    elif case == "benchmark_duplicate":
+        report["benchmarks"].append(report["benchmarks"][0])
+    elif case == "csv":
+        path = publication / "strategy/equity.csv"
+        path.write_text(path.read_text().replace("2000", "9999"))
+    elif case == "snapshot_type":
+        name = "strategy/snapshots.json"
+        report = json.loads((publication / name).read_text())
+        report[0]["cash"] = 2000
+    elif case in {"duplicate_json", "nan"}:
+        name = "signals.json"
+        (publication / name).write_text('[{"x":1,"x":2}]' if case == "duplicate_json" else "[NaN]")
+    elif case == "cash":
+        name = "strategy/summary.json"
+        report = json.loads((publication / name).read_text())
+        report["final_cash_presentation"]["exact"] = "9999"
+    elif case == "benchmark_source":
+        name = "benchmarks/SPY/summary.json"
+        report = json.loads((publication / name).read_text())
+        report["source"]["dataset_id"] = "different-synthetic-dataset"
+    else:
+        report["schema_version"] = 99
+    if case not in {"csv", "duplicate_json", "nan"}:
+        (publication / name).write_text(json.dumps(report))
+    rehash(publication)
+    rejected(publication)
+
+
+@pytest.fixture
+def make_publication(tmp_path):
+    """Only synthetic data; exercise the unmodified producer and its optional contracts."""
+    import pandas as pd
+
+    from alphaforge.data.validation import expected_sessions
+
+    def make(model, mode="ordinary"):
+        dates = expected_sessions("2024-07-02", "2024-07-23")[:6]
+        values = (
+            [10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
+            if mode == "unfilled"
+            else [10.0, 11.0, 12.0, 11.0, 10.0, 12.0]
+        )
+        frames = {}
+        for symbol in ("NVDA",) if mode == "absent" else ("SPY", "QQQ"):
+            frames[symbol] = pd.DataFrame(
+                {
+                    "date": dates,
+                    "symbol": symbol,
+                    **{k: values for k in ("open", "close", "adj_close", "high", "low")},
+                    "volume": 10000,
+                    "dividends": 0.0,
+                    "stock_splits": 0.0,
+                    "capital_gains": 0.0,
+                }
+            )
+        source = DataSource("synthetic", "semantic-integrity-fixture-v1", PriceBasis.RAW, True)
+        window = ResearchWindow("2024-07-02", "2024-07-11")
+        corporate = None
+        if mode == "corporate":
+            evidence = Evidence(
+                "synthetic",
+                source.dataset_id,
+                datetime(2025, 1, 1, tzinfo=UTC),
+                "a" * 64,
+                "Explicit synthetic evidence; never observed data",
+            )
+            dividend = CashDividend(
+                "synthetic-dividend",
+                "SPY",
+                datetime(2024, 7, 5, 13, 30, tzinfo=UTC),
+                datetime(2024, 7, 1, tzinfo=UTC),
+                dates[-1].date(),
+                Decimal("1"),
+                evidence,
+            )
+            corporate = CorporateData(
+                ExecutionContract(
+                    evidence,
+                    tuple((s, frame_sha256(f)) for s, f in frames.items()),
+                    "Synthetic fixture reference",
+                ),
+                ActionSchedule(window.start, window.end, (dividend,), evidence, True),
+            )
+        result = run_synthetic_research(
+            frames,
+            source,
+            window,
+            ResearchSpec(model, symbols=tuple(frames)),
+            corporate_data=corporate,
+            costs=ExecutionCosts(flat_fee=Decimal("0.01")),
+        )
+        if mode == "optional":
+            result = replace(result, benchmarks=())
+        path = write_research_report(result, tmp_path).parent
+        return path, result
+
+    return make
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        RSIMeanReversion(2),
+        ZScoreMeanReversion(2),
+        MovingAverageTrend(1, 2),
+        BreakoutMomentum(2, 1),
+    ],
+)
+@pytest.mark.parametrize("mode", ["ordinary", "unfilled", "absent", "optional", "corporate"])
+def test_legitimate_producer_variants(make_publication, model, mode):
+    path, result = make_publication(model, mode)
+    response = read_run(path, datetime.now(UTC))
+    assert response["illustrative"] is True
+    assert response["metrics"]["total_return"] == str(result.metrics["total_return"].value)
+    if mode == "unfilled":
+        assert all(b.comparison is None and b.backtest is not None for b in result.benchmarks)
+    if mode == "absent":
+        assert all(b.backtest is None for b in result.benchmarks)
+    if mode == "optional":
+        assert not result.benchmarks
+
+
+@pytest.mark.parametrize("mutation", ["missing", "shape", "contract"])
+def test_optional_corporate_artifacts_are_bound(make_publication, mutation):
+    path, _ = make_publication(MovingAverageTrend(1, 2), "corporate")
+    if mutation == "missing":
+        (path / "strategy/corporate_actions.json").unlink()
+    elif mutation == "shape":
+        (path / "strategy/corporate_actions.json").write_text('[{"unsupported":true}]')
+    else:
+        name = path / "strategy/summary.json"
+        report = json.loads(name.read_text())
+        report["data_contract"]["execution"]["evidence"]["dataset_id"] = "different"
+        name.write_text(json.dumps(report))
+    rehash(path)
+    rejected(path)
