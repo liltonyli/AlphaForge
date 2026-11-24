@@ -1,78 +1,189 @@
-"""Synthetic Git repository regressions for integration inventory reconciliation."""
+"""Isolated Git fixtures for the protected-source guard. All file contents are synthetic."""
 
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from dashboard.scripts.check_protected import (
-    compare,
-    git_inventory,
-    validate_integration,
-    working_inventory,
-)
+from dashboard.scripts import check_protected as guard
+
+
+def git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(
+        ["git", "-C", repo, *args], input=data, stdout=subprocess.PIPE, check=True
+    ).stdout
 
 
 @pytest.fixture
 def synthetic_repo(tmp_path: Path) -> Path:
-    for path in ("src/core.py", "tools/check.py", "uv.lock", "pyproject.toml"):
-        target = tmp_path / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("# Explicitly synthetic fixture\n")
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(tmp_path),
-            "-c",
-            "user.name=Synthetic Test",
-            "-c",
-            "user.email=synthetic@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "Synthetic baseline",
-        ],
-        check=True,
-    )
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "Synthetic Test")
+    git(tmp_path, "config", "user.email", "synthetic@example.invalid")
+    git(tmp_path, "config", "commit.gpgsign", "false")
+    for name in (
+        "src/core.py",
+        "tools/check.py",
+        "uv.lock",
+        "pyproject.toml",
+        guard.BEFORE,
+        guard.AFTER,
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# Synthetic fixture: {name}\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "Synthetic historical base")
+    (tmp_path / "tools/new_main.py").write_text("# Synthetic main addition\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "Synthetic main")
+    git(tmp_path, "tag", "synthetic-main")
     return tmp_path
 
 
+def verify(repo: Path) -> None:
+    guard.check_repository(repo)
+    guard.validate_integration(repo, guard.git_inventory(repo, "synthetic-main"))
+
+
 def test_matching_baseline(synthetic_repo: Path) -> None:
-    compare(git_inventory(synthetic_repo, "HEAD"), working_inventory(synthetic_repo))
+    verify(synthetic_repo)
 
 
-@pytest.mark.parametrize("change", ["modify", "add", "delete", "lock"])
+@pytest.mark.parametrize("change", ["modify", "add", "delete", "lock", "new_main"])
 def test_reject_protected_delta(synthetic_repo: Path, change: str) -> None:
-    expected = git_inventory(synthetic_repo, "HEAD")
     if change == "delete":
         (synthetic_repo / "src/core.py").unlink()
     else:
-        path = {"modify": "src/core.py", "add": "tools/new.py", "lock": "uv.lock"}[change]
-        (synthetic_repo / path).write_text("# Synthetic unauthorized delta\n")
-    with pytest.raises(ValueError, match="Protected mismatch"):
-        compare(expected, working_inventory(synthetic_repo))
+        name = {
+            "modify": "src/core.py",
+            "add": "tools/new.py",
+            "lock": "uv.lock",
+            "new_main": "tools/new_main.py",
+        }[change]
+        (synthetic_repo / name).write_text("# Synthetic replacement\n")
+    with pytest.raises(ValueError, match="Worktree mismatch"):
+        verify(synthetic_repo)
 
 
 def test_dashboard_is_outside_protected_scope(synthetic_repo: Path) -> None:
-    (synthetic_repo / "dashboard").mkdir()
     (synthetic_repo / "dashboard/display.py").write_text("# Synthetic display fixture\n")
-    compare(git_inventory(synthetic_repo, "HEAD"), working_inventory(synthetic_repo))
+    verify(synthetic_repo)
 
 
 def test_reject_staged_only_addition(synthetic_repo: Path) -> None:
     path = synthetic_repo / "tools/staged.py"
     path.write_text("# Synthetic staged fixture\n")
-    subprocess.run(["git", "-C", str(synthetic_repo), "add", "tools/staged.py"], check=True)
+    git(synthetic_repo, "add", "tools/staged.py")
     path.unlink()
-    with pytest.raises(ValueError, match="Git tree/index"):
-        validate_integration(synthetic_repo, "HEAD")
+    with pytest.raises(ValueError, match="Index mismatch.*tools/staged.py"):
+        verify(synthetic_repo)
+
+
+@pytest.mark.parametrize("layer", ["HEAD", "Index", "Worktree"])
+def test_reject_single_layer_replacement(synthetic_repo: Path, layer: str) -> None:
+    path = synthetic_repo / "tools/new_main.py"
+    original = path.read_bytes()
+    path.write_text("# Synthetic revision\n")
+    if layer != "Worktree":
+        git(synthetic_repo, "add", "tools/new_main.py")
+        if layer == "HEAD":
+            git(synthetic_repo, "commit", "-qm", "Synthetic revision")
+            git(
+                synthetic_repo,
+                "restore",
+                "--source=synthetic-main",
+                "--staged",
+                "--worktree",
+                "--",
+                "tools/new_main.py",
+            )
+        else:
+            path.write_bytes(original)
+    assert bool(git(synthetic_repo, "diff", "--name-only", "synthetic-main", "HEAD")) == (
+        layer == "HEAD"
+    )
+    assert bool(git(synthetic_repo, "diff", "--name-only", "--cached", "synthetic-main")) == (
+        layer == "Index"
+    )
+    assert (path.read_bytes() != original) == (layer == "Worktree")
+    with pytest.raises(ValueError, match=rf"{layer} mismatch.*tools/new_main.py"):
+        verify(synthetic_repo)
 
 
 def test_reject_mode_change(synthetic_repo: Path) -> None:
+    git(synthetic_repo, "config", "core.filemode", "false")
     (synthetic_repo / "src/core.py").chmod(0o755)
-    with pytest.raises(ValueError, match="Git tree/index"):
-        validate_integration(synthetic_repo, "HEAD")
+    with pytest.raises(ValueError, match="Worktree mismatch.*src/core.py"):
+        verify(synthetic_repo)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_reject_same_content_symlink(synthetic_repo: Path, staged: bool) -> None:
+    path = synthetic_repo / "src/core.py"
+    target = synthetic_repo / "synthetic.txt"
+    path.rename(target)
+    path.symlink_to(target)
+    if staged:
+        git(synthetic_repo, "add", "src/core.py")
+        path.unlink()
+        path.write_bytes(target.read_bytes())
+        with pytest.raises(ValueError, match="Invalid protected file type"):
+            verify(synthetic_repo)
+    else:
+        with pytest.raises(OSError):
+            verify(synthetic_repo)
+
+
+@pytest.mark.parametrize("name", [guard.BEFORE, guard.AFTER])
+def test_reject_tampered_historical_manifest(synthetic_repo: Path, name: str) -> None:
+    (synthetic_repo / name).write_text('{"file_count": 161, "file_count": 147}\n')
+    with pytest.raises(ValueError, match=rf"Worktree mismatch.*{name}"):
+        verify(synthetic_repo)
+
+
+@pytest.mark.parametrize("commit", [guard.TARGET_MAIN, guard.ORIGINAL_BASE])
+def test_missing_pinned_object_fails_closed(synthetic_repo: Path, commit: str) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        guard.git_inventory(synthetic_repo, commit)
+
+
+def test_reject_replace_ref_and_read_original_object(synthetic_repo: Path) -> None:
+    # A replacement is present in this disposable repo only.
+    git(synthetic_repo, "replace", "synthetic-main", "synthetic-main^")
+    assert "tools/new_main.py" in guard.git_inventory(synthetic_repo, "synthetic-main")
+    with pytest.raises(ValueError, match="replacement refs"):
+        verify(synthetic_repo)
+
+
+def test_reject_unresolved_index(synthetic_repo: Path) -> None:
+    oid = git(synthetic_repo, "rev-parse", "HEAD:src/core.py").strip()
+    git(synthetic_repo, "update-index", "--force-remove", "src/core.py")
+    git(
+        synthetic_repo, "update-index", "--index-info", data=b"100644 " + oid + b" 2\tsrc/core.py\n"
+    )
+    with pytest.raises(ValueError, match="Unresolved index entry"):
+        verify(synthetic_repo)
+
+
+def test_reject_alternate_index(synthetic_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_INDEX_FILE", str(synthetic_repo / "other-index"))
+    with pytest.raises(ValueError, match="repository override"):
+        verify(synthetic_repo)
+
+
+def test_reject_intent_to_add_for_tracked_empty_blob(synthetic_repo: Path) -> None:
+    path = synthetic_repo / "src/empty.py"
+    path.touch()
+    git(synthetic_repo, "add", "src/empty.py")
+    git(synthetic_repo, "commit", "-qm", "Synthetic empty module")
+    expected = guard.git_inventory(synthetic_repo, "HEAD")
+    git(synthetic_repo, "rm", "--cached", "src/empty.py")
+    git(synthetic_repo, "add", "--intent-to-add", "src/empty.py")
+    with pytest.raises(ValueError, match="Index differs.*src/empty.py"):
+        guard.validate_integration(synthetic_repo, expected)
+
+
+def test_reject_incomplete_repository_operation(synthetic_repo: Path) -> None:
+    (synthetic_repo / ".git/index.lock").touch()
+    with pytest.raises(ValueError, match="Unfinished Git operation"):
+        verify(synthetic_repo)

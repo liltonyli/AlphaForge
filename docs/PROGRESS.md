@@ -11729,3 +11729,19 @@ pending future GitHub delivery. No push/PR/GitHub merge, real Broker/private-sta
 access, orders or spending occurred. This integration does not add execution or
 deployment approval. See [integration evidence](../dashboard/docs/MAIN_INTEGRATION.md)
 for exact commands, inventory delta, reconciliation rationale and remaining limits.
+
+## 2026-11-24 — Dashboard V0.2 protected guard and CI remediation
+
+Reproduced the integration guard false pass at the audited merge in a disposable
+copy. Committed HEAD differed on 21 protected paths while the index and worktree
+matched pinned main. The revised guard rejected that same HEAD. It independently
+checks the Git trees, index and working bytes, disables Git object replacement,
+and preserves both historical manifests. The Dashboard backend CI checkout now
+fetches full history. A local depth-one checkout failed on the missing historical
+base and a full-history checkout passed all 147 historical and 161 current entries.
+
+The focused guard suite passed 23 tests. The full Dashboard backend passed 123
+tests including those 23, with 13 upstream warnings after loopback binding was
+permitted. Offline guards, Ruff lint, the 380-file format check and Git whitespace
+checks passed. The frontend inputs were unchanged. Independent acceptance and
+hosted CI remain pending. See the [verification and handoff](../dashboard/docs/MAIN_INTEGRATION.md#protected-guard-remediation-and-independent-review-handoff-2026-11-24).

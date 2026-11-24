@@ -113,3 +113,53 @@ No push, PR creation or GitHub merge was performed. Remote main may advance afte
 fetch; reverify and reconcile before publication if it does. Historical real IBKR
 validation limits and AF-AUD-01 full Research exclusion remain unchanged.
 The final merge SHA is reported externally after commit to avoid a self-reference.
+
+## Protected guard remediation and independent review handoff (2026-11-24)
+
+The independent integration audit found two blockers at merge commit
+`ad9b476dec622e7761c28f34cd6e678ab4a6223a`. In the auditor's disposable copy,
+the committed Dashboard parent lacked 14 protected paths and differed on seven more.
+Its index and working files matched the pinned main. The old command returned
+success because neither of its two Git diffs compared main with committed HEAD.
+The same fixture now fails at the HEAD comparison and identifies all 21 paths.
+
+The guard reads tree entries at the pinned main and HEAD and reads stage-zero
+entries directly from the index. It compares exact path sets, Git modes and blob
+IDs. It also rejects unresolved stages and protected intent-to-add placeholders.
+A separate filesystem scan compares regular-file modes and raw SHA-256 hashes
+against the pinned blobs, including ignored or untracked Python files under the
+protected roots. All Git reads disable replacement objects and disallow network
+protocols. The entry point rejects replacement refs and ambiguous repository
+overrides. Missing required objects stop verification.
+
+The original base and audited Dashboard parent supply the historical 147-file
+inventory and its two saved manifests. Both manifests must also match the
+audited blobs in HEAD, the index and the worktree. The 161-file current inventory
+must reproduce the compact SHA-256 recorded above. Only the dashboard-backend
+checkout gained `fetch-depth: 0`. Its action revision and credential setting
+are preserved.
+
+| Local verification | Result |
+| --- | --- |
+| Focused synthetic guard suite | 23 passed, including the original eight scenarios |
+| Full Dashboard backend | 123 passed, zero failures or skips, 13 upstream warnings. The 23 guard tests are included. The initial sandbox run had 90 passes and 33 loopback bind setup errors. |
+| Disposable checkouts at the integrated merge with the revised guard | Depth 1 failed on the unavailable original base. Full history passed the historical records and all three current comparisons. |
+| Historical evidence negative control | Altering the saved lockfile hash in the historical manifest of a disposable full checkout failed the worktree comparison. |
+| Offline source and dependency guard | 56 locked packages and 17 TypeScript sources passed. |
+| Repository lint and format | Ruff lint passed and all 380 files passed the format check. |
+| Scope and whitespace | Source, tools, core tests and Python manifests matched pinned main. Dashboard runtime, frontend package files and historical manifests matched the audited Dashboard parent. Git whitespace checks passed. |
+
+For independent review, use a clean full-history checkout of the remediation commit.
+Confirm its sole parent is the audited merge above. Run the following with the
+locked Python environment and allow loopback binds for the full backend suite.
+
+```sh
+uv run --offline --no-sync python dashboard/scripts/check_protected.py
+uv run --offline --no-sync python -m pytest dashboard/backend_tests/test_protected_guard.py -q
+uv run --offline --no-sync python -m pytest dashboard/backend_tests -q
+```
+
+Local verification covers the two findings. Independent acceptance and hosted
+GitHub CI remain pending. Frontend tests, TypeScript and Vite were outside this
+rerun because their inputs were unchanged. AF-AUD-01 remains OPEN for excluded
+Research integration. Real IBKR data integration remains NOT VERIFIED.
