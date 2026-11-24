@@ -443,16 +443,21 @@ class _CaptureSession:
 
 
 def _sdk_order(proposal: BuyProposal, order_id: int):
+    return _sdk_limit_order(proposal, order_id, "BUY")
+
+
+def _sdk_limit_order(proposal, order_id: int, action: str):
     from ibapi.contract import Contract
     from ibapi.order import Order
 
+    o.require(action in ("BUY", "SELL"), "native_order_action")
     c, order = Contract(), Order()
     p = proposal.contract
     c.conId, c.symbol, c.secType, c.currency = p.con_id, p.symbol, p.security_type, p.currency
     c.exchange, c.primaryExchange = p.exchange, p.primary_exchange
     c.multiplier = p.multiplier
     order.orderId, order.clientId, order.account = order_id, proposal.client_id, proposal.account
-    order.action, order.orderType, order.tif = "BUY", "LMT", "DAY"
+    order.action, order.orderType, order.tif = action, "LMT", "DAY"
     order.totalQuantity, order.lmtPrice = Decimal(proposal.quantity), float(proposal.limit)
     o.require(Decimal(str(order.lmtPrice)) == proposal.limit, "buy_encoder_price")
     order.outsideRth, order.transmit, order.whatIf = False, True, False
@@ -789,13 +794,23 @@ def run_successor_once(proposal: BuyProposal, sdk: SDKBindings, **kwargs) -> dic
 
 def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
     """Use existing native journal/reconciliation; unknown permId remains unknown."""
+    from alphaforge.backtesting.models import Side
+
+    _persist_order_native(root, slot, capture, binding, sdk, Side.BUY, problems=problems)
+
+
+def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
+    """Both one-shot issuers retain the same native sources and reconciliation grammar."""
+    from alphaforge.backtesting.models import OrderRequest, Side
+
+    o.require(side is Side.BUY or side is Side.SELL, "native_order_side")
+    sell = side is Side.SELL
     if capture.perm_id is None:
         slot.record_evidence(
             {"native": "NO_CONFIRMED_PERMID", "problems": problems},
-            status="CONFLICT" if problems else "UNKNOWN",
+            status="CONFLICT" if (capture.failed if sell else problems) else "UNKNOWN",
         )
         return
-    from alphaforge.backtesting.models import OrderRequest, Side
     from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
     from alphaforge.paper.models import OrderIntent
 
@@ -849,15 +864,15 @@ def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
         "owner",
         1,
         binding.lease_epoch,
-        "paper-buy-slot",
+        "paper-sell-slot" if sell else "paper-buy-slot",
         0,
-        "paper-buy-v1",
+        "paper-sell-v1" if sell else "paper-buy-v1",
     )
     prepared = PreparedOrder(
         p.key,
         p.key,
         p.key,
-        OrderIntent(OrderRequest(p.contract.symbol, Side.BUY, p.quantity), p.limit, p.fee_budget),
+        OrderIntent(OrderRequest(p.contract.symbol, side, p.quantity), p.limit, p.fee_budget),
         slot.state["created_at"],
     )
     registration = NativeJournalBinding(
@@ -866,7 +881,7 @@ def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
         owner,
         prepared,
         identity,
-        Reservation(p.limit, 0, p.fee_budget),
+        Reservation(Decimal(0), 1, p.fee_budget) if sell else Reservation(p.limit, 0, p.fee_budget),
         Transmission.POTENTIALLY_SENT,
         capture.started_at,
         slot.state["created_at"],
@@ -897,11 +912,13 @@ def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
     snapshot = native.observation.snapshot
     if snapshot is not None:
         financial_breach = financial_breach or any(
-            Decimal(str(x.price)) > p.limit for x in snapshot.executions
+            (Decimal(str(x.price)) < p.limit if sell else Decimal(str(x.price)) > p.limit)
+            for x in snapshot.executions
         )
     status = "UNKNOWN"
     if (
-        native.status == "QUARANTINED"
+        (sell and (problems or report.orphan_fees or capture.status_conflict(report)))
+        or native.status == "QUARANTINED"
         or report.outcome.value in {"BLOCKED", "INVALID"}
         or financial_breach
     ):

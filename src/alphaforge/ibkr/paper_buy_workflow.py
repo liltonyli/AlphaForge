@@ -59,7 +59,7 @@ class HistoryMaterials:
     paths: tuple[Path, ...] = ()
 
 
-def _read_original(path: Path) -> bytes:
+def _read_original(path: Path, *, max_bytes: int = 1_048_576) -> bytes:
     directory = _private_directory(path.parent)
     fd = None
     try:
@@ -74,8 +74,8 @@ def _read_original(path: Path) -> bytes:
             and before.st_nlink == 1,
             "history_private_original",
         )
-        require(0 < before.st_size <= 1_048_576, "history_original_bound")
-        data = os.read(fd, 1_048_577)
+        require(0 < before.st_size <= max_bytes, "history_original_bound")
+        data = os.read(fd, before.st_size + 1)
         after = os.fstat(fd)
         require(
             len(data) == before.st_size
