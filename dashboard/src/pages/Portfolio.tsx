@@ -1,10 +1,15 @@
 import { zh } from '../locales/zh-CN.js';
-import { BoundaryNote, EmptyState, MetricCard, Panel, StatusBadge } from '../components/ui.js';
-
+import { BoundaryNote, EmptyState, Panel } from '../components/ui.js';
+import { AccountMetrics, EvidenceMeta, LoadNotice } from '../components/Evidence.js';
+import { UsdAmount } from '../components/UsdAmount.js';
+import { useData } from '../data.js';
 export function Portfolio() {
-  return <>
-    <div className="metric-grid portfolio-metrics"><MetricCard label={zh.metrics.balance} detail={zh.noAccount} icon="portfolio" /><MetricCard label={zh.metrics.returns} detail={zh.noPerformance} icon="health" /><MetricCard label={zh.metrics.positions} detail={zh.noPositions} icon="layers" /></div>
-    <div className="content-grid"><Panel title={zh.portfolioTitle} accessory={<StatusBadge status="NOT_CONNECTED" />}><EmptyState {...zh.portfolioEmpty} icon="portfolio" /></Panel><Panel title={zh.allocationTitle}><EmptyState {...zh.allocationEmpty} compact /></Panel></div>
-    <Panel title={zh.performanceTitle}><p className="panel-copy">{zh.performanceText}</p><BoundaryNote>{zh.portfolioNote}</BoundaryNote></Panel>
+  const { bundle } = useData(); const account = bundle?.dashboard.account;
+  return <><LoadNotice /><AccountMetrics />
+    <Panel title={zh.portfolioTitle}>
+      {account?.data ? account.data.positions.length === 0 ? <p className="panel-copy">完成的来源结果报告零持仓。此空快照未经独立认证，不代表当前账户空仓。</p> : <div className="table-scroll" role="region" aria-label="持仓明细" tabIndex={0}><table><thead><tr><th scope="col">标的</th><th scope="col">数量</th><th scope="col">平均成本（USD）</th><th scope="col">当前估值 / 盈亏</th></tr></thead><tbody>{account.data.positions.map((p) => <tr key={p.symbol}><th scope="row">{p.symbol}</th><td>{p.quantity}</td><td><UsdAmount value={p.average_cost} label={`${p.symbol} 平均成本`} /></td><td>未知</td></tr>)}</tbody></table></div> : <EmptyState {...zh.portfolioEmpty} icon="portfolio" />}
+      <EvidenceMeta item={account} />
+    </Panel>
+    <Panel title={zh.performanceTitle}><p className="panel-copy">账户盈亏未知：平均成本不是当前估值证据。净清算值、现金与购买力独立显示，不相互推导。</p><BoundaryNote>{zh.performanceText}</BoundaryNote></Panel>
   </>;
 }

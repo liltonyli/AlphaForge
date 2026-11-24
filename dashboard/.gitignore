@@ -6,3 +6,6 @@ coverage/
 *.tsbuildinfo
 .env*
 screenshots/
+
+dashboard-display-v1/
+private-display/

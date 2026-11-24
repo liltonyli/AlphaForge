@@ -1,0 +1,229 @@
+"""Verify the fixed historical evidence and protected HEAD, index and worktree entries."""
+
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ORIGINAL_BASE = "025cbb534304ad25c1a4bd7c25b5a8b7da356d65"
+AUDITED_HEAD = "27174ead11d94f105dab83f016a1b0970ef54c40"
+TARGET_MAIN = "f49f53b8baff704a7cba732a1c14200580175ed7"
+MAIN_DIGEST = "a1cee8fde7df8953f2c49648033ff26444f273e3bb1e536532872b13cafb8b7b"
+BEFORE = "dashboard/docs/protected-before.json"
+AFTER = "dashboard/docs/protected-after.json"
+ROOT_FILES = ("uv.lock", "pyproject.toml")
+
+# Git stores the owner execute bit and the object ID of the unfiltered blob.
+type Inventory = dict[str, tuple[str, str]]
+
+
+def protected(path: str) -> bool:
+    return (path.startswith(("src/", "tools/")) and path.endswith(".py")) or path in ROOT_FILES
+
+
+def git(root: Path, *args: str) -> bytes:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", root, *args], env=env)
+
+
+def check_repository(root: Path) -> None:
+    if any(
+        key in os.environ
+        for key in (
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+        )
+    ):
+        raise ValueError("Ambiguous Git repository override")
+    if Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).rstrip("\n")) != root:
+        raise ValueError("Expected the root of a Git worktree")
+    if git(root, "for-each-ref", "--format=%(refname)", "refs/replace/"):
+        raise ValueError("Git replacement refs present")
+    git_dir = Path(os.fsdecode(git(root, "rev-parse", "--absolute-git-dir")).rstrip("\n"))
+    for marker in (
+        "index.lock",
+        "HEAD.lock",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+    ):
+        if os.path.lexists(git_dir / marker):
+            raise ValueError(f"Unfinished Git operation: {marker}")
+
+
+def git_inventory(root: Path, commit: str | None) -> Inventory:
+    """Read raw tree entries, or every index stage when commit is None."""
+    if commit is None:
+        raw = git(root, "ls-files", "--stage", "-z")
+    else:
+        if git(root, "cat-file", "-t", commit) != b"commit\n":
+            raise ValueError(f"Expected a commit object: {commit}")
+        raw = git(root, "ls-tree", "-rz", commit)
+    entries: Inventory = {}
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("Truncated Git inventory")
+    for record in raw.split(b"\0")[:-1]:
+        metadata, name = record.split(b"\t", 1)
+        mode, middle, last = metadata.decode("ascii").split()
+        path = os.fsdecode(name)
+        if commit is None and last != "0":
+            raise ValueError(f"Unresolved index entry: {path}")
+        if not protected(path) and path not in (BEFORE, AFTER):
+            continue
+        oid = middle if commit is None else last
+        if (commit is not None and middle != "blob") or mode not in ("100644", "100755"):
+            raise ValueError(f"Invalid protected file type or mode: {path}")
+        if path in entries or not re.fullmatch(r"[a-f0-9]{40}", oid):
+            raise ValueError(f"Invalid protected entry: {path}")
+        entries[path] = mode, oid
+    return entries
+
+
+def blob_oid(data: bytes) -> str:
+    header = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(header + data, usedforsecurity=False).hexdigest()
+
+
+def regular_entry(parent_fd: int, name: str) -> tuple[str, str]:
+    def open_regular(filename: str, flags: int) -> int:
+        return os.open(filename, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+
+    with open(name, "rb", opener=open_regular) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Expected regular file: {name}")
+        return (
+            "100755" if info.st_mode & stat.S_IXUSR else "100644",
+            hashlib.file_digest(stream, "sha256").hexdigest(),
+        )
+
+
+def working_inventory(root: Path) -> Inventory:
+    inventory: Inventory = {}
+
+    def scan(name: str | Path, parent_fd: int | None, prefix: str) -> None:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    # Only directory entries can supply the spelling of a worktree path.
+                    path = prefix + entry.name
+                    if protected(path) or path in (BEFORE, AFTER):
+                        if not entry.is_file(follow_symlinks=False):
+                            raise ValueError(f"Expected regular file: {path}")
+                        inventory[path] = regular_entry(fd, entry.name)
+                    elif path in ("dashboard", "dashboard/docs", "src", "tools") or (
+                        prefix.startswith(("src/", "tools/")) and entry.is_dir()
+                    ):
+                        # A directory symlink is rejected by the no-follow directory open.
+                        scan(entry.name, fd, path + "/")
+        finally:
+            os.close(fd)
+
+    scan(root, None, "")
+    return inventory
+
+
+def compare(expected: Inventory, actual: Inventory, layer: str) -> None:
+    added = sorted(actual.keys() - expected.keys())
+    deleted = sorted(expected.keys() - actual.keys())
+    modified = sorted(p for p in expected.keys() & actual.keys() if expected[p] != actual[p])
+    if added or deleted or modified:
+        raise ValueError(f"{layer} mismatch: added={added}, deleted={deleted}, modified={modified}")
+
+
+def content_hashes(root: Path, entries: Inventory) -> dict[str, str]:
+    hashes = {}
+    for path, (_, oid) in entries.items():
+        data = git(root, "cat-file", "blob", oid)
+        if blob_oid(data) != oid:
+            raise ValueError(f"Invalid Git blob identity: {path}")
+        hashes[path] = hashlib.sha256(data).hexdigest()
+    return hashes
+
+
+def compact_digest(hashes: dict[str, str]) -> str:
+    return hashlib.sha256(
+        json.dumps(hashes, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def historical_evidence(root: Path) -> Inventory:
+    original = git_inventory(root, ORIGINAL_BASE)
+    audited = git_inventory(root, AUDITED_HEAD)
+    records = {p: audited.pop(p) for p in (BEFORE, AFTER)}
+    compare(original, audited, "Historical source")
+    hashes = content_hashes(root, original)
+    if len(hashes) != 147:
+        raise ValueError("Historical protected inventory count changed")
+    summary = {
+        "file_count": 147,
+        "buy_probe_sha256": compact_digest(hashes),
+        "account_artifact_sha256": hashlib.sha256(
+            json.dumps(hashes, sort_keys=True).encode()
+        ).hexdigest(),
+    }
+    for path, expected in (
+        (AFTER, summary),
+        (BEFORE, {**summary, "baseline": ORIGINAL_BASE, "inventory": hashes}),
+    ):
+        oid = records[path][1]
+        data = git(root, "cat-file", "blob", oid)
+        if blob_oid(data) != oid or json.loads(data) != expected:
+            raise ValueError(f"Invalid historical audit record: {path}")
+    return records
+
+
+def validate_integration(root: Path, expected: Inventory) -> dict[str, str]:
+    compare(expected, git_inventory(root, "HEAD"), "HEAD")
+    compare(expected, git_inventory(root, None), "Index")
+    # An intent-to-add placeholder can name the same empty blob as a tracked file.
+    pending = git(
+        root,
+        "diff-index",
+        "--cached",
+        "--ita-invisible-in-index",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        "HEAD",
+        "--",
+    )
+    for name in pending.split(b"\0"):
+        path = os.fsdecode(name)
+        if protected(path) or path in (BEFORE, AFTER):
+            raise ValueError(f"Index differs from verified HEAD: {path}")
+    hashes = content_hashes(root, expected)
+    expected_files = {p: (mode, hashes[p]) for p, (mode, _) in expected.items()}
+    compare(expected_files, working_inventory(root), "Worktree")
+    return {p: digest for p, digest in hashes.items() if protected(p)}
+
+
+def main() -> None:
+    check_repository(ROOT)
+    records = historical_evidence(ROOT)
+    expected = git_inventory(ROOT, TARGET_MAIN)
+    current = validate_integration(ROOT, expected | records)
+    if len(current) != 161 or compact_digest(current) != MAIN_DIGEST:
+        raise ValueError("Pinned main protected inventory differs from the audited baseline")
+    for ancestor in (TARGET_MAIN, AUDITED_HEAD):
+        git(ROOT, "merge-base", "--is-ancestor", ancestor, "HEAD")
+    print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
+    print(f"PASS: HEAD, index and worktree each match 161 protected files at {TARGET_MAIN}.")
+
+
+if __name__ == "__main__":
+    main()

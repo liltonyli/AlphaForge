@@ -162,3 +162,23 @@ footer { padding-top: 32px; color: var(--muted); font-size: 11px; text-align: ce
   nav a[aria-current='page'] { border-color: Highlight; }
   .theme-picker input:checked + span { outline: 2px solid Highlight; }
 }
+
+/* V0.2 evidence surfaces reuse the existing palette and spacing. */
+.refresh-button { margin: 0 0 20px; padding: 10px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); background: var(--surface); font: inherit; cursor: pointer; }
+.data-notice { padding: 16px 20px; border-radius: var(--radius); background: var(--notice); color: var(--text); }
+.evidence-meta { margin: 20px 24px; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.evidence-meta strong { color: var(--text); }
+.evidence-meta dl, .health-grid { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 2fr); gap: 10px 16px; }
+.evidence-meta dd, .health-grid dd { margin: 0; color: var(--text); }
+.evidence-meta ul { padding-left: 20px; line-height: 1.8; }
+.quote-values { display: flex; flex-wrap: wrap; gap: 20px 48px; margin: 0 24px; }
+.quote-values > div { min-width: 0; }
+.quote-values .usd-amount { margin-top: 8px; font-size: 1.25rem; font-weight: 700; }
+.financial-value { font-size: 1.5rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.usd-amount { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.usd-amount summary { cursor: pointer; }
+.usd-amount summary::marker { color: var(--muted); font-size: .6em; }
+.usd-exact { display: block; max-inline-size: 24ch; margin-top: 4px; color: var(--muted); font-size: .75rem; font-weight: 400; letter-spacing: normal; user-select: all; }
+.health-grid, .future-stages { margin: 20px 24px; line-height: 1.8; }
+.future-stages { padding-left: 20px; }
+@media (max-width: 600px) { .evidence-meta dl, .health-grid { grid-template-columns: 1fr; gap: 4px; } .evidence-meta dd, .health-grid dd { margin-bottom: 10px; } }

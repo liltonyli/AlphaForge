@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Overview } from '../src/pages/Overview.js';
 import { Health } from '../src/pages/Health.js';
 import { Portfolio } from '../src/pages/Portfolio.js';
+import { Trading } from '../src/pages/Trading.js';
 import { Strategies } from '../src/pages/Strategies.js';
 import { StatusBadge } from '../src/components/ui.js';
 import { ThemePicker } from '../src/components/ThemePicker.js';
@@ -14,14 +15,14 @@ import { pageFromHash, researchUniverse } from '../src/model.js';
 import { parseTheme, readTheme, resolveTheme, saveTheme, themeKey } from '../src/preferences.js';
 
 test('all page hashes resolve; unknown and malformed hashes safely fall back', () => {
-  for (const page of ['overview', 'health', 'portfolio', 'strategies']) assert.equal(pageFromHash(`#/${page}`), page);
+  for (const page of ['overview', 'health', 'portfolio', 'strategies', 'trading']) assert.equal(pageFromHash(`#/${page}`), page);
   for (const hash of ['', '#/orders', '#/%E0%A4%A', '#/portfolio/extra', '#main-content']) assert.equal(pageFromHash(hash), 'overview');
 });
 
 test('production pages show missing evidence without financial values or action controls', () => {
-  for (const Page of [Overview, Health, Portfolio, Strategies]) {
+  for (const Page of [Overview, Health, Portfolio, Strategies, Trading]) {
     const html = renderToStaticMarkup(createElement(Page));
-    const text = html.replace(/<[^>]*>/g, '');
+    const text = html.replace(/<[^>]*>/g, '').replace(/V\d+\.\d+/g, 'version');
     assert.doesNotMatch(text, /(?:\$|USD|CNY|[¥￥]|\d[,.]\d|\d\s*%)/);
     assert.doesNotMatch(html, /<(?:button|form|input)\b/);
     assert.doesNotMatch(html, /data-status="(?:CONNECTED|RUNNING|HEALTHY)"/);
@@ -43,11 +44,12 @@ test('configured universe is scope only, with no prices or positions', () => {
   assert.equal((html.match(/scope="row"/g) ?? []).length, 5);
 });
 
-test('service presentation distinguishes unknown risk state from absent connections', () => {
+test('service presentation never infers Broker connection or execution readiness', () => {
   const html = renderToStaticMarkup(createElement(Health));
-  assert.equal((html.match(/data-status="NOT_CONNECTED"/g) ?? []).length, 3);
-  assert.equal((html.match(/data-status="UNKNOWN"/g) ?? []).length, 1);
-  assert.match(html, /不是实时健康检查或安全评估/);
+  assert.match(html, /Broker 当前连接/);
+  assert.match(html, /未知 · 未执行探测/);
+  assert.match(html, /执行功能不可用/);
+  assert.match(html, /不能提供针对其他本机进程的操作系统隔离/);
 });
 
 test('internal status codes are localized instead of leaking into visible labels', () => {
@@ -86,7 +88,7 @@ test('theme picker exposes a labeled native radio group with one active option',
 });
 
 test('all icons have intrinsic dimensions even before CSS is available', () => {
-  const names: IconName[] = ['overview', 'health', 'portfolio', 'strategies', 'arrow', 'shield', 'layers', 'menu', 'close'];
+  const names: IconName[] = ['overview', 'health', 'portfolio', 'strategies', 'trading', 'arrow', 'shield', 'layers', 'menu', 'close'];
   for (const name of names) {
     const html = renderToStaticMarkup(createElement(Icon, { name }));
     assert.match(html, /width="20"/);

@@ -11482,3 +11482,278 @@ Remote CI was queued at publication. Exact final-HEAD results are tracked in the
 PR body and linked Actions run; no remote success is inferred from local tests.
 The PR remains open and unmerged. All real history, closure, deployment and
 fresh Broker connection/order authorization blockers above remain unresolved.
+
+## 2026-11-19 — Dashboard V0.2 isolated read-only implementation
+
+- Independently fetched and verified origin/main at
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65` with `git ls-remote`.
+  Created `feature/dashboard-v0.2-readonly-integration` in the separate
+  `AlphaForge-dashboard-v0.2` worktree. Existing main/IBKR edits, stale worktree
+  registrations and five stashes were inspected by Git metadata only and preserved.
+- Added a standard-library backend exclusively under `dashboard/backend`, an explicit
+  Owner-selected offline projector, bounded atomic private snapshot publication, strict
+  source/display validators, COMPLETE inventory research consumption, fixed loopback GET
+  routes and same-origin static frontend serving. Protected source paths were not changed.
+- Integrated account/positions, SPY one-shot evidence, data health and research summaries;
+  added the fifth Chinese Trading page as a non-executable architectural placeholder.
+  Preserved financial unknowns, precision, source statuses and evidence limitations.
+- Account public records lack observation timestamps; quote public records omit independent
+  contract/type evidence. These limits are explicit. No raw evidence references were opened,
+  no real private records were selected, and no Broker connection or execution was attempted.
+- First coherent milestone: 55 synthetic backend tests passed and TypeScript checked.
+  Expanded verification reached 98 backend tests and 19 frontend tests passing; existing
+  research/strategy/account/probe regression selection: 187 passed, 64 skipped (existing
+  account tests require the dedicated OS-denial verifier). Detailed final commands/results
+  and subsequent changes are retained in `dashboard/VERIFICATION.md`.
+- Added a separate Dashboard backend CI job while retaining existing frontend checks.
+  Remote CI was not run; no push, PR or merge occurred.
+- External blocker: browser-control host unavailable, so interactive desktop/mobile visual
+  QA could not be performed. SSR, theme/navigation static regression and real loopback HTTP
+  checks are not substitutes for browser acceptance. Independent Astra High review is pending.
+
+### Dashboard V0.2 final self-review follow-up
+
+- Cleared the retained first-read snapshot on every failed second read, with changing-file
+  and disappearing-file regressions; private source byte hashes remain disk-only.
+- Added explicit rejection tests for contradictory/unsupported quote contract and market-type
+  fields. Final focused backend suite: 102 passed; frontend suite: 19 passed.
+- The release/real-data operational decision remains NO-GO pending independent Astra High
+  acceptance and browser QA. The branch is ready for independent offline audit; real-data
+  integration is NOT VERIFIED. No collaborator approval or existing BUY authorization
+  validity is inferred from the unchanged protected digests.
+
+## 2026-11-23 — Dashboard V0.2 targeted audit remediation
+
+- Verified the exact audited parent `eee6baca8e4be0e354c42c4ad132c31a7aaae596`,
+  original base ancestry, correct V0.2 feature branch/worktree and initially clean state.
+  Preserved the original implementation and independent NO-GO audit history.
+- Reproduced all four AF-AUD-01 failures before modifying production code: each rehashed
+  malformed/contradictory publication was incorrectly accepted and its rejection test failed.
+  Added strict existing-publication schemas and cross-file source, strategy, provenance,
+  metrics, ledger/CSV and declared-benchmark consistency checks without importing the
+  research engine into the service or creating new financial metrics. Synthetic source
+  classification is bound to the current producer contract, not a human-readable label.
+- AF-AUD-02: recheck the consumed directory descriptor and safely reopened configured path;
+  replaced, missing and symlink directories clear results. AF-AUD-03: a two-second absolute
+  socket deadline ends slow requests, with one synchronous handler and one joined watchdog.
+  No unbounded workers/queues, outbound connections or framework dependencies were added.
+- Final verification: semantic-integrity suite 63 passed; complete backend 172 passed;
+  frontend 19 passed; typecheck/build, Ruff, source guards and Git whitespace checks passed.
+  Affected core regression: 187 passed, 64 skipped, 0 deselected. Skips still require the
+  specialized pinned-SDK/OS-denial fixture harness and are not passes.
+- Verification history includes the four intentional original red tests and one subsequent
+  TCP-close assertion failure (macOS reset versus EOF), corrected in the test without
+  changing server behavior. Detailed commands/results and audit dispositions are in
+  `dashboard/VERIFICATION.md` and `dashboard/docs/AUDIT_REMEDIATION.md`.
+- All 147 protected files and existing digest algorithms remain unchanged from the audited
+  parent and original base. No protected source, dependency lock, risk/execution module,
+  existing other worktree or stash was changed. No private evidence, Broker connection,
+  account access, real-source import/export, order, paid service, push, PR or merge occurred.
+- Browser-control retry still reports "The browser access host is unavailable". Browser
+  interaction/mobile/refresh/disconnect acceptance and real-data integration remain NOT
+  VERIFIED. Sustained local floods and OS-stalled disk I/O are not availability guarantees.
+- The local remediation is prepared for a focused commit on the same branch and targeted
+  independent re-review. This implementation milestone does not claim reviewer approval
+  or reverse the prior release NO-GO; browser acceptance remains outstanding.
+
+## 2026-11-23 — AF-AUD-01 final targeted development remediation
+
+- Verified a clean V0.2 worktree on feature/dashboard-v0.2-readonly-integration
+  at exact HEAD 34ab52839e8681b9df9f7a3aeaf83acc4831f2f5 before changes.
+- Reproduced all five independent cases on unchanged source. Four contradictions
+  returned AVAILABLE with one run each. The valid producer Decimal parameter
+  0E-1000 returned ERROR with no runs. The permanent red-test run recorded
+  0 passed, 5 failed, 0 skipped, 63 deselected.
+- Corrected full benchmark-session equality, terminal order-event cardinality,
+  schema validation of both duplicated parameter/specification copies, and
+  the evaluation-defined share-quantity identity for open-position episodes,
+  including split-before-trade ordering and dividend quantity neutrality.
+  Internal model Decimal parameters retain exact strings under bounded parsing;
+  public financial Decimal checks remain unchanged. No performance replay was added.
+- Focused research/publication verification of the candidate recorded 112 passed,
+  0 failed, 0 skipped, 0 deselected. The strengthened held-split selection recorded
+  4 passed, 0 failed, 0 skipped, 92 deselected. Final actual-worktree Dashboard backend
+  regression recorded 205 passed, 0 failed, 0 skipped, 0 deselected, including all
+  existing directory identity and HTTP deadline/recovery cases.
+- Frontend verification from identical tracked source recorded 19 passed, 0 failed,
+  0 skipped, 0 deselected. Production/test TypeScript checks and production Vite build
+  passed. The default Vite configuration bundler initially encountered a sandbox
+  write denial through the node_modules symlink. The native config loader built
+  successfully with all outputs in the temporary copy. Ruff lint, format and Git
+  whitespace checks passed. Static offline/API-client guards passed.
+- All 147 protected files match the original feature base
+  025cbb534304ad25c1a4bd7c25b5a8b7da356d65, the protected manifest and the worktree.
+  Buy/Probe digest d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063
+  and Account digest 0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da
+  remain unchanged. No protected modules or dependency locks were modified.
+- Automatic approval review initially rejected worktree writes under the prior
+  audit's read-only instruction. The user explicitly authorized this development
+  thread's two source/test files, necessary audit documentation, progress notes
+  and one local commit in chat. Independent audit threads remain read-only.
+- This is implementation verification, not independent acceptance. AF-AUD-01 awaits
+  independent re-review of the local remediation increment. AF-AUD-02/03 production
+  files were untouched. Browser acceptance remains outstanding and real IBKR data
+  integration remains NOT VERIFIED. No private evidence, credentials, Broker access,
+  orders, paid service, push, PR, rebase or merge occurred.
+
+## 2026-11-23 — AF-AUD-01 narrow producer-contract remediation
+
+- Verified clean V0.2 branch `feature/dashboard-v0.2-readonly-integration` at
+  `eec7f29f89d0164083289c46aaca171afb3ee4c1`, whose sole parent is
+  `34ab52839e8681b9df9f7a3aeaf83acc4831f2f5`.
+- Reproduced both reviewed defects on that revision with actual synthetic producer
+  outputs. The first run recorded 3 passed, 4 failed, 0 skipped, 96 deselected,
+  including two test assertions that incorrectly required the benchmark to hold
+  shares at the split. Removing that assumption produced 3 passed, 4 failed,
+  0 skipped, 96 deselected. All four failures in the corrected run were expected
+  product behavior mismatches, including contradictions in a zero-held benchmark.
+- Reused internal bounded Decimal parsing for the three regime thresholds.
+  Validated split declarations against accumulated quantities in strategy and
+  benchmark records, including applied ratio, integer divisibility, and share bounds.
+- Focused synthetic verification recorded 42 passed, 0 failed, 0 skipped,
+  67 deselected, including all five earlier cases and a completed episode with
+  two held splits. The actual worktree's full Dashboard backend suite recorded
+  218 passed, 0 failed, 0 skipped, 0 deselected.
+- Frontend tests from the tracked source copy recorded 19 passed, 0 failed,
+  0 skipped, 0 deselected. TypeScript production and test checks, Vite build
+  with the native config loader, Ruff lint and format, offline source guards,
+  and Git whitespace verification passed.
+- Independently compared 147 protected files against the original feature base
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`. Buy/Probe digest
+  `d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063` and
+  Account digest
+  `0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da` matched
+  the published inventory. See `dashboard/docs/AUDIT_REMEDIATION.md` for the
+  targeted review handoff. Independent re-review and browser acceptance are pending.
+  Real IBKR data integration is NOT VERIFIED.
+
+## 2026-11-23 — AF-AUD-01 regime ranges and action schedule uniqueness
+
+- Verified a clean V0.2 worktree on `feature/dashboard-v0.2-readonly-integration`
+  at `c1a7716713c20086ead4859dad0397cf9bedd996`, with parent
+  `eec7f29f89d0164083289c46aaca171afb3ee4c1`.
+- Replayed the prior review's range and duplicate-split fixtures before editing.
+  The original HEAD recorded 3 passed, 7 failed, 0 skipped, 6 deselected.
+  All seven failures reproduced the reviewed contract violations.
+- Added exact Decimal comparisons for the three regime thresholds and action
+  schedule checks for unique event IDs and unique kind, symbol, and session keys.
+  Existing parsing limits and original serialized values are preserved.
+- The prior review fixtures recorded 16 passed, 0 failed, 0 skipped, 0 deselected
+  against the candidate. Focused publication checks recorded 54 passed, 0 failed,
+  0 skipped, 67 deselected. The selection included the prior five regressions,
+  valid signed and exponent zeros, correct and contradictory split quantities,
+  valid same-session different-kind actions, and optional benchmark states.
+- The actual V0.2 worktree's Dashboard backend suite recorded 230 passed, 0 failed,
+  0 skipped, 0 deselected, including existing directory identity and HTTP cases.
+  Frontend recorded 19 passed, 0 failed, 0 skipped, 0 deselected. The TypeScript
+  checks, Vite build with the native config loader, Dashboard Ruff lint and
+  format, and offline source guard passed.
+- Independently compared 147 protected files to the original feature base
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`. Buy/Probe digest
+  `d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063`
+  and Account digest
+  `0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da`
+  matched the existing inventory. Independent acceptance and browser acceptance
+  remain pending. Real IBKR data integration remains NOT VERIFIED.
+
+## Dashboard V0.2 research scope reduction (2026-11-24)
+
+Removed the Dashboard research reader, publication validator and source selection
+from the delivery after the review of `3aa92d3401d5e13494b1cca100bab8fed5e0943a`.
+AF-AUD-01 remains OPEN for full Research. Its code and tests remain in that parent.
+The research GET always returns UNAVAILABLE and an empty list. Health reports the
+same status. The five Chinese pages retain the account, positions, SPY quote,
+health and read-only Trading views. Strategies explains the V0.2 exclusion.
+
+Local verification passed 100 backend and 19 frontend tests with zero failures,
+skips or deselections. Typechecks, build, Ruff and offline guards passed.
+The 147 protected files matched the feature base. AF-AUD-02/03 retain their
+original directory identity and HTTP scope. Independent reduced-scope review and
+browser acceptance are pending. Real IBKR data integration is NOT VERIFIED.
+See [verification](../dashboard/VERIFICATION.md) and the
+[independent audit handoff](../dashboard/docs/AUDIT_HANDOFF.md).
+
+## Dashboard V0.2 timestamp precision (2026-11-24)
+
+Reproduced the 30.000001-second Portfolio failure on
+`32f43baaaf486e4dd353f563395afcc28a5f935b`. The reviewed frontend now checks
+the response's exact UTC microsecond chronology and quote freshness. A legitimate
+STALE quote preserves NetLiquidation and the MSFT holding; contradictory data
+still clears the bundle. The backend and data provider required no changes.
+Verified 100 backend, 21 frontend and 6 headless Chrome tests, all passing with
+zero skips or deselections. Typecheck, build, offline guards, Ruff and all 147
+protected source hashes passed. See the [boundary matrix and independent
+re-review steps](../dashboard/VERIFICATION.md). Real IBKR remains NOT VERIFIED.
+
+## Dashboard V0.2 USD display polish (2026-11-24)
+
+Account balances, SPY bid and ask, and position average costs display grouped
+USD amounts with two fractional digits. Integer arithmetic rounds ties away
+from zero and marks amounts whose numeric value changed. A keyboard-accessible
+disclosure exposes each source string as selectable text, including distinct
+bid and ask values that round to the same amount. A nonzero negative sub-cent
+amount can display as approximately -0.00. Exact zero displays as 0.00.
+
+Frontend verification passed 25 tests, including rounding, source precision,
+and responsive CSS regressions. TypeScript checks and the Vite production
+build passed. Six production browser checks passed against a synthetic
+loopback snapshot at 1440, 390, and 320 pixels. They covered keyboard and touch
+disclosure, equal rounded quotes, and wrapping a 128-character source value
+inside the holdings table. The Dashboard backend regression passed 100 tests
+with 13 upstream deprecation warnings after the loopback bind was permitted.
+Offline source and lock guards, Git whitespace checks, and all 147 protected
+source inventory entries passed. Real IBKR data integration remains unverified.
+
+## Dashboard V0.2 pinned-main local integration (2026-11-24)
+
+Fetched and verified main `f49f53b8baff704a7cba732a1c14200580175ed7`, unchanged
+from the previously observed target. Locally merged it into the audited Dashboard
+HEAD `27174ead11d94f105dab83f016a1b0970ef54c40`, retaining all prior history.
+Only this progress document conflicted; main's entire text and every Dashboard
+insertion were preserved. No financial-core conflict or feature-side protected
+source change occurred. Main contributes 14 added and 7 modified protected files,
+zero deletions; all 161 current files exactly match its pinned tree.
+
+Historical 147-file manifests remain unchanged. The guard now separates historical
+Git-blob/hash evidence from pinned-current-main working/index comparisons and
+executes no financial-core functions. Eight synthetic Git regressions cover its
+boundaries. Full Dashboard backend: 108 passed, 13 upstream deprecation warnings;
+frontend: 25 passed; no failures or skips in final runs. Typechecks, production
+build, offline guards, repository Ruff lint/format and whitespace checks passed.
+The first backend attempt had 33 sandbox loopback-bind setup errors; permitted
+reruns passed. Runtime Dashboard sources, USD formatting and exact disclosures
+remain unchanged. Research remains UNAVAILABLE; Trading remains read-only.
+
+GO for local PR preparation against this pinned main. Full repository CI remains
+pending future GitHub delivery. No push/PR/GitHub merge, real Broker/private-state
+access, orders or spending occurred. This integration does not add execution or
+deployment approval. See [integration evidence](../dashboard/docs/MAIN_INTEGRATION.md)
+for exact commands, inventory delta, reconciliation rationale and remaining limits.
+
+## 2026-11-24 — Dashboard V0.2 protected guard and CI remediation
+
+Reproduced the integration guard false pass at the audited merge in a disposable
+copy. Committed HEAD differed on 21 protected paths while the index and worktree
+matched pinned main. The revised guard rejected that same HEAD. It independently
+checks the Git trees, index and working bytes, disables Git object replacement,
+and preserves both historical manifests. The Dashboard backend CI checkout now
+fetches full history. A local depth-one checkout failed on the missing historical
+base and a full-history checkout passed all 147 historical and 161 current entries.
+
+The focused guard suite passed 23 tests. The full Dashboard backend passed 123
+tests including those 23, with 13 upstream warnings after loopback binding was
+permitted. Offline guards, Ruff lint, the 380-file format check and Git whitespace
+checks passed. The frontend inputs were unchanged. Independent acceptance and
+hosted CI remain pending. See the [verification and handoff](../dashboard/docs/MAIN_INTEGRATION.md#protected-guard-remediation-and-independent-review-handoff-2026-11-24).
+
+## 2026-11-24 — Dashboard V0.2 worktree path identity
+
+Reproduced the incorrect path spellings and omitted Python-named directory on
+a case-insensitive macOS volume. The guard now takes every protected path
+component from an enumerated directory entry and rejects directories at
+protected file paths. The 40 guard regressions and 100 other Dashboard backend
+tests passed, including the 33 HTTP tests rerun with loopback bind permission.
+Historical evidence, the 161-file pinned inventory, the 21-path negative
+control, full and detached PR checkout fixtures, offline guards, Ruff and Git
+whitespace checks passed. Hosted Linux CI and independent acceptance are pending.
+See the [worktree path verification record](../dashboard/docs/MAIN_INTEGRATION.md#worktree-path-identity-remediation-2026-11-24).
