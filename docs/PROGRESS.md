@@ -11779,3 +11779,20 @@ Verified the remote main at `c6d6304d322a08a78b0dcad82cfc59f1bf0c5ab6` and devel
 Independent Astra High review found and rechecked kernel pending-input handling during short writes, historical time/pin validation, cross-stream execution/status price checks, crash evidence retention and concurrent recovery inspection. The final independent focused suite passed 85 tests. The 165-file protected source digest is `2da0034e95181ce73ecdc87db3b86f7c2c00a1024dee352b00da2246a70ff4ad`. The Owner runbook, review disposition and reproducible source inventory are in [SELL V1](IBKR_PAPER_SELL_V1.md), [independent audit](IBKR_PAPER_SELL_AUDIT.md) and [source inventory](IBKR_PAPER_SELL_SOURCE.json).
 
 Operational decision remains NO-GO. Development used synthetic Broker peers and private temporary state. The historical BUY successor remains POTENTIALLY_SENT / UNKNOWN with its original cash and fee holds. Real Broker connectivity, ordering, cancellation, release and merge require separate Owner authority.
+
+## 2026-11-24 — Single-Mac Paper SELL V1.2
+
+Developed against GitHub main at b0f2389499cc81060a76641310d3cec05d779671.
+The controlled local recovery verifies the complete legacy failure and retains
+old evidence and fees. Terminal closure transfers a single share in place.
+The new identity runs through SELL acquisition, Risk, TTY approval, journal and
+physical write fencing. A socket-denied synthetic launcher test with a real
+controlling PTY reached a single simulated fill. Separate synthetic process
+exits exercised enrollment, closure, claim and declaration. The accepted
+rollback risks and future Owner procedure are in [the runbook](IBKR_PAPER_SELL_V12.md).
+
+Independent Astra High audit and directed fixes completed for the V1.2
+implementation at 13f61d1. The reviewer approved PR handoff after independent
+wire replay, source inventory comparison and synthetic duplicate-entry checks.
+Development's seven socket-denied SDK suites passed 316 cases with a controlling
+PTY. See the [audit disposition](IBKR_PAPER_SELL_V12.md#independent-audit).

@@ -86,7 +86,13 @@ class Snapshot:
 
 @decimal_math
 def assess(
-    p: SellProposal, link: BuyLink, snap: Snapshot, reserved: Decimal, now: datetime
+    p: SellProposal,
+    link: BuyLink,
+    snap: Snapshot,
+    reserved: Decimal,
+    now: datetime,
+    *,
+    held_fees=Decimal(0),
 ) -> dict:
     p.validate(link)
     require_rth(now)
@@ -115,7 +121,8 @@ def assess(
     # AvailableFunds is observed capacity. Deduct the original held cash and fee claims
     # conservatively. Never credit expected sale proceeds or release the BUY reservation.
     amount(snap.available_funds)
-    capacity = snap.available_funds - link.cash_held - link.fees_held
+    amount(held_fees)
+    capacity = snap.available_funds - link.cash_held - link.fees_held - held_fees
     ceiling = Decimal(2000)
     limits = PaperLimits(ceiling, ceiling, ceiling, ("SPY",), timedelta(seconds=30))
     check_projection(
@@ -141,24 +148,8 @@ class SellSlot:
     def __init__(self, root: Path, p: SellProposal, link: BuyLink, binding: RuntimeBinding):
         p.validate(link)
         binding.validate(p)
-        self.control = DispatchControl()
-        self.write_lock = Lock()
-        self.storage_fenced = False
-        self.approval = None
-        self.last = None
-        self.pid = os.getpid()
-        self.state = {
-            "orders": (),
-            "created_at": self.now(),
-            "phase": "CLAIMED",
-            "status": "NOT_SENT",
-            "transmission": "NOT_SENT",
-            "approval_consumed": False,
-            "reserved_shares": 1,
-            "reserved_fees": p.fee_budget,
-            "broker_acknowledged": False,
-            "retry_authorized": False,
-        }
+        self._initialize_fences()
+        self.state = self._claimed_state(p.fee_budget)
         self.store = StateStore(root / "sell.sqlite3", create=True, timeout=0.1, execution=True)
         try:
             self.store.initialize(
@@ -179,6 +170,28 @@ class SellSlot:
         except BaseException:
             self.store.close()
             raise
+
+    def _initialize_fences(self):
+        self.control = DispatchControl()
+        self.write_lock = Lock()
+        self.storage_fenced = False
+        self.approval = None
+        self.last = None
+        self.pid = os.getpid()
+
+    def _claimed_state(self, fees):
+        return {
+            "orders": (),
+            "created_at": self.now(),
+            "phase": "CLAIMED",
+            "status": "NOT_SENT",
+            "transmission": "NOT_SENT",
+            "approval_consumed": False,
+            "reserved_shares": 1,
+            "reserved_fees": fees,
+            "broker_acknowledged": False,
+            "retry_authorized": False,
+        }
 
     def now(self):
         now, ns = datetime.now(UTC), monotonic_ns()

@@ -372,6 +372,70 @@ def run_owner(
     check_source()
     link = load_link(root, sdk, xml_pin, slot_pin)
     session, key = uuid.uuid4().hex, uuid.uuid4().hex
+    return _run_session(
+        sdk,
+        terminal,
+        root,
+        link,
+        (session, key),
+        None,
+        source_sha256,
+        deployment_sha256,
+        check_source,
+        xml_pin,
+        slot_pin,
+    )
+
+
+def run_recovery_owner(sdk, terminal: OperatorTerminal, **pins):
+    from alphaforge.ibkr.paper_sell_recovery import approved_transfer
+
+    root = sell_root()
+    require_rth(datetime.now(UTC))
+    with approved_transfer(root, sdk, terminal, **pins) as recovery:
+        return _run_session(
+            sdk,
+            terminal,
+            root,
+            recovery.link,
+            recovery.identities,
+            recovery,
+            pins["source_sha256"],
+            pins["deployment_sha256"],
+            pins["check_source"],
+            pins["xml_pin"],
+            pins["slot_pin"],
+        )
+
+
+class _SuccessorActivation(_SellActivation):
+    def open_socket(self):
+        return _BuyActivation.open_socket(self)
+
+
+def _run_session(
+    sdk,
+    terminal,
+    root,
+    link,
+    identities,
+    recovery,
+    source_sha256,
+    deployment_sha256,
+    check_source,
+    xml_pin,
+    slot_pin,
+):
+    from alphaforge.ibkr.paper_sell_recovery import POLICY, TransferredSlot
+    from alphaforge.ibkr.paper_sell_recovery import PROFILE as RECOVERY_PROFILE
+
+    session, key = identities
+    premises = (*PREMISES, POLICY) if recovery else PREMISES
+    recovery_review = (
+        {"closure_sha256": recovery.journal.receipt, "retained_old_sell_fees": recovery.old_fees}
+        if recovery
+        else {}
+    )
     terms = terminal.read(
         f"Paper {link.account} client {link.client_id}. Fresh SELL 1 SPY LMT DAY. Enter USD "
         "MINIMUM_LIMIT FEE_ALLOWANCE OTHER_RESERVED_SPY_SHARES (include uncertain claims; "
@@ -393,7 +457,7 @@ def run_owner(
                 "history": HISTORY,
                 "link": asdict(link),
                 "proposal": asdict(p),
-                "premises": PREMISES,
+                "premises": premises,
                 "source": source_sha256,
             }
         )
@@ -420,11 +484,17 @@ def run_owner(
             deployment_sha256,
             "PAPER",
         )
-        slot = SellSlot(root, p, link, binding)
-        slot.commit("START", {"premises": PREMISES, "at": consent_at, "reserved": reserved})
+        slot = (
+            TransferredSlot(recovery, p, link, binding)
+            if recovery
+            else SellSlot(root, p, link, binding)
+        )
+        slot.commit("START", {"premises": premises, "at": consent_at, "reserved": reserved})
         capture = _SellCapture(sdk, p)
 
         def check():
+            if recovery:
+                recovery.journal.assert_revision()
             lease.check()
             o.require(
                 not slot.control.status[3] and not capture.failed and monotonic_ns() < deadline,
@@ -448,13 +518,17 @@ def run_owner(
                 check()
                 yield
 
+        if recovery:
+            check_source()
+            pinned_materials(root, xml_pin, slot_pin)
+        activation = _SuccessorActivation if recovery else _SellActivation
         stage = "acquisition"
         boundary = _SellBoundary(
             sdk,
             capture.wrapper(),
             lease,
             config=_Config(p.account, p.client_id),
-            activation=_SellActivation(check, guard),
+            activation=activation(check, guard),
             deadline_ns=deadline,
             clock=monotonic_ns,
         )
@@ -504,14 +578,22 @@ def run_owner(
             slot.commit("BROKER", {"event": "admission_sources", **sources})
         stage = "owner_approval"
         review_time = slot.now()
-        assessment = assess(p, link, snap, reserved, review_time)
+        assessment = assess(
+            p,
+            link,
+            snap,
+            reserved,
+            review_time,
+            held_fees=recovery.old_fees if recovery else Decimal(0),
+        )
         expires = min(
             consent_at + timedelta(seconds=60),
             snap.quote_at + timedelta(seconds=30),
             rth_close(review_time),
         )
         review = {
-            "profile": PROFILE,
+            "profile": RECOVERY_PROFILE if recovery else PROFILE,
+            **recovery_review,
             "binding": asdict(binding),
             "proposal": asdict(p),
             "order_id": oid,
@@ -528,7 +610,7 @@ def run_owner(
             "risk": assessment,
             "history": HISTORY,
             "buy_link": asdict(link),
-            "premises": PREMISES,
+            "premises": premises,
             "premises_at": consent_at,
             "expires_at": expires,
         }

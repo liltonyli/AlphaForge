@@ -1,5 +1,8 @@
 # First Paper SELL V1.1
 
+This document records the V1.1 decision. The separately approved Single-Mac
+Paper policy has a dedicated [V1.2 recovery launcher and runbook](IBKR_PAPER_SELL_V12.md).
+
 **Operational decision: NO-GO.** The first SPY SELL identity remains claimed with
 one share and its original fee reservation. Its journal reports local
 `CLAIMED / NOT_SENT`. Broker-global history is unverified. The original BUY
