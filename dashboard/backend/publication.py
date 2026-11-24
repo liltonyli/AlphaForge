@@ -86,7 +86,7 @@ def decimals(*names: str) -> dict[str, Validator]:
     return dict.fromkeys(names, decimal)
 
 
-def parameter_decimal(value: object) -> None:
+def parameter_decimal(value: object) -> Decimal:
     """Bound parsing of internal model parameters without restricting zero exponents."""
     require(type(value) is str and 0 < len(value) <= MAX_FILE)
     require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", value))
@@ -95,6 +95,7 @@ def parameter_decimal(value: object) -> None:
         require(number.is_finite() and number.copy_abs() < Decimal("1e100"))
     except DecimalException:
         raise Rejected("INVALID_DATA") from None
+    return number
 
 
 def measure(value: object) -> None:
@@ -134,7 +135,9 @@ WINDOW = fields(dict.fromkeys(("start", "end", "holdout_start"), day))
 REGIME_CONFIG = fields(
     {
         **dict.fromkeys(("trend_window", "volatility_window", "drawdown_window"), integer),
-        **dict.fromkeys(("high_volatility", "trend_band", "drawdown_trigger"), parameter_decimal),
+        "high_volatility": lambda value: require(0 < parameter_decimal(value) <= Decimal("1e18")),
+        "trend_band": lambda value: require(0 <= parameter_decimal(value) < 1),
+        "drawdown_trigger": lambda value: require(0 < parameter_decimal(value) <= 1),
     }
 )
 PARAMETERS = {
@@ -339,6 +342,28 @@ def action(value: object) -> None:
     fields(common | schema)(value)
 
 
+def action_session(effective_at: str) -> str:
+    # A declared XNYS session open falls on its session date in UTC.
+    return datetime.fromisoformat(effective_at).astimezone(UTC).date().isoformat()
+
+
+def action_schedule(value: object) -> None:
+    require(type(value) is list)
+    event_ids = set()
+    action_keys = set()
+    for event in value:
+        action(event)
+        event_id = event["event_id"]
+        if "effective_at" in event:
+            kind, effective_at = "split", event["effective_at"]
+        else:
+            kind, effective_at = "dividend", event["ex_at"]
+        key = (kind, event["symbol"], action_session(effective_at))
+        require(event_id not in event_ids and key not in action_keys)
+        event_ids.add(event_id)
+        action_keys.add(key)
+
+
 def corporate(value: object) -> None:
     fields(
         {
@@ -356,7 +381,7 @@ def corporate(value: object) -> None:
                 {
                     "coverage_start": day,
                     "coverage_end": day,
-                    "events": sequence(action),
+                    "events": action_schedule,
                     "evidence": EVIDENCE,
                     "complete": choice(True),
                 }
@@ -558,10 +583,7 @@ def position_quantities(
     splits = {}
     for event in contract["actions"]["events"] if contract is not None else ():
         if "effective_at" in event:
-            # An XNYS session open falls on its session date in UTC.
-            session = (
-                datetime.fromisoformat(event["effective_at"]).astimezone(UTC).date().isoformat()
-            )
+            session = action_session(event["effective_at"])
             key = (event["event_id"], event["symbol"], session)
             require(key not in splits)
             splits[key] = (event["numerator"], event["denominator"])

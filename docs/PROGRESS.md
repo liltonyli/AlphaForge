@@ -10707,3 +10707,32 @@ separate Owner network approval remain required for real Paper API acceptance.
   the published inventory. See `dashboard/docs/AUDIT_REMEDIATION.md` for the
   targeted review handoff. Independent re-review and browser acceptance are pending.
   Real IBKR data integration is NOT VERIFIED.
+
+## 2026-11-23 — AF-AUD-01 regime ranges and action schedule uniqueness
+
+- Verified a clean V0.2 worktree on `feature/dashboard-v0.2-readonly-integration`
+  at `c1a7716713c20086ead4859dad0397cf9bedd996`, with parent
+  `eec7f29f89d0164083289c46aaca171afb3ee4c1`.
+- Replayed the prior review's range and duplicate-split fixtures before editing.
+  The original HEAD recorded 3 passed, 7 failed, 0 skipped, 6 deselected.
+  All seven failures reproduced the reviewed contract violations.
+- Added exact Decimal comparisons for the three regime thresholds and action
+  schedule checks for unique event IDs and unique kind, symbol, and session keys.
+  Existing parsing limits and original serialized values are preserved.
+- The prior review fixtures recorded 16 passed, 0 failed, 0 skipped, 0 deselected
+  against the candidate. Focused publication checks recorded 54 passed, 0 failed,
+  0 skipped, 67 deselected. The selection included the prior five regressions,
+  valid signed and exponent zeros, correct and contradictory split quantities,
+  valid same-session different-kind actions, and optional benchmark states.
+- The actual V0.2 worktree's Dashboard backend suite recorded 230 passed, 0 failed,
+  0 skipped, 0 deselected, including existing directory identity and HTTP cases.
+  Frontend recorded 19 passed, 0 failed, 0 skipped, 0 deselected. The TypeScript
+  checks, Vite build with the native config loader, Dashboard Ruff lint and
+  format, and offline source guard passed.
+- Independently compared 147 protected files to the original feature base
+  `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`. Buy/Probe digest
+  `d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063`
+  and Account digest
+  `0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da`
+  matched the existing inventory. Independent acceptance and browser acceptance
+  remain pending. Real IBKR data integration remains NOT VERIFIED.

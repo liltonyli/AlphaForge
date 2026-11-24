@@ -204,7 +204,7 @@ def make_publication(tmp_path):
 
     from alphaforge.data.validation import expected_sessions
 
-    def make(model, mode="ordinary", *, regime=None):
+    def make(model, mode="ordinary", *, regime=None, dividend_on_split=False):
         dates = expected_sessions("2024-07-02", "2024-07-23")[:6]
         values = (
             [10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
@@ -278,6 +278,8 @@ def make_publication(tmp_path):
                         evidence,
                     ),
                 )
+            if dividend_on_split:
+                events += (replace(dividend, ex_at=events[0].effective_at),)
             corporate = CorporateData(
                 ExecutionContract(
                     evidence,
@@ -447,9 +449,25 @@ def test_order_event_cardinality(publication, make_publication, prefix, mutation
     rejected(publication)
 
 
-@pytest.mark.parametrize("trend_band", ["0.01", "0E-1000"])
-def test_regime_decimal_publication(make_publication, trend_band):
-    regime = RegimeConfig(2, 2, 2, trend_band=Decimal(trend_band))
+@pytest.mark.parametrize(
+    ("high_volatility", "trend_band", "drawdown_trigger"),
+    [
+        ("0.30", "0.01", "0.15"),
+        ("1E-1000", "0E-1000", "1E-1000"),
+        ("1E18", "-0E-1000", "1"),
+    ],
+)
+def test_regime_decimal_publication(
+    make_publication, high_volatility, trend_band, drawdown_trigger
+):
+    regime = RegimeConfig(
+        2,
+        2,
+        2,
+        high_volatility=Decimal(high_volatility),
+        trend_band=Decimal(trend_band),
+        drawdown_trigger=Decimal(drawdown_trigger),
+    )
     path, _ = make_publication(RSIMeanReversion(2), regime=regime)
     report = json.loads((path / "research.json").read_bytes())
     stored = report["specification"]["regime"]
@@ -509,5 +527,91 @@ def test_published_split_ratios(make_publication, numerator, denominator):
         actions = json.loads(actions_path.read_text())
         actions[0]["quantity_after"] = actions[0]["quantity_before"] * numerator
         actions_path.write_text(json.dumps(actions))
+    rehash(path)
+    rejected(path)
+
+
+def write_configuration(path: Path, report: dict) -> None:
+    provenance = report["provenance"]
+    provenance["configuration_sha256"] = sha(
+        json.dumps(provenance["configuration"], sort_keys=True, separators=(",", ":")).encode()
+    )
+    (path / "research.json").write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("high_volatility", "0"),
+        ("high_volatility", "1E19"),
+        ("trend_band", "-1E-1000"),
+        ("trend_band", "1"),
+        ("drawdown_trigger", "0"),
+        ("drawdown_trigger", "1.01"),
+    ],
+)
+def test_regime_decimal_outside_producer_range(make_publication, field, value):
+    path, _ = make_publication(RSIMeanReversion(2), regime=RegimeConfig(2, 2, 2))
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+    report = json.loads((path / "research.json").read_text())
+    report["specification"]["regime"][field] = value
+    report["provenance"]["configuration"]["specification"]["regime"][field] = value
+    write_configuration(path, report)
+    rehash(path)
+    rejected(path)
+
+
+def test_same_session_split_and_dividend(make_publication):
+    path, result = make_publication(MovingAverageTrend(1, 2), "split", dividend_on_split=True)
+    for bundle in (result.backtest, result.benchmarks[0].backtest):
+        split, dividend = bundle.corporate_actions[:2]
+        assert (split.kind, dividend.kind) == ("split", "dividend_entitlement")
+        assert split.symbol == dividend.symbol == "SPY" and split.session == dividend.session
+        assert split.quantity_after == dividend.quantity_before
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+
+
+def test_zero_position_splits_on_distinct_sessions(make_publication):
+    path, result = make_publication(MovingAverageTrend(20, 100), "multiple_splits")
+    first, second = result.backtest.corporate_actions
+    assert first.kind == second.kind == "split" and first.session < second.session
+    assert all(action.quantity_before == action.quantity_after == 0 for action in (first, second))
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize("conflict", ["split_key", "dividend_key", "event_id"])
+def test_published_action_schedule_conflicts(make_publication, conflict):
+    path, _ = make_publication(MovingAverageTrend(20, 100), "split", dividend_on_split=True)
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+    report = json.loads((path / "research.json").read_text())
+    schedule = report["provenance"]["configuration"]["corporate_data"]["actions"]["events"]
+    split, dividend = schedule
+    original = split if conflict == "split_key" else dividend
+    original_id = original["event_id"]
+    new_id = split["event_id"] if conflict == "event_id" else "synthetic-duplicate"
+    if conflict == "event_id":
+        original["event_id"] = new_id
+    else:
+        schedule.append(dict(original, event_id=new_id))
+    write_configuration(path, report)
+    for prefix in ("strategy", "benchmarks/SPY"):
+        summary_path = path / prefix / "summary.json"
+        summary = json.loads(summary_path.read_text())
+        summary["data_contract"]["actions"]["events"] = schedule
+        summary_path.write_text(json.dumps(summary))
+        for name, id_key in (("corporate_actions.json", "event_id"), ("events.json", "action_id")):
+            artifact = path / prefix / name
+            rows = json.loads(artifact.read_text())
+            updated = []
+            for row in rows:
+                if row.get(id_key) != original_id:
+                    updated.append(row)
+                    continue
+                if name == "corporate_actions.json":
+                    assert row["quantity_before"] == row["quantity_after"] == 0
+                if conflict != "event_id":
+                    updated.append(row)
+                updated.append({**row, id_key: new_id})
+            artifact.write_text(json.dumps(updated))
     rehash(path)
     rejected(path)
