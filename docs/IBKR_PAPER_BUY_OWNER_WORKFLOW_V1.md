@@ -1,5 +1,12 @@
 # Default-disabled Paper BUY owner workflow V1
 
+The existing entry also supports the separately identified, default-off
+[Paper local pre-send recovery policy](IBKR_PAPER_LOCAL_RECOVERY_DECISION.md).
+Its explicit selector is limited to assessment/closure and requires a prior
+preserved Slot checksum plus new controlling-TTY provenance/custody consent.
+It allows only a separately authorized functional successor in the same journal;
+the original full-history policy below remains the default, without fallback.
+
 Historical source-pin notice: the `df803a...` action examples below document the
 #80 implementation. They are not executable approval instructions for the
 functional candidate. See [the frozen functional candidate entry](IBKR_PAPER_FUNCTIONAL_ACCEPTANCE_V1.md#frozen-candidate-entry-future-independent-authorization-required)

@@ -216,7 +216,7 @@ def _no_native(path: Path) -> None:
         )
 
 
-def _candidate(store: StateStore, history: HistoryReview, sdk: SDKBindings, now: datetime) -> dict:
+def _local_candidate(store: StateStore, sdk: SDKBindings) -> tuple[dict, datetime]:
     header, entries, checkpoint = store.read()
     state = replay_slot(header, entries, checkpoint)
     require(
@@ -256,12 +256,17 @@ def _candidate(store: StateStore, history: HistoryReview, sdk: SDKBindings, now:
     return {
         "profile": PROFILE,
         "slot_sha256": digest((header, entries, checkpoint)),
-        "history": _history(history, header, through, now),
         "retired_identity": (header["proposal"]["session"], header["proposal"]["key"]),
         "client_id": header["binding"]["client_id"],
         "reserved_cash": state["reserved_cash"],
         "reserved_fees": state["reserved_fees"],
-    }
+    }, through
+
+
+def _candidate(store: StateStore, history: HistoryReview, sdk: SDKBindings, now: datetime) -> dict:
+    content, through = _local_candidate(store, sdk)
+    header, _, _ = store.read()
+    return content | {"history": _history(history, header, through, now)}
 
 
 def assess_presend(
@@ -337,23 +342,37 @@ def close_presend(
         store.close()
 
 
-def successor_content(state: dict, proposal: BuyProposal) -> dict:
+def successor_content(
+    state: dict, proposal: BuyProposal, *, financial_profile: str | None = None
+) -> dict:
     proposal.validate()
     require("resolution" in state and "successor" not in state, "presend_successor_unavailable")
     original = state["resolution"]
+    from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE
+    from alphaforge.ibkr.paper_local_recovery import PROFILE as LOCAL_PROFILE
+
+    local = original["content"]["profile"] == LOCAL_PROFILE
+    if local:
+        require(financial_profile == FUNCTIONAL_PROFILE, "local_recovery_functional_only")
+    account = (
+        original["content"]["local_evidence"]["account"]
+        if local
+        else original["content"]["history"]["account"]
+    )
     session, key = original["content"]["retired_identity"]
     require(
-        proposal.account == original["content"]["history"]["account"]
+        proposal.account == account
         and proposal.client_id == original["content"]["client_id"]
         and proposal.session != session
         and proposal.key != key,
         "presend_successor_identity",
     )
     return {
-        "profile": PROFILE,
+        "profile": LOCAL_PROFILE if local else PROFILE,
         "purpose": "CLAIM_SUCCESSOR",
         "resolution_sha256": digest(original),
         "proposal": proposal.content(),
+        **({"financial_profile": FUNCTIONAL_PROFILE} if local else {}),
     }
 
 
@@ -396,6 +415,10 @@ def claim_successor(
 
 def replay_resolution(header: dict, entries: tuple, state: dict, payload: dict) -> dict:
     """Closed transition grammar for recovery; never trust arbitrary state patches."""
+    if payload.get("event") == "close_local_presend":
+        from alphaforge.ibkr.paper_local_recovery import replay_local_resolution
+
+        return replay_local_resolution(header, entries, state, payload)
     require(set(payload) == {"event", "_state_changes"}, "presend_transition")
     changes = payload["_state_changes"]
     if payload["event"] == "close_presend":
@@ -479,7 +502,9 @@ def replay_resolution(header: dict, entries: tuple, state: dict, payload: dict) 
         claim = changes["successor"]
         require(set(claim) == {"content", "approval", "claimed_at"}, "presend_successor_shape")
         expected_content = successor_content(
-            state, proposal_from_content(claim["content"]["proposal"])
+            state,
+            proposal_from_content(claim["content"]["proposal"]),
+            financial_profile=claim["content"].get("financial_profile"),
         )
         require(claim["content"] == expected_content, "presend_successor_binding")
         approval = ResolutionApproval(**claim["approval"])

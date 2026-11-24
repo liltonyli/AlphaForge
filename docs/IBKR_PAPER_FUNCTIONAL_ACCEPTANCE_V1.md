@@ -87,9 +87,13 @@ client ID, launcher or environment variable authorizes bypass of old history.
 
 Follow [the Owner workflow](IBKR_PAPER_BUY_OWNER_WORKFLOW_V1.md) and
 [history compatibility](IBKR_PAPER_BUY_HISTORY_COMPATIBILITY.md). An occupied old
-Slot must first qualify for the existing offline pre-send closure. That requires
-original complete Broker history and a separate exact controlling-TTY Owner
-approval. Closure never authorizes execution. Only a fresh successor in that
+Slot must first qualify for separately authorized offline pre-send closure. The
+default strict history policy still requires original complete Broker history.
+The explicit [local recovery policy](IBKR_PAPER_LOCAL_RECOVERY_DECISION.md) adds
+a distinct, narrower alternative under verified local provenance and custody;
+it never passes the strict history policy and permits only this functional profile.
+Both require separate exact controlling-TTY Owner closure approval.
+Closure never authorizes execution. Only a fresh successor in that
 same journal can select the functional profile, obtain new terms, fresh
 connection/premises consent, and finally approve the exact funds/quote/order
 review. The profile is frozen in the successor header and final approval digest;
@@ -134,6 +138,14 @@ message; preserve the journal for offline review instead of treating a generic
 failure as permission to retry or running another cash diagnostic.
 
 ## Present external blockers
+
+The historical-report requirements below describe the default strict recovery
+route. The distinct local policy instead requires its exact supported original
+deployment, complete retained failure, a preserved prior Slot checksum and the
+Owner's personally verified provenance/custody facts. This development task does
+not establish present real-Slot eligibility under either policy. A local closure
+would still leave Broker-global history NOT_VERIFIED and require entirely new
+successor authorization/current evidence.
 
 No actual Broker orders/executions originals were supplied for this task, no
 real Slot was closed, and no real process/lease eligibility was tested. The

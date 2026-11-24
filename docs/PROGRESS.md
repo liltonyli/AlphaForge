@@ -1,3 +1,70 @@
+## Paper local recovery decision and implementation (2026-11-23)
+
+Baseline: latest GitHub main `8b5fab7dc6d23a321c26e94610e6d307c8582943`,
+merged PR83. Independent checkout: /private/tmp/alphaforge-paper-safe-recovery,
+branch feature/paper-local-presend-recovery. Original workspace edits, historical
+deployments and state remain unchanged. No real Slot/private evidence/credential
+read, Broker connection, TWS change, closure, order, spending or merge occurred.
+
+Decision: GO for the bounded offline implementation, not actual execution.
+The supplied previous chat-only review was treated as an unverified lead. Both
+developer and independent Astra High decision reviewer inspected original code
+and independently reproduced its 147-file source/deployment checksums. The
+original durable-before-send ordering supports local non-send under explicitly
+trusted execution and evidence custody; it does not prove account-global history.
+See IBKR_PAPER_LOCAL_RECOVERY_DECISION.md for premises, risks and blocked cases.
+
+The new default-off policy reuses the canonical Slot, exact failure replay,
+locks, TTY approval, atomic retirement and existing functional successor. It
+requires the supported historical deployment, a checksum retained from a prior
+inspection and explicit personally known provenance/custody premises. Strict
+history policy remains default. Replay/runtime prohibit cross-profile authority;
+old history is retained and a consumed successor cannot recursively recover.
+
+First local matrix: 68 passed, 8 fork warnings, 23.68s under macOS network and
+actual private-state/key-path read denial plus Python socket denial. Subsequent
+boundary injection found inherited stale cleanup after a commit-success/return-
+exception in the successor adapter. It did not permit sending but made replay
+inconsistent. The adapter now fences all further writes after append uncertainty.
+The developer regression after that repair passed: 397 passed, 49 warnings,
+292.31s. Independent Astra High identified and tested the memory-bookkeeping
+interruption window as part of that repair. Its pre-clock affected matrix passed
+292 tests, 35 warnings, 121.06s. These runs used source inventory
+976ac1234c200ac1dd7f1abe0ec76cca1226f6900bb02b992f9d8350f50ac725.
+
+Final review added teardown <= current UTC and closure >= teardown checks.
+Independent verification of this final version passed all 121 local/attack tests
+(80 developer plus 41 independent), 11 warnings, 29.68s, without failures/skips.
+Independent implementation audit PASS, no unresolved blocking finding. The larger
+matrices were not rerun after this clock-only change and are not attributed to
+the final digest. The final local suite includes actual-launcher TTY closure and
+functional successor. Counts overlap and must not be added together.
+See IBKR_PAPER_LOCAL_RECOVERY_AUDIT.md for the complete scope and fingerprints.
+Final protected inventory (161 files):
+a1cee8fde7df8953f2c49648033ff26444f273e3bb1e536532872b13cafb8b7b.
+
+Locked dependencies were copied into the independent venv from the prior reviewed
+environment. Initial temporary-cache sync attempts lacked offline build packages;
+after verification finished, standard `uv sync --locked --offline` using the
+existing default cache succeeded and installed this candidate's editable package.
+No download or lock modification occurred. All 40 applicable locked dependencies
+matched, Python 3.12.16 and protobuf 7.36.2. Verification explicitly loaded this
+candidate's source through the isolated SDK verifier. No full local suite or
+remote CI result is claimed here. Default describe remains DISABLED; real Slot
+eligibility, personally known custody/provenance and fresh action approvals remain
+outside this offline acceptance. No actual prior-checksum value was read or used.
+Post-sync ordinary Python core/financial/default-CLI verification: 63 passed,
+1 warning, 0.73s under the same OS denial. Final 13 audit fingerprints and protected
+inventory independently match; Ruff lint/format and diff checks passed. These
+checks add no real execution authority.
+
+Delivered https://github.com/liltonyli/AlphaForge/pull/84 from the independent
+branch. Implementation commit: 7d12dda7a07137cdd11867c66bf2bb0f33213fec.
+Only this delivery record changes afterward; protected source/test fingerprints
+remain the independently reviewed versions. PR is open and unmerged, with no
+deployment or action authorization. Exact-final-HEAD CI is pending at this record;
+the PR body records subsequent CI status without borrowing earlier results.
+
 ## CI regression: ordinary pytest runtime gate (2026-11-21)
 
 Follow-up independent Astra High verification accepted the bounded test fix:

@@ -1,5 +1,12 @@
 # Historical Slot compatibility and required external evidence
 
+The requirements below remain the default strict historical policy. The explicit
+[Paper local pre-send recovery policy](IBKR_PAPER_LOCAL_RECOVERY_DECISION.md)
+provides a separately reviewed alternative only for its exact supported original
+failure, trusted provenance/custody and functional-only successor. It does not
+establish Broker-global history, pass this strict policy, or authorize actual
+closure/execution. Historical inspection findings below are preserved.
+
 ## Read-only compatibility investigation, 2026-11-21
 
 The coordinating investigator read the existing canonical SQLite file as bytes,

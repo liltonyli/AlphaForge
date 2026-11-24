@@ -238,7 +238,9 @@ def assess_materials(root: Path, materials: HistoryMaterials, sdk: SDKBindings) 
         store.close()
 
 
-def fresh_successor_proposal(root: Path, terminal: OperatorTerminal):
+def fresh_successor_proposal(
+    root: Path, terminal: OperatorTerminal, *, financial_profile: str | None = None
+):
     """Reuse validated instrument/account metadata; ask only fresh financial decisions."""
     require(type(terminal) is OperatorTerminal, "buy_real_terminal_required")
     store = StateStore(root / "slot.sqlite3", create=False, timeout=0.1, execution=True)
@@ -248,10 +250,23 @@ def fresh_successor_proposal(root: Path, terminal: OperatorTerminal):
         _no_native(root / "slot.sqlite3")
         original = proposal_from_content(header["proposal"])
         require("resolution" in state and "successor" not in state, "presend_successor_unavailable")
+        from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE
+        from alphaforge.ibkr.paper_local_recovery import PROFILE as LOCAL_PROFILE
+
+        policy_notice = ""
+        if state["resolution"]["content"]["profile"] == LOCAL_PROFILE:
+            require(financial_profile == FUNCTIONAL_PROFILE, "local_recovery_functional_only")
+            policy_notice = (
+                "Prior closure used trusted local pre-send recovery only. Broker account-global "
+                "history and other clients/manual activity remain NOT_VERIFIED. The strict "
+                "historical policy has NOT passed. Only Paper functional acceptance is allowed.\n"
+            )
         answer = terminal.read(
             f"Fresh terms for ONE {original.contract.symbol} share, "
             f"Paper account {original.account}.\n"
-            "No previous price or authorization will be reused. Enter three USD decimal amounts:\n"
+            + policy_notice
+            + "No previous price or authorization will be reused. "
+            "Enter three USD decimal amounts:\n"
             "LIMIT FEE_RESERVE MAXIMUM_RISK (maximum risk <= 2000); "
             "then Enter within 120 seconds:\n",
             secret=True,
@@ -267,7 +282,7 @@ def fresh_successor_proposal(root: Path, terminal: OperatorTerminal):
             fee_budget=Decimal(terms[1]),
             maximum_risk=Decimal(terms[2]),
         )
-        successor_content(state, proposal)
+        successor_content(state, proposal, financial_profile=financial_profile)
         return proposal
     finally:
         store.close()

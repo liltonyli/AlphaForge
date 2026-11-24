@@ -458,8 +458,18 @@ def recover_slot(path: Path) -> dict:
         state = replay_slot(header, entries, checkpoint)
         effective_header = state.get("successor_attempt", {}).get("header", header)
         labels = {}
+        if (
+            state.get("resolution", {}).get("content", {}).get("profile")
+            == "paper-local-presend-recovery-v1"
+        ):
+            labels.update(
+                recovery_profile="paper-local-presend-recovery-v1",
+                broker_history_status="NOT_VERIFIED",
+                strict_history_policy_pass=False,
+                allowed_successor_profile=FUNCTIONAL_PROFILE,
+            )
         if effective_header.get("financial_profile") == FUNCTIONAL_PROFILE:
-            labels = {
+            labels |= {
                 "financial_profile": FUNCTIONAL_PROFILE,
                 "settlement_status": "NOT_VERIFIED",
                 "financing_status": "NOT_VERIFIED",
