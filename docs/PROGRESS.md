@@ -11757,3 +11757,11 @@ Historical evidence, the 161-file pinned inventory, the 21-path negative
 control, full and detached PR checkout fixtures, offline guards, Ruff and Git
 whitespace checks passed. Hosted Linux CI and independent acceptance are pending.
 See the [worktree path verification record](../dashboard/docs/MAIN_INTEGRATION.md#worktree-path-identity-remediation-2026-11-24).
+
+## 2026-11-24 — IBKR Paper SELL V1.0 offline delivery
+
+Verified the remote main at `c6d6304d322a08a78b0dcad82cfc59f1bf0c5ab6` and developed on an independent worktree. The fixed-scope SELL issuer joins the original Flex TCF to a preserved successor copy and requires a fresh native Paper account/position/order acquisition plus separate Owner terminal approval. Durable admission sources, one-share claim, declaration, per-write source/Stop/clock checks, native evidence and fenced recovery have synthetic coverage.
+
+Independent Astra High review found and rechecked kernel pending-input handling during short writes, historical time/pin validation, cross-stream execution/status price checks, crash evidence retention and concurrent recovery inspection. The final independent focused suite passed 85 tests. The 165-file protected source digest is `2da0034e95181ce73ecdc87db3b86f7c2c00a1024dee352b00da2246a70ff4ad`. The Owner runbook, review disposition and reproducible source inventory are in [SELL V1](IBKR_PAPER_SELL_V1.md), [independent audit](IBKR_PAPER_SELL_AUDIT.md) and [source inventory](IBKR_PAPER_SELL_SOURCE.json).
+
+Operational decision remains NO-GO. Development used synthetic Broker peers and private temporary state. The historical BUY successor remains POTENTIALLY_SENT / UNKNOWN with its original cash and fee holds. Real Broker connectivity, ordering, cancellation, release and merge require separate Owner authority.
