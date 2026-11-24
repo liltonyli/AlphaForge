@@ -6,6 +6,7 @@ The production launcher has no test factory, root override or fake approval flag
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import sys
@@ -25,6 +26,7 @@ def main() -> int:
     parser.add_argument("--sdk-source", type=Path, required=True)
     parser.add_argument("--phase", choices=("create", "resolve", "execute"), required=True)
     parser.add_argument("--functional", action="store_true", help="Synthetic profile selection")
+    parser.add_argument("--local-recovery", action="store_true", help="Synthetic recovery policy")
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(repository / "src"), str(repository / "tests"), str(repository / "tools")]
@@ -39,6 +41,7 @@ def main() -> int:
     from alphaforge.ibkr.paper_buy import recover_slot
     from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
     from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE, FUNCTIONAL_TAGS
+    from alphaforge.ibkr.paper_local_recovery import ORIGINAL_DEPLOYMENT, ORIGINAL_SOURCE
     from alphaforge.ibkr.sdk_source import stage_sdk
     from alphaforge.paper.storage import StateStore
 
@@ -92,7 +95,13 @@ def main() -> int:
         ]
         if args.phase == "execute" and args.functional:
             arguments.append("--paper-functional-acceptance")
-        if args.phase == "resolve":
+        if args.phase == "resolve" and args.local_recovery:
+            arguments += [
+                "--paper-local-presend-recovery",
+                "--original-slot-sha256",
+                (root / "synthetic-original.sha256").read_text(),
+            ]
+        elif args.phase == "resolve":
             coverage = json.loads((root / "synthetic-coverage.json").read_bytes())
             arguments += [
                 "--orders-history",
@@ -144,8 +153,8 @@ def main() -> int:
             runtime._BuyActivation.__init__ = initialize
             kwargs = dict(
                 root=root,
-                source_sha256="a" * 64,
-                deployment_sha256="b" * 64,
+                source_sha256=ORIGINAL_SOURCE if args.local_recovery else "a" * 64,
+                deployment_sha256=ORIGINAL_DEPLOYMENT if args.local_recovery else "b" * 64,
                 terminal=terminal,
                 source_check=lambda: None,
             )
@@ -179,6 +188,10 @@ def main() -> int:
                 path.write_bytes(data)
                 path.chmod(0o600)
             assert not [frame for frame in peer.frames if frame[0] == 203]
+            if args.local_recovery:
+                (root / "synthetic-original.sha256").write_text(
+                    hashlib.sha256((root / "slot.sqlite3").read_bytes()).hexdigest()
+                )
         print("SYNTHETIC_PHASE_OK " + args.phase)
         return 0
     finally:

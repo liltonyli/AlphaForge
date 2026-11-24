@@ -272,7 +272,9 @@ def test_default_launcher_is_inert_and_has_no_authorization_flags(monkeypatch, c
             launcher.main(args)
 
 
-def _run_terminal_process(root, source, phase, *, interrupt_final=False, functional=False):
+def _run_terminal_process(
+    root, source, phase, *, interrupt_final=False, functional=False, local_recovery=False
+):
     import fcntl
     import os
     import select
@@ -300,6 +302,7 @@ def _run_terminal_process(root, source, phase, *, interrupt_final=False, functio
             "--phase",
             phase,
             *(["--functional"] if functional else []),
+            *(["--local-recovery"] if local_recovery else []),
         ],
         stdin=slave,
         stdout=slave,
@@ -331,6 +334,9 @@ def _run_terminal_process(root, source, phase, *, interrupt_final=False, functio
                 closure = re.search(r"type exactly CLOSE PRESEND ([0-9a-f]{64})", text)
                 if closure:
                     prompts["close"] = (closure[0], "CLOSE PRESEND " + closure[1])
+                local = re.search(r"type exactly CLOSE LOCAL PRESEND ([0-9a-f]{64})", text)
+                if local:
+                    prompts["local_close"] = (local[0], "CLOSE LOCAL PRESEND " + local[1])
                 final = re.search(r"Type exactly: (APPROVE PAPER BUY [0-9a-f]{64})", text)
                 if final:
                     prompts["final"] = (final[0], final[1])

@@ -47,6 +47,7 @@ def failed_slot(sdk, request, tmp_path, monkeypatch):
     from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
 
     proposal = sample()[0]
+    proposal = replace(proposal, contract=replace(proposal.contract, con_id=756733))
     monkeypatch.setattr(leases, "LEASE_ROOT", tmp_path / "leases")
     root = tmp_path / "private"
     root.mkdir(mode=0o700)

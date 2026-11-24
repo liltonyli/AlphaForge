@@ -29,11 +29,14 @@ class _AttemptStore:
         self.store, self.root_state = store, root_state
         self.prefix = prefix
         self.path = store.path
+        self._failed = False
 
     def assert_revision(self) -> None:
+        require(not self._failed, "successor_store_fenced")
         self.store.assert_revision()
 
     def append(self, kind: str, payload: dict, state: dict) -> None:
+        require(not self._failed, "successor_store_fenced")
         require(kind in {"PREPARED", "BROKER"}, "successor_core_kind")
         attempt = self.root_state["successor_attempt"] | {"state": state}
         changes = {"successor_attempt": attempt}
@@ -44,9 +47,13 @@ class _AttemptStore:
             "_state_changes": changes,
         }
         updated = replay_successor(self.root_state, event, self.prefix)
+        # Fence before the durable operation. An interruption after its return or
+        # between the following assignments must also prohibit stale cleanup.
+        self._failed = True
         self.store.append("RECOVERY", event, updated)
         self.root_state = updated
         self.prefix += (("RECOVERY", event),)
+        self._failed = False
 
     def close(self) -> None:
         self.store.close()
@@ -79,7 +86,7 @@ def start_successor(
         header, entries, checkpoint = store.read()
         state = replay_slot(header, entries, checkpoint)
         _no_native(path)
-        content = successor_content(state, proposal)
+        content = successor_content(state, proposal, financial_profile=financial_profile)
         slot = PaperBuySlot._prepare(
             proposal, binding, clock=clock, monotonic=monotonic, financial_profile=financial_profile
         )
@@ -139,6 +146,14 @@ def replay_successor(state: dict, payload: dict, prefix: tuple) -> dict:
             "successor_header_shape",
         )
         proposal = proposal_from_content(header["proposal"])
+        from alphaforge.ibkr.paper_local_recovery import PROFILE as LOCAL_PROFILE
+
+        if claimed["successor"]["content"]["profile"] == LOCAL_PROFILE:
+            require(
+                header.get("financial_profile")
+                == claimed["successor"]["content"]["financial_profile"],
+                "local_recovery_functional_only",
+            )
         RuntimeBinding(**header["binding"]).validate(proposal)
         require(
             header["proposal"] == claimed["successor"]["content"]["proposal"],
