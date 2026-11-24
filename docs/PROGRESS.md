@@ -10636,3 +10636,43 @@ separate Owner network approval remain required for real Paper API acceptance.
 - The local remediation is prepared for a focused commit on the same branch and targeted
   independent re-review. This implementation milestone does not claim reviewer approval
   or reverse the prior release NO-GO; browser acceptance remains outstanding.
+
+## 2026-11-23 — AF-AUD-01 final targeted development remediation
+
+- Verified a clean V0.2 worktree on feature/dashboard-v0.2-readonly-integration
+  at exact HEAD 34ab52839e8681b9df9f7a3aeaf83acc4831f2f5 before changes.
+- Reproduced all five independent cases on unchanged source. Four contradictions
+  returned AVAILABLE with one run each. The valid producer Decimal parameter
+  0E-1000 returned ERROR with no runs. The permanent red-test run recorded
+  0 passed, 5 failed, 0 skipped, 63 deselected.
+- Corrected full benchmark-session equality, terminal order-event cardinality,
+  schema validation of both duplicated parameter/specification copies, and
+  the evaluation-defined share-quantity identity for open-position episodes,
+  including split-before-trade ordering and dividend quantity neutrality.
+  Internal model Decimal parameters retain exact strings under bounded parsing;
+  public financial Decimal checks remain unchanged. No performance replay was added.
+- Focused research/publication verification of the candidate recorded 112 passed,
+  0 failed, 0 skipped, 0 deselected. The strengthened held-split selection recorded
+  4 passed, 0 failed, 0 skipped, 92 deselected. Final actual-worktree Dashboard backend
+  regression recorded 205 passed, 0 failed, 0 skipped, 0 deselected, including all
+  existing directory identity and HTTP deadline/recovery cases.
+- Frontend verification from identical tracked source recorded 19 passed, 0 failed,
+  0 skipped, 0 deselected. Production/test TypeScript checks and production Vite build
+  passed. The default Vite configuration bundler initially encountered a sandbox
+  write denial through the node_modules symlink. The native config loader built
+  successfully with all outputs in the temporary copy. Ruff lint, format and Git
+  whitespace checks passed. Static offline/API-client guards passed.
+- All 147 protected files match the original feature base
+  025cbb534304ad25c1a4bd7c25b5a8b7da356d65, the protected manifest and the worktree.
+  Buy/Probe digest d515156a42b4863144ce9ed533d39f8741150b742945a7b1931797b7dcc37063
+  and Account digest 0a3b5a56c7f279abfde444c0479c37410fa1ba8d80cd0e3d57999ee42a9387da
+  remain unchanged. No protected modules or dependency locks were modified.
+- Automatic approval review initially rejected worktree writes under the prior
+  audit's read-only instruction. The user explicitly authorized this development
+  thread's two source/test files, necessary audit documentation, progress notes
+  and one local commit in chat. Independent audit threads remain read-only.
+- This is implementation verification, not independent acceptance. AF-AUD-01 awaits
+  independent re-review of the local remediation increment. AF-AUD-02/03 production
+  files were untouched. Browser acceptance remains outstanding and real IBKR data
+  integration remains NOT VERIFIED. No private evidence, credentials, Broker access,
+  orders, paid service, push, PR, rebase or merge occurred.

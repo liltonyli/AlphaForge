@@ -109,3 +109,61 @@ Independent targeted re-review should:
 4. Complete browser acceptance separately; do not infer it from SSR or static checks.
 5. Issue a new acceptance verdict. This implementation record does not close the audit
    on behalf of its reviewer and does not authorize real-data integration.
+
+
+## 2026-11-23 — AF-AUD-01 final targeted remediation
+
+The candidate addresses the five independently reproduced failures at
+`34ab52839e8681b9df9f7a3aeaf83acc4831f2f5`. Automatic approval review initially rejected two worktree writes, citing the previous
+read-only audit. The user then explicitly authorized these two implementation/test
+files, necessary audit documents, progress notes and one local commit in this development
+thread. Independent audit threads retain their read-only restriction. No independent
+acceptance is claimed.
+
+### Producer contracts and corrections
+
+- Benchmark comparison uses the exact complete snapshot-session sequence, following
+  `backtesting.metrics.compare_benchmark`. Middle-session changes fail closed.
+- Open-position episodes follow the integer quantity timeline in
+  `strategies.evaluation.evaluate`: corporate actions precede trades on each session,
+  nonzero held splits replace the quantity, buy/sell fills add/subtract shares, and
+  dividends leave share quantities unchanged. Final positive quantities must match
+  the last portfolio snapshot and the published episode count. No performance,
+  cash, cost-basis or P&L calculation was added.
+- Each complete order requires exactly one creation event and one matching terminal
+  event, keyed by session, kind and order ID. The existing trade/order/fill checks bind
+  those terminal events to fills. Rejected and expired orders retain their distinct
+  event types. Unrelated events are outside the fill count.
+- Both report-level parameter and nested specification copies receive the existing
+  strategy schemas before equality checks, rejecting float/int and bool/int aliases.
+- Internal RSI/z-score Decimal parameters use finite, bounded parsing and preserve
+  their original strings. Existing 2 MiB file bounds cap parsing, including coefficient
+  and exponent text. Decimal's representable exponent bounds and the existing
+  magnitude restriction remain enforced. Zero exponents and long precision remain
+  intact. Display/API Decimal validation is unchanged.
+
+### Evidence and verification
+
+All five permanent regressions were first run against the unmodified implementation:
+5 failed, 0 passed, 0 skipped, 63 deselected. Separate API reads of those exact artifacts
+confirmed four AVAILABLE results and one ERROR for the legitimate Decimal publication.
+Every contradiction recomputed its COMPLETE inventory and hashes.
+
+An intermediate expansion had eight fixture failures: QQQ prices had been changed for
+a SPY-only split, and an RSI fixture had no strategy fills. After correcting these
+fixtures, four benchmark-event fixture failures remained because rising opening prices
+made the benchmark order unaffordable. The tests now use fixtures that actually contain
+the respective fills. These were fixture failures, not successful product checks.
+
+The final candidate adds targeted coverage for nested types, event identity/cardinality,
+optional/absent/unfilled benchmarks, dividends, splits, signed/exponent zeros, long
+Decimal coefficients, malformed/nonfinite/oversized representations and the four
+original rejection cases. Publication consistency still provides no authenticated
+market/Broker provenance. AF-AUD-02 and AF-AUD-03 production files are untouched.
+Browser acceptance and real IBKR integration remain unverified.
+
+Verification counts and protected digest results are recorded in the associated progress
+entry. Independent re-review should rerun all five new cases, the original four
+rejections, legitimate producer variants, and compare the protected inventory against the final
+local remediation commit. Implementation testing cannot close
+AF-AUD-01 independently.

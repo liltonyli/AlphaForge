@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from alphaforge.backtesting.actions import ActionSchedule, CashDividend, Evidence
+from alphaforge.backtesting.actions import ActionSchedule, CashDividend, Evidence, Split
 from alphaforge.backtesting.contracts import CorporateData, ExecutionContract, frame_sha256
 from alphaforge.backtesting.execution import ExecutionCosts
 from alphaforge.backtesting.models import DataSource, PriceBasis
@@ -208,15 +208,22 @@ def make_publication(tmp_path):
         values = (
             [10.0, 30.0, 30.0, 30.0, 30.0, 30.0]
             if mode == "unfilled"
+            else [10.0, 11.0, 11.0, 5.5, 5.0, 6.0]
+            if mode == "split"
             else [10.0, 11.0, 12.0, 11.0, 10.0, 12.0]
         )
         frames = {}
         for symbol in ("NVDA",) if mode == "absent" else ("SPY", "QQQ"):
+            prices = (
+                [10.0, 11.0, 12.0, 11.0, 10.0, 12.0]
+                if mode == "split" and symbol == "QQQ"
+                else values
+            )
             frames[symbol] = pd.DataFrame(
                 {
                     "date": dates,
                     "symbol": symbol,
-                    **{k: values for k in ("open", "close", "adj_close", "high", "low")},
+                    **{k: prices for k in ("open", "close", "adj_close", "high", "low")},
                     "volume": 10000,
                     "dividends": 0.0,
                     "stock_splits": 0.0,
@@ -226,7 +233,7 @@ def make_publication(tmp_path):
         source = DataSource("synthetic", "semantic-integrity-fixture-v1", PriceBasis.RAW, True)
         window = ResearchWindow("2024-07-02", "2024-07-11")
         corporate = None
-        if mode == "corporate":
+        if mode in {"corporate", "split"}:
             evidence = Evidence(
                 "synthetic",
                 source.dataset_id,
@@ -243,13 +250,26 @@ def make_publication(tmp_path):
                 Decimal("1"),
                 evidence,
             )
+            events = (dividend,)
+            if mode == "split":
+                events = (
+                    Split(
+                        "synthetic-split",
+                        "SPY",
+                        datetime(2024, 7, 8, 13, 30, tzinfo=UTC),
+                        datetime(2024, 7, 1, tzinfo=UTC),
+                        2,
+                        1,
+                        evidence,
+                    ),
+                )
             corporate = CorporateData(
                 ExecutionContract(
                     evidence,
                     tuple((s, frame_sha256(f)) for s, f in frames.items()),
                     "Synthetic fixture reference",
                 ),
-                ActionSchedule(window.start, window.end, (dividend,), evidence, True),
+                ActionSchedule(window.start, window.end, events, evidence, True),
             )
         result = run_synthetic_research(
             frames,
@@ -276,7 +296,9 @@ def make_publication(tmp_path):
         BreakoutMomentum(2, 1),
     ],
 )
-@pytest.mark.parametrize("mode", ["ordinary", "unfilled", "absent", "optional", "corporate"])
+@pytest.mark.parametrize(
+    "mode", ["ordinary", "unfilled", "absent", "optional", "corporate", "split"]
+)
 def test_legitimate_producer_variants(make_publication, model, mode):
     path, result = make_publication(model, mode)
     response = read_run(path, datetime.now(UTC))
@@ -288,6 +310,10 @@ def test_legitimate_producer_variants(make_publication, model, mode):
         assert all(b.backtest is None for b in result.benchmarks)
     if mode == "optional":
         assert not result.benchmarks
+    if mode == "split" and isinstance(model, MovingAverageTrend):
+        assert any(
+            a.kind == "split" and a.quantity_before > 0 for a in result.backtest.corporate_actions
+        )
 
 
 @pytest.mark.parametrize("mutation", ["missing", "shape", "contract"])
@@ -304,3 +330,103 @@ def test_optional_corporate_artifacts_are_bound(make_publication, mutation):
         name.write_text(json.dumps(report))
     rehash(path)
     rejected(path)
+
+
+@pytest.mark.parametrize("case", ["sessions", "episodes", "fill_event", "parameter_type"])
+def test_final_audit_contradictions(publication, case):
+    report_path = publication / "research.json"
+    report = json.loads(report_path.read_text())
+    if case == "sessions":
+        for path in (publication / "benchmarks/SPY").iterdir():
+            if path.suffix in {".json", ".csv"}:
+                path.write_text(path.read_text().replace("2024-07-08", "2024-07-07"))
+    elif case == "episodes":
+        positions = json.loads((publication / "strategy/snapshots.json").read_text())[-1][
+            "positions"
+        ]
+        assert report["metrics"]["open_position_episodes"] == len(positions)
+        report["metrics"]["open_position_episodes"] += 1
+    elif case == "fill_event":
+        path = publication / "benchmarks/SPY/events.json"
+        events = json.loads(path.read_text())
+        assert any(e["kind"] == "fill" for e in events)
+        path.write_text(json.dumps([e for e in events if e["kind"] != "fill"]))
+    else:
+        assert type(report["parameters"]["window"]) is int
+        report["parameters"]["window"] = float(report["parameters"]["window"])
+    report_path.write_text(json.dumps(report))
+    rehash(publication)
+    rejected(publication)
+
+
+def test_final_audit_decimal_compatibility(make_publication):
+    path, result = make_publication(RSIMeanReversion(2, entry=Decimal("0E-1000")))
+    report = json.loads((path / "research.json").read_text())
+    assert report["parameters"]["entry"] == "0E-1000"
+    response = read_run(path, datetime.now(UTC))
+    assert response["metrics"]["total_return"] == str(result.metrics["total_return"].value)
+    assert research(Config(research_runs=(path,)))["availability"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0E-1000",
+        "-0E+1000",
+        "0E-999999999999999999",
+        "3.0000000000000000000001E+1",
+        "30." + "0" * 160 + "1",
+    ],
+)
+def test_internal_parameter_decimal_forms(make_publication, value):
+    path, _ = make_publication(RSIMeanReversion(2, entry=Decimal(value)))
+    report = json.loads((path / "research.json").read_text())
+    assert report["parameters"]["entry"] == str(Decimal(value))
+    assert read_run(path, datetime.now(UTC))["illustrative"] is True
+
+
+@pytest.mark.parametrize(
+    "value", ["NaN", "Infinity", "0E-999999999999999999999", "0E-" + "1" * 128, " 0", "0e", "1e101"]
+)
+def test_internal_parameter_decimal_rejection(publication, value):
+    report_path = publication / "research.json"
+    report = json.loads(report_path.read_text())
+    report["provenance"]["configuration"]["specification"]["strategy"]["entry"] = value
+    report["specification"]["strategy"]["entry"] = value
+    report["parameters"]["entry"] = value
+    config = report["provenance"]["configuration"]
+    report["provenance"]["configuration_sha256"] = sha(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    )
+    rewrite(publication, "research.json", report)
+    rejected(publication)
+
+
+@pytest.mark.parametrize("location", ["parameters", "specification"])
+@pytest.mark.parametrize("value", [2.0, True])
+def test_duplicate_parameter_schemas(publication, location, value):
+    report = json.loads((publication / "research.json").read_text())
+    target = report[location] if location == "parameters" else report[location]["strategy"]
+    target["window"] = value
+    rewrite(publication, "research.json", report)
+    rejected(publication)
+
+
+@pytest.mark.parametrize("prefix", ["strategy", "benchmarks/SPY"])
+@pytest.mark.parametrize("mutation", ["duplicate", "identity", "session", "terminal"])
+def test_order_event_cardinality(publication, make_publication, prefix, mutation):
+    if prefix == "strategy":
+        publication, _ = make_publication(MovingAverageTrend(1, 2))
+    path = publication / prefix / "events.json"
+    events = json.loads(path.read_text())
+    fill = next(e for e in events if e["kind"] == "fill")
+    if mutation == "duplicate":
+        events.append(fill.copy())
+    elif mutation == "identity":
+        fill["order_id"] = None
+    elif mutation == "session":
+        fill["session"] = events[-1]["session"]
+    else:
+        fill["kind"] = "order_rejected"
+    rewrite(publication, prefix + "/events.json", events)
+    rejected(publication)

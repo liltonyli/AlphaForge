@@ -9,11 +9,12 @@ import csv
 import io
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
+from decimal import ROUND_HALF_UP, Context, Decimal, DecimalException, localcontext
 
-from .safeio import Rejected, decode_json, require, sha
+from .safeio import MAX_FILE, Rejected, decode_json, require, sha
 from .schema import SYMBOLS, decimal, hash_value
 
 Validator = Callable[[object], object]
@@ -85,6 +86,17 @@ def decimals(*names: str) -> dict[str, Validator]:
     return dict.fromkeys(names, decimal)
 
 
+def parameter_decimal(value: object) -> None:
+    """Bound parsing of internal model parameters without restricting zero exponents."""
+    require(type(value) is str and 0 < len(value) <= MAX_FILE)
+    require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", value))
+    try:
+        number = Decimal(value)
+        require(number.is_finite() and number.copy_abs() < Decimal("1e100"))
+    except DecimalException:
+        raise Rejected("INVALID_DATA") from None
+
+
 def measure(value: object) -> None:
     fields({"value": nullable(decimal), "unavailable_reason": nullable(short_text)})(value)
     require(
@@ -149,7 +161,7 @@ PARAMETERS = {
         fields(
             {
                 "window": integer,
-                **decimals("entry", "exit"),
+                **dict.fromkeys(("entry", "exit"), parameter_decimal),
             }
         ),
     ),
@@ -158,7 +170,7 @@ PARAMETERS = {
         fields(
             {
                 "window": integer,
-                **decimals("entry", "exit"),
+                **dict.fromkeys(("entry", "exit"), parameter_decimal),
             }
         ),
     ),
@@ -461,6 +473,8 @@ def provenance(report: dict) -> dict:
         }
     )(p)
     config = p["configuration"]
+    specification(report["specification"])
+    parameters(report["parameters"])
     require(
         sha(json.dumps(config, sort_keys=True, separators=(",", ":")).encode())
         == p["configuration_sha256"]
@@ -633,9 +647,23 @@ def bundle(
         len(fills) == len(set(fills))
         and set(fills) == {i for i, r in orders.items() if r["status"] == "filled"}
     )
+    expected_events = Counter()
+    terminal_kind = {"filled": "fill", "rejected": "order_rejected", "expired": "order_expired"}
+    for identifier, row in orders.items():
+        require(row["status"] in terminal_kind)
+        expected_events[(row["order"]["created_on"], "order_created", identifier)] += 1
+        expected_events[(row["resolved_on"], terminal_kind[row["status"]], identifier)] += 1
+    order_kinds = {"order_created", *terminal_kind.values()}
+    actual_events = Counter()
     for event in rows["events"]:
         require(event["session"] in session_set)
         require(event["order_id"] is None or event["order_id"] in orders)
+        if event["kind"] in order_kinds:
+            require(event["order_id"] is not None and event["action_id"] is None)
+            actual_events[(event["session"], event["kind"], event["order_id"])] += 1
+        else:
+            require(event["order_id"] is None)
+    require(actual_events == expected_events)
     if contract is not None:
         actions = decode_json(files[prefix + "corporate_actions.json"])
         sequence(ACTION_RECORD)(actions)
@@ -748,6 +776,35 @@ def _validate_publication(files: dict[str, bytes], report: dict) -> None:
     for name, value in strategy["summary"]["performance"].items():
         same_number(metrics[name]["value"], value)
     require(metrics["executed_fills"] == len(strategy["trades"]))
+    # Evaluation applies split quantities before same-session trades. Dividends
+    # affect episode income, never share counts. Check only this published identity.
+    quantities = {}
+    actions = (
+        decode_json(files["strategy/corporate_actions.json"])
+        if config["corporate_data"] is not None
+        else []
+    )
+    timeline = sorted(
+        [(a["session"], 0, i, a) for i, a in enumerate(actions)]
+        + [(t["fill"]["session"], 1, i, t) for i, t in enumerate(strategy["trades"])],
+        key=lambda item: item[:3],
+    )
+    for _, kind, _, row in timeline:
+        if kind == 0:
+            if row["kind"] == "split" and row["quantity_before"]:
+                quantities[row["symbol"]] = row["quantity_after"]
+        else:
+            request = row["fill"]["order"]["request"]
+            symbol = request["symbol"]
+            direction = 1 if request["side"] == "buy" else -1
+            quantities[symbol] = quantities.get(symbol, 0) + direction * request["quantity"]
+    held = {
+        p["position"]["symbol"]: p["position"]["quantity"]
+        for p in strategy["snapshots"][-1]["positions"]
+    }
+    require(all(q >= 0 for q in quantities.values()))
+    require(held == {s: q for s, q in quantities.items() if q > 0})
+    require(metrics["open_position_episodes"] == sum(q > 0 for q in quantities.values()))
     for name, field in {
         "transaction_fees": "fees",
         "realized_pnl": "realized_pnl",
@@ -850,6 +907,10 @@ def _validate_publication(files: dict[str, bytes], report: dict) -> None:
             {symbol},
             config["caller_limits"],
             subset_contract(config["corporate_data"], {symbol}),
+        )
+        require(
+            [s["session"] for s in reference["snapshots"]]
+            == [s["session"] for s in strategy["snapshots"]]
         )
         if not reference["trades"]:
             require(
