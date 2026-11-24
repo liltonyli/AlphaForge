@@ -1,5 +1,10 @@
 # IBKR Paper SELL V1.0
 
+**Historical V1.0 specification.** V1.1 blocks operational claims for the consumed
+first SELL. The V1.0 acceptance procedure below is historical. See the
+[SELL V1.1 recovery decision and compatibility contract](IBKR_PAPER_SELL_V11.md).
+
+
 **This delivery is NO-GO for a broker connection or order.** The first Paper BUY on November 24, 2026 has a Broker Trade Confirmation for one SPY share at USD 718.33. The local successor remains `POTENTIALLY_SENT / UNKNOWN`, with its cash and fee reservations retained. The evidence labels are `BROKER_EXECUTION_CONFIRMED`, `LOCAL_NATIVE_RECONCILIATION_INCOMPLETE` and `SELL_AUTHORIZED = false`. The delivery exercised synthetic peers only.
 
 A future owner-supervised attempt requires a reviewed deployment, the original evidence pins, a current Paper account, matching native position, complete order and position snapshots, the personal-account premises below and a new terminal approval. An inability to establish any of these leaves the decision at NO-GO. External confirmation and a reconciliation report, including MATCHED, carry no order authority.

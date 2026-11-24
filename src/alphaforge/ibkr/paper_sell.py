@@ -348,12 +348,35 @@ def _order_write(wire, reviewed_packet: bytes | None):
     return receipt
 
 
+def refuse_unanchored_sell() -> None:
+    # V1 consumed its only first attempt. Its two BUY input pins survive a
+    # rollback of the SELL journal and cannot certify a fresh claim.
+    raise ValueError("sell_independent_recovery_anchor_unavailable")
+
+
+def assess_sell_presend(root: Path) -> dict:
+    """Explicit, local read-only assessment for the legacy first SELL."""
+    try:
+        inspection = inspect_sell(root)
+    except Exception:
+        # Arbitrary damaged input must produce the same non-authorizing public result.
+        return {
+            "decision": "NO_GO",
+            "reason": "sell_snapshot_unavailable_or_invalid",
+            "presend_recovery_eligible": False,
+            "successor_authorized": False,
+            "sell_authorized": False,
+        }
+    return inspection | {"decision": "NO_GO", "reason": "independent_recovery_anchor_unavailable"}
+
+
 def inspect_sell(root: Path) -> dict:
     """Verify quiescent transmission evidence and report the journaled native assessment."""
     header, entries, state, _ = _read_sell_snapshot(root)
     require(
         header["profile"] == PROFILE
         and header["sell_authorized"] is False
+        and type(state["reserved_shares"]) is int
         and state["reserved_shares"] == 1
         and state["reserved_fees"] == header["proposal"]["fee_budget"]
         and state["retry_authorized"] is False,
@@ -497,6 +520,8 @@ def inspect_sell(root: Path) -> dict:
                 "retry_authorized",
             )
         },
+        "presend_recovery_eligible": False,
+        "successor_authorized": False,
         "sell_authorized": False,
         "write_recorded": write is not None,
         "written_bytes": None if write is None else write["written_bytes"],

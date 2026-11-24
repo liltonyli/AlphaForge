@@ -1,3 +1,17 @@
+## SELL V1.1 position compatibility and recovery decision (2026-11-24)
+
+Baseline `39e64455af9b013f05e1e820e0dc2775022d9bdd`. The omitted primary
+exchange in the first SELL acquisition is supported by a SELL-only SDK pair
+check. The original single-use slot has no verified independent retirement
+and successor consumption anchor. Eligibility assessment and runtime therefore
+deny recovery across missing, restored or invalid state. The Owner selected
+the NO-GO disposition. No production state was accessed during development.
+
+The [recovery contract, forensic baseline and independent audit](IBKR_PAPER_SELL_V11.md)
+record the protected digest and verification scope. Developer SELL tests: 109
+passed including two synthetic PTY cases. Independent SELL review: 107 passed
+with those two cases deselected. Deployment and real actions remain blocked.
+
 ## Paper local recovery decision and implementation (2026-11-23)
 
 Baseline: latest GitHub main `8b5fab7dc6d23a321c26e94610e6d307c8582943`,

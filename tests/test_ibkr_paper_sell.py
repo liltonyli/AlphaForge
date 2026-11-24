@@ -207,15 +207,10 @@ def test_physical_stop_serializes_with_short_writes(declared_slot, monkeypatch):
 
 
 def test_launcher_default_pins_and_controlling_terminal(monkeypatch, capsys):
-    import errno
     import importlib.util
     import json
-    import os
-    import sys
-    from contextlib import nullcontext
     from pathlib import Path
 
-    import alphaforge.ibkr.paper_buy_workflow as workflow
     import alphaforge.ibkr.paper_sell_runtime as runtime
     import alphaforge.ibkr.sdk_source as sdk_source
     from alphaforge.ibkr.activation_io import OperatorTerminal
@@ -255,33 +250,26 @@ def test_launcher_default_pins_and_controlling_terminal(monkeypatch, capsys):
         "c" * 64,
     ]
     execute = ["--execute-once"]
-    if not (sys.flags.isolated and sys.version_info[:3] == (3, 12, 16)):
-        with pytest.raises(ValueError, match="sell_isolated_python"):
-            launcher.main(execute + pins)
-        return
-    for index in (0, 2, 4):
-        with pytest.raises(ValueError, match="sell_pins_required"):
-            launcher.main(execute + pins[:index] + pins[index + 2 :])
-        bad = pins.copy()
-        bad[index + 1] = "G" * 64
-        with pytest.raises(ValueError, match="sell_pins_required"):
-            launcher.main(execute + bad)
-    with pytest.raises(ValueError, match="sell_source_changed"):
-        launcher.main(execute + [pins[0], "f" * 64] + pins[2:])
+    for arguments in (execute, execute + pins):
+        with pytest.raises(ValueError, match="independent_recovery_anchor_unavailable"):
+            launcher.main(arguments)
+    with pytest.raises(ValueError, match="independent_recovery_anchor_unavailable"):
+        runtime.run_owner(
+            None,
+            None,
+            source_sha256="",
+            deployment_sha256="",
+            check_source=forbidden,
+            xml_pin="",
+            slot_pin="",
+        )
 
-    # A detached process with valid pins must stop at /dev/tty before touching any slot.
-    monkeypatch.setattr(workflow, "default_sdk_source", lambda: None)
-    monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(None))
-    pid = os.fork()
-    if pid == 0:
-        result = 91
-        try:
-            os.setsid()
-            launcher.main(execute + pins)
-        except OSError as error:
-            if error.errno == errno.ENXIO:
-                result = 0
-        finally:
-            os._exit(result)
-    _, status = os.waitpid(pid, 0)
-    assert os.waitstatus_to_exitcode(status) == 0
+
+def test_operational_sell_transport_is_fenced_before_factory():
+    from alphaforge.ibkr.paper_sell_runtime import _SellActivation
+
+    def forbidden():
+        pytest.fail("reached physical activation")
+
+    with pytest.raises(ValueError, match="sell_real_transport_disabled"):
+        _SellActivation(forbidden, forbidden).open_socket()

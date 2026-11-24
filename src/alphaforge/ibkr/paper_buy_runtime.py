@@ -198,6 +198,8 @@ class _CaptureSession:
         self.total_bytes = 0
         self.pending = None
 
+    _bootstrap_fields = staticmethod(bootstrap_fields)
+
     def wrapper(self):
         def forward(name):
             return lambda _wrapper, *args, **kwargs: self.receive(name, args, kwargs)
@@ -233,7 +235,7 @@ class _CaptureSession:
                 )
             )
             if name in self.types:
-                fields = bootstrap_fields(
+                fields = self._bootstrap_fields(
                     name, bind_bootstrap(name, *_arguments(source)), self.types[name]
                 )
                 o.require(
