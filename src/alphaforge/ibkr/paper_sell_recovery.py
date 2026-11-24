@@ -20,7 +20,7 @@ from alphaforge.ibkr.paper_buy_workflow import _read_original
 from alphaforge.ibkr.paper_sell import SellSlot
 from alphaforge.ibkr.paper_sell_history import (
     BuyLink,
-    load_link,
+    load_buy_history,
     pinned_materials,
     read_snapshot,
     require_quiescent,
@@ -32,12 +32,15 @@ from alphaforge.paper.storage import StateStore
 PROFILE = "ibkr-single-mac-paper-sell-v1.2"
 POLICY = (
     "Personal Paper account only. I inspected TWS, other clients and the original local evidence. "
-    "A rollback before enrollment can conceal a previous attempt. After enrollment a simultaneous "
+    "Enrollment completes when closure and transfer commit in the original Slot. Before that, "
+    "rollback can hide previous history. If a crash leaves only a provisional marker, restoring "
+    "that marker directory alone can erase this approval. No successor send is possible then. "
+    "After committed enrollment a simultaneous "
     "restore of the journal and enrollment can hide closure, consumption or a real Paper send "
     "and permit a duplicate. I accept both risks. Local hashes and SQLite cannot detect all such "
     "restores. I have exclusive control through the final write, including all manual clients, "
     "old launchers, other Macs, mobile sessions and automation. Local locks cannot exclude them. "
-    "If this session stops after enrollment the one share remains held. There is no resume."
+    "On interruption preserve even a provisional marker and the held share. There is no resume."
 )
 MATERIALS = {
     "AlphaForge_First_Paper_BUY.xml",
@@ -184,8 +187,17 @@ def approved_transfer(
             "sell_stale_deployment",
         )
         check_source()
-        link = load_link(root, sdk, xml_pin, slot_pin)
-        old = verify_failure(sdk, header, entries, state, link, old_deployment)
+        link, buy_at = load_buy_history(root, sdk, xml_pin, slot_pin)
+        old = verify_failure(
+            sdk,
+            header,
+            entries,
+            state,
+            link,
+            old_deployment,
+            buy_at=buy_at,
+            as_of=datetime.now(UTC),
+        )
         identities = (uuid.uuid4().hex, uuid.uuid4().hex)
         require(
             len({*identities, old.session, old.key, link.session, link.order_ref}) == 6,
@@ -225,6 +237,12 @@ def approved_transfer(
             "sell_closure_expired",
         )
         _enroll(enrollment, receipt)
+        check_source()
+        pinned_materials(root, xml_pin, slot_pin)
+        require(
+            approved <= datetime.now(UTC) < review["expires_at"] and monotonic_ns() < end_ns,
+            "sell_closure_expired",
+        )
         closed = state | {
             "phase": "CLOSED_NOT_SENT",
             "reserved_shares": 0,

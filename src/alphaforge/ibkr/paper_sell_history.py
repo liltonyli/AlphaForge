@@ -156,6 +156,11 @@ def read_snapshot(raw: bytes):
 
 
 def load_link(root: Path, sdk, xml_pin: str, slot_pin: str) -> BuyLink:
+    link, _ = load_buy_history(root, sdk, xml_pin, slot_pin)
+    return link
+
+
+def load_buy_history(root: Path, sdk, xml_pin: str, slot_pin: str) -> tuple[BuyLink, datetime]:
     xml, raw = pinned_materials(root, xml_pin, slot_pin)
     row = confirmation(xml)
     header, entries, state, _ = read_snapshot(raw)
@@ -252,7 +257,7 @@ def load_link(root: Path, sdk, xml_pin: str, slot_pin: str) -> BuyLink:
         and begin.astimezone(eastern).date() == trade.date(),
         "sell_buy_trade_window",
     )
-    return BuyLink(
+    link = BuyLink(
         p.account,
         p.client_id,
         p.session,
@@ -268,3 +273,4 @@ def load_link(root: Path, sdk, xml_pin: str, slot_pin: str) -> BuyLink:
         row["brokerageOrderID"],
         Decimal(row["commission"]),
     )
+    return link, max(completed, trade)

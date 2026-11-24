@@ -5,6 +5,8 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from test_ibkr_paper_buy_presend import failed_slot as failed_slot
@@ -22,7 +24,6 @@ from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
 from alphaforge.ibkr.paper_buy_runtime import _CaptureSession
 from alphaforge.ibkr.paper_sell_presend import ORIGINAL_SOURCE, verify_failure
 from alphaforge.paper.storage import StateStore, StorageError
-
 
 REAL_TTY_READ = OperatorTerminal.read
 
@@ -43,7 +44,9 @@ def original(sdk, harness, monkeypatch):
     header, entries, state = read_slot(path)
     pin = hashlib.sha256(b"synthetic").hexdigest()
     link = replace(LINK, xml_sha256=pin, slot_sha256=pin)
-    monkeypatch.setattr(recovery, "load_link", lambda *_: link)
+    monkeypatch.setattr(
+        recovery, "load_buy_history", lambda *_: (link, datetime.now(UTC) - timedelta(days=1))
+    )
     pins = dict(
         source_sha256="f" * 64,
         deployment_sha256="b" * 64,
@@ -124,13 +127,24 @@ def test_single_successor(sdk, harness, original, monkeypatch, mode):
         "short",
         "prepared",
         "checkpoint",
+        "epoch",
+        "client_type",
+        "future",
+        "predates_buy",
         "wrong_source",
+        "reframe",
+        "oversize_read",
+        "connect_stall",
+        "acquisition_stall",
+        "oversize_handshake",
+        "interleaved_write",
         "wrong_link",
     ],
 )
 def test_invalid_history_never_qualifies(sdk, original, fault):
     _, _, header, entries, state, link, pins = deepcopy(original)
     end = entries[1][1]
+    buy_at = state["created_at"] - timedelta(days=1)
     if fault == "wire":
         row = next(r for r in end["wire"] if r["direction"] == "outbound")
         row["data"] = "00" * row["written_bytes"]
@@ -144,6 +158,43 @@ def test_invalid_history_never_qualifies(sdk, original, fault):
         end["wire"][-1]["data"] = end["wire"][-1]["data"][:-2]
     elif fault == "prepared":
         entries += (("PREPARED", {}),)
+    elif fault in ("connect_stall", "acquisition_stall"):
+        first_delayed = 2 if fault == "connect_stall" else 17
+        for record in end["wire"][first_delayed:]:
+            record["acquired_ns"] += 86_400_000_000_000
+        for callback in end["callbacks"]:
+            if (
+                fault == "connect_stall"
+                or callback["received_ns"] >= end["wire"][16]["acquired_ns"]
+            ):
+                callback["received_ns"] += 86_400_000_000_000
+    elif fault in ("oversize_read", "oversize_handshake"):
+        record = end["wire"][2]
+        payload = b"226\0" + b"x" * (5000 if fault == "oversize_read" else 129) + b"\0"
+        record["data"] = (len(payload).to_bytes(4, "big") + payload).hex()
+    elif fault == "interleaved_write":
+        # Move the first incoming initialization packet into the startApi write.
+        # Keep ordinal and acquisition timestamps for both physical record slots.
+        left, right = end["wire"][4:6]
+        for key in ("operation", "direction", "written_bytes", "data"):
+            left[key], right[key] = right[key], left[key]
+    elif fault == "reframe":
+        # Same packet bytes and callbacks, different physical read provenance.
+        records = end["wire"]
+        records[-2]["data"] += records[-1]["data"][:2]
+        records[-1]["data"] = records[-1]["data"][2:]
+    elif fault == "epoch":
+        header["binding"]["lease_epoch"] = " " * 32
+    elif fault == "client_type":
+        header["binding"]["client_id"] = Decimal(header["binding"]["client_id"])
+    elif fault == "future":
+        entries[0][1]["at"] += timedelta(days=1000)
+        state["created_at"] += timedelta(days=1000)
+        for record in end["wire"]:
+            at = datetime.fromisoformat(record["acquired_utc"])
+            record["acquired_utc"] = (at + timedelta(days=1000)).isoformat()
+    elif fault == "predates_buy":
+        buy_at = state["created_at"] + timedelta(seconds=1)
     elif fault == "checkpoint":
         state["reserved_shares"] = True
     elif fault == "wrong_source":
@@ -151,7 +202,16 @@ def test_invalid_history_never_qualifies(sdk, original, fault):
     else:
         link = replace(link, broker_exec_id="other.01")
     with pytest.raises(ValueError):
-        verify_failure(sdk, header, entries, state, link, pins["old_deployment"])
+        verify_failure(
+            sdk,
+            header,
+            entries,
+            state,
+            link,
+            pins["old_deployment"],
+            buy_at=buy_at,
+            as_of=datetime.now(UTC),
+        )
 
 
 def test_concurrent_closers_and_denied_closure(sdk, original, monkeypatch):
@@ -172,7 +232,7 @@ def test_concurrent_closers_and_denied_closure(sdk, original, monkeypatch):
 @pytest.mark.parametrize("cut", ["enrolled", "mid_transaction", "closed", "claimed", "declared"])
 def test_abrupt_process_loss(sdk, harness, original, monkeypatch, cut):
     root, _, _, _, _, _, pins = original
-    harness("filled")
+    _, peer, _ = harness("filled")
     pid = os.fork()
     if pid == 0:
         append = StateStore.append
@@ -212,6 +272,33 @@ def test_abrupt_process_loss(sdk, harness, original, monkeypatch, cut):
                 state["successor"]["status"] == "UNKNOWN"
                 and state["successor"]["approval_consumed"]
             )
+
+    # Model loss of *only* the sibling directory in disposable synthetic state.
+    # Before the SQLite commit, no successor could have existed. This is the
+    # disclosed pre-enrollment limit, demonstrated by a fresh closure prompt.
+    enrollment = root.parent / "PaperSellV12Enrollment"
+    enrollment.rename(root.parent / "synthetic-offline-backup")
+    prompts = []
+
+    def deny(_, prompt, **kwargs):
+        prompts.append(prompt)
+        return "DENY"
+
+    monkeypatch.setattr(OperatorTerminal, "read", deny)
+    pins["original_sell_pin"] = hashlib.sha256((root / "sell.sqlite3").read_bytes()).hexdigest()
+    if cut == "mid_transaction" and (root / "sell.sqlite3-journal").exists():
+        with pytest.raises(ValueError, match="occupied_or_incomplete"):
+            execute(sdk, pins)
+        assert not prompts
+    elif cut in ("enrolled", "mid_transaction"):
+        with pytest.raises(ValueError, match="closure_denied"):
+            execute(sdk, pins)
+        assert len(prompts) == 1 and "CLOSE NOT_SENT" in prompts[0]
+    else:
+        with pytest.raises(ValueError, match="legacy_checkpoint"):
+            execute(sdk, pins)
+        assert not prompts
+    assert not any(code == 203 for code, _ in peer.frames)
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
@@ -301,3 +388,113 @@ def test_recovery_launcher_with_controlling_tty(sdk, harness, synthetic_buy_mate
     assert state["successor"]["status"] == "FILLED_OBSERVED"
     assert (root / "native.sqlite3").is_file()
     assert sum(e.get("payload", {}).get("event") == "send_declaration" for _, e in entries) == 1
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "wrong_managed_account",
+        "other_order",
+        "empty",
+        "source_change",
+        "evidence_change",
+        "late_position",
+    ],
+)
+def test_successor_reacquires_and_rechecks(sdk, original, harness, mode, monkeypatch):
+    root, *_, pins = original
+    _, peer, _ = harness(mode)
+    if mode == "source_change":
+        read = OperatorTerminal.read
+        changed = []
+
+        def read_then_change(tty, prompt, **kwargs):
+            if "APPROVE PAPER SELL" in prompt:
+                changed.append(True)
+            return read(tty, prompt, **kwargs)
+
+        def check_source():
+            if changed:
+                raise ValueError("synthetic source changed")
+
+        monkeypatch.setattr(OperatorTerminal, "read", read_then_change)
+        pins["check_source"] = check_source
+    with pytest.raises(ValueError):
+        execute(sdk, pins)
+    assert not any(code == 203 for code, _ in peer.frames)
+    _, _, state = read_slot(root / "sell.sqlite3")
+    assert state["reserved_shares"] == 0 and state["successor"]["reserved_shares"] == 1
+    assert not state["successor"]["retry_authorized"]
+    with pytest.raises(ValueError, match="occupied"):
+        execute(sdk, pins)
+
+
+def test_old_fee_stays_reserved_in_fresh_risk():
+    from decimal import Decimal
+
+    from test_ibkr_paper_sell import SNAP, P, T
+
+    from alphaforge.ibkr.paper_sell import assess
+    from alphaforge.paper.models import PaperError
+
+    funds = LINK.cash_held + LINK.fees_held + P.fee_budget
+    snapshot = replace(SNAP, available_funds=funds)
+    assert (
+        assess(P, LINK, snapshot, Decimal(0), T)["observed_funds_less_retained_buy"] == P.fee_budget
+    )
+    with pytest.raises(PaperError, match="buying_power"):
+        assess(P, LINK, snapshot, Decimal(0), T, held_fees=Decimal("0.01"))
+
+
+def test_provisional_marker_survives_short_write(tmp_path, monkeypatch):
+    path = tmp_path / "synthetic-enrollment"
+    original_write = os.write
+    with monkeypatch.context() as short:
+        short.setattr(os, "write", lambda fd, data: original_write(fd, data[:1]))
+        with pytest.raises(ValueError, match="short_write"):
+            recovery._enroll(path, "f" * 64)
+    assert (path / "claim").read_bytes() == b"f"
+    with pytest.raises(FileExistsError):
+        recovery._enroll(path, "f" * 64)
+
+
+def test_sync_past_closure_deadline_freezes_provisional_marker(sdk, original, monkeypatch):
+    root, raw, *_, pins = original
+    enroll = recovery._enroll
+    advance = []
+    clock = recovery.monotonic_ns
+
+    def stalled(path, receipt):
+        enroll(path, receipt)
+        advance.append(60_000_000_001)
+
+    monkeypatch.setattr(recovery, "_enroll", stalled)
+    monkeypatch.setattr(recovery, "monotonic_ns", lambda: clock() + sum(advance))
+    with pytest.raises(ValueError, match="closure_expired"):
+        execute(sdk, pins)
+    assert (root / "sell.sqlite3").read_bytes() == raw
+    assert (root.parent / "PaperSellV12Enrollment" / "claim").is_file()
+    with pytest.raises(ValueError, match="occupied"):
+        execute(sdk, pins)
+
+
+def test_competing_sqlite_writer_freezes_before_transfer(sdk, original, monkeypatch):
+    import sqlite3
+
+    root, raw, *_, pins = original
+    competing = sqlite3.connect(root / "sell.sqlite3", isolation_level=None)
+
+    def approve_while_busy(_, prompt, **kwargs):
+        competing.execute("BEGIN IMMEDIATE")
+        return prompt.split("Type exactly: ")[-1].strip()
+
+    monkeypatch.setattr(OperatorTerminal, "read", approve_while_busy)
+    try:
+        with pytest.raises(StorageError):
+            execute(sdk, pins)
+    finally:
+        competing.close()
+    assert (root / "sell.sqlite3").read_bytes() == raw
+    assert (root.parent / "PaperSellV12Enrollment" / "claim").is_file()
+    with pytest.raises(ValueError, match="occupied"):
+        execute(sdk, pins)

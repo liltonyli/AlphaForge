@@ -22,7 +22,7 @@ SELL_MANIFEST_SHA256 = "dfa77e98228ec4912d660c3c05987c74a52cf3d8d68292d18a9d7bc4
 SELL_V11_BASE = "39e64455af9b013f05e1e820e0dc2775022d9bdd"
 SELL_V11_DIGEST = "588e91f26a00d18ae1c55f5813a72d519c0c52647c7239af89bf79464b7d86a5"
 SELL_V12_BASE = "b0f2389499cc81060a76641310d3cec05d779671"
-SELL_V12_DIGEST = "a3552532c73259799e76d56bd5e4c3cf160ba428daf6a295a7a0a27b13b6e576"
+SELL_V12_DIGEST = "1f3d0704f578e9949658629e8e6db198224a4db13a405ae726692e75f64b6e62"
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -279,6 +279,7 @@ def sell_v12_inventory(root: Path, previous: Inventory) -> Inventory:
         "src/alphaforge/ibkr/paper_sell.py",
         "src/alphaforge/ibkr/paper_sell_runtime.py",
         "src/alphaforge/ibkr/paper_sell_recovery.py",
+        "src/alphaforge/ibkr/paper_sell_history.py",
         "src/alphaforge/ibkr/paper_sell_presend.py",
         "tools/ibkr_paper_sell_recovery.py",
     }

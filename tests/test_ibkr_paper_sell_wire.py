@@ -118,6 +118,10 @@ def synthetic_peer(sdk, fake, mode):
                 ),
             )
             if mode in {"omitted_primary", "v10_failure"}:
+                if mode == "v10_failure":
+                    # Explicit positive quantity preserves the published 77-byte
+                    # frame length with this shorter fictional account identifier.
+                    row.position = "+1"
                 row.contract.ClearField("primaryExch")
                 row.contract.exchange = "ARCA"
                 row.contract.localSymbol = row.contract.tradingClass = "SPY"

@@ -7,7 +7,15 @@ deployment, retirement, connection and order each require operational authority.
 
 ## Evidence and custody
 
-Before enrollment, a complete earlier local history may have replaced a later
+Enrollment completes at the durable closure-and-transfer commit in the original
+Slot, after its sibling marker has been synced. A power loss between these two
+writes can leave only a provisional marker. That surviving marker blocks
+ordinary re-entry. Restoring just the marker directory in this window can hide
+the prior closure approval. The Slot still holds the original reservation and
+the process could not have sent a successor order. This is a pre-enrollment
+rollback risk. Stop and preserve any provisional marker after interruption.
+
+Before completed enrollment, a complete earlier local history may have replaced a later
 history, concealing a declaration, order or other claim. After enrollment,
 restoring the entire local state together can conceal closure, transfer and a
 subsequent Paper order, allowing a duplicate. The Owner accepts these residual
@@ -31,10 +39,13 @@ source digest). Fixing a local inspection digest during enrollment does not
 establish what happened before it.
 
 The original hash chain, checkpoint, single share, fees, claim, proposals and
-both material identities must agree. The pinned official SDK reconstructs every
+both material identities must agree. The bound client and UUIDs must match the
+V1.0 runtime types. Timestamps must follow the observed BUY, precede closure
+review, and fit the recorded connect and acquisition windows. The pinned official SDK reconstructs every
 outbound acquisition request and replays all captured callbacks from physical
 reads. The incident has 21 wire records and 27 callback sources. The positions
-request completes at record 11. The summary ends before the final SPY position
+request completes at record 11. The final physical read contains exactly the
+77-byte position frame and its 8-byte end frame. The summary ends before the final SPY position
 with omitted primary exchange. Its only unprocessed sibling is the complete
 PositionEnd frame. Replay must reproduce the V1.0 rejection, teardown and
 every recorded callback byte. A prepared order, declaration, partial request,

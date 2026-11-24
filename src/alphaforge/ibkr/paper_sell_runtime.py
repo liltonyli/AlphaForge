@@ -518,6 +518,9 @@ def _run_session(
                 check()
                 yield
 
+        if recovery:
+            check_source()
+            pinned_materials(root, xml_pin, slot_pin)
         activation = _SuccessorActivation if recovery else _SellActivation
         stage = "acquisition"
         boundary = _SellBoundary(

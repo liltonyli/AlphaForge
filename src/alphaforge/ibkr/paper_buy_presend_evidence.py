@@ -213,7 +213,11 @@ def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tag
         at = datetime.fromisoformat(record["acquired_utc"])
         utc(at)
         require(
-            type(ns) is int and ns >= 0 and ns >= previous_ns and at >= previous_utc,
+            type(ns) is int
+            and ns >= 0
+            and ns >= previous_ns
+            and at >= previous_utc
+            and at.isoformat() == record["acquired_utc"],
             "presend_wire_clock",
         )
         previous_ns, previous_utc = ns, at
@@ -240,7 +244,8 @@ def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tag
                 direction == "inbound"
                 and operation == "raw_receive"
                 and record["written_bytes"] is None
-                and data,
+                and 0 < len(data) <= 4096
+                and pending is None,
                 "presend_wire_direction",
             )
             buffer += data
@@ -256,7 +261,10 @@ def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tag
     handshake = packets.pop(0)
     fields = handshake.data.split(b"\0")
     require(
-        len(fields) == 3 and fields[-1] == b"" and fields[0].isdigit() and fields[1],
+        len(fields) == 3
+        and fields[-1] == b""
+        and fields[0].isdigit()
+        and 0 < len(fields[1]) <= 128,
         "presend_handshake",
     )
     version = int(fields[0])
