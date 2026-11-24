@@ -56,7 +56,14 @@ outside this offline acceptance. No actual prior-checksum value was read or used
 Post-sync ordinary Python core/financial/default-CLI verification: 63 passed,
 1 warning, 0.73s under the same OS denial. Final 13 audit fingerprints and protected
 inventory independently match; Ruff lint/format and diff checks passed. These
-checks add no real execution authority. PR delivery is the next separate milestone.
+checks add no real execution authority.
+
+Delivered https://github.com/liltonyli/AlphaForge/pull/84 from the independent
+branch. Implementation commit: 7d12dda7a07137cdd11867c66bf2bb0f33213fec.
+Only this delivery record changes afterward; protected source/test fingerprints
+remain the independently reviewed versions. PR is open and unmerged, with no
+deployment or action authorization. Exact-final-HEAD CI is pending at this record;
+the PR body records subsequent CI status without borrowing earlier results.
 
 ## CI regression: ordinary pytest runtime gate (2026-11-21)
 
