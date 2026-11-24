@@ -25,7 +25,9 @@ def proposal_from_content(content: dict) -> BuyProposal:
     return proposal
 
 
-def _expected_writes(sdk: SDKBindings, proposal: BuyProposal, version: int) -> dict[str, bytes]:
+def _expected_writes(
+    sdk: SDKBindings, proposal: BuyProposal, version: int, *, tags=TAGS
+) -> dict[str, bytes]:
     """Run official encoders into a memory sink; never instantiate a transport."""
     frames = []
 
@@ -52,7 +54,7 @@ def _expected_writes(sdk: SDKBindings, proposal: BuyProposal, version: int) -> d
     result = {"api_hello": b"API\0" + sdk.comm.make_initial_msg("v100..226")}
     for name, args in (
         ("startApi", ()),
-        ("reqAccountSummary", (9001, "All", ",".join(TAGS))),
+        ("reqAccountSummary", (9001, "All", ",".join(tags))),
         ("reqPositions", ()),
         ("reqAllOpenOrders", ()),
         ("reqContractDetails", (9002, contract)),
@@ -82,96 +84,8 @@ def verify_legacy_failure(header: dict, entries: tuple, sdk: SDKBindings) -> dat
     )
     proposal = proposal_from_content(header["proposal"])
     wire, callbacks = evidence["wire"], evidence["callbacks"]
-    require(type(wire) is tuple and 1 <= len(wire) <= 2048, "presend_wire_bound")
-    require(type(callbacks) is tuple and 3 <= len(callbacks) <= 512, "presend_callback_bound")
-    require(sum(len(row["data"]) for row in wire) <= 2_097_152, "presend_wire_bound")
-    require(sum(len(row["source"]) for row in callbacks) <= 8_000_000, "presend_callback_bound")
-    require(callbacks[0]["name"] == "connectAck", "presend_connect_callback")
-    require(callbacks[-1]["name"] == "connectionClosed", "presend_close_callback")
-    require(sum(c["name"] == "connectionClosed" for c in callbacks) == 1, "presend_close_callback")
-
-    packets, buffer, segments = [], b"", []
-    writes, pending = {}, None
-    previous_ns, previous_utc = -1, header["initial_state"]["created_at"]
-    for sequence, record in enumerate(wire, 1):
-        require(
-            set(record)
-            == {
-                "sequence",
-                "direction",
-                "operation",
-                "acquired_ns",
-                "acquired_utc",
-                "data",
-                "written_bytes",
-                "complete",
-            }
-            and type(record["sequence"]) is int
-            and record["sequence"] == sequence
-            and record["complete"] is True,
-            "presend_wire_record",
-        )
-        ns = record["acquired_ns"]
-        at = datetime.fromisoformat(record["acquired_utc"])
-        utc(at)
-        require(
-            type(ns) is int and ns >= 0 and ns >= previous_ns and at >= previous_utc,
-            "presend_wire_clock",
-        )
-        previous_ns, previous_utc = ns, at
-        data = bytes.fromhex(record["data"])
-        require(data.hex() == record["data"], "presend_wire_encoding")
-        operation, direction = record["operation"], record["direction"]
-        if direction == "write_begin":
-            require(
-                pending is None and not data and record["written_bytes"] is None,
-                "presend_write_begin",
-            )
-            require(operation not in writes, "presend_duplicate_write")
-            pending = operation, sequence
-        elif direction == "outbound":
-            require(pending is not None and pending[0] == operation, "presend_unpaired_write")
-            require(
-                type(record["written_bytes"]) is int and record["written_bytes"] == len(data) > 0,
-                "presend_partial_write",
-            )
-            writes[operation] = (WriteReceipt(pending[1], sequence), data)
-            pending = None
-        else:
-            require(
-                direction == "inbound"
-                and operation == "raw_receive"
-                and record["written_bytes"] is None
-                and data,
-                "presend_wire_direction",
-            )
-            buffer += data
-            segments.extend([sequence] * len(data))
-            while len(buffer) >= 4:
-                length = int.from_bytes(buffer[:4], "big")
-                require(0 < length <= 65_536, "presend_frame_bound")
-                if len(buffer) < length + 4:
-                    break
-                packets.append(Packet(buffer[4 : length + 4], segments[0], segments[length + 3]))
-                buffer, segments = buffer[length + 4 :], segments[length + 4 :]
-    require(not buffer and pending is None and packets, "presend_incomplete_wire")
-    handshake = packets.pop(0)
-    fields = handshake.data.split(b"\0")
-    require(
-        len(fields) == 3 and fields[-1] == b"" and fields[0].isdigit() and fields[1],
-        "presend_handshake",
-    )
-    version = int(fields[0])
-    require(219 <= version <= 226, "presend_server_version")
-    expected = _expected_writes(sdk, proposal, version)
-    require(tuple(writes) == tuple(expected), "presend_write_inventory")
-    require(
-        all(writes[name][1] == value for name, value in expected.items()), "presend_write_bytes"
-    )
-    require(
-        writes["api_hello"][0].completed_record < handshake.first_record
-        and handshake.last_record < writes["startApi"][0].begin_record,
-        "presend_handshake_order",
+    packets, writes, version, previous_ns, previous_utc = verified_acquisition_wire(
+        sdk, proposal, wire, callbacks, header["initial_state"]["created_at"], tags=TAGS
     )
 
     times = iter(c["received_ns"] for c in callbacks)
@@ -262,3 +176,100 @@ def verify_legacy_failure(header: dict, entries: tuple, sdk: SDKBindings) -> dat
     elapsed_ns = callbacks[-1]["received_ns"] - previous_ns
     require(0 <= elapsed_ns <= 60_000_000_000, "presend_teardown_clock")
     return previous_utc + timedelta(microseconds=(elapsed_ns + 999) // 1000)
+
+
+def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tags):
+    """Reassemble every physical read and compare every outbound byte to the official encoder."""
+    require(type(wire) is tuple and 1 <= len(wire) <= 2048, "presend_wire_bound")
+    require(type(callbacks) is tuple and 3 <= len(callbacks) <= 512, "presend_callback_bound")
+    require(sum(len(row["data"]) for row in wire) <= 2_097_152, "presend_wire_bound")
+    require(sum(len(row["source"]) for row in callbacks) <= 8_000_000, "presend_callback_bound")
+    require(callbacks[0]["name"] == "connectAck", "presend_connect_callback")
+    require(callbacks[-1]["name"] == "connectionClosed", "presend_close_callback")
+    require(sum(c["name"] == "connectionClosed" for c in callbacks) == 1, "presend_close_callback")
+
+    packets, buffer, segments = [], b"", []
+    writes, pending = {}, None
+    previous_ns, previous_utc = -1, created_at
+    for sequence, record in enumerate(wire, 1):
+        require(
+            set(record)
+            == {
+                "sequence",
+                "direction",
+                "operation",
+                "acquired_ns",
+                "acquired_utc",
+                "data",
+                "written_bytes",
+                "complete",
+            }
+            and type(record["sequence"]) is int
+            and record["sequence"] == sequence
+            and record["complete"] is True,
+            "presend_wire_record",
+        )
+        ns = record["acquired_ns"]
+        at = datetime.fromisoformat(record["acquired_utc"])
+        utc(at)
+        require(
+            type(ns) is int and ns >= 0 and ns >= previous_ns and at >= previous_utc,
+            "presend_wire_clock",
+        )
+        previous_ns, previous_utc = ns, at
+        data = bytes.fromhex(record["data"])
+        require(data.hex() == record["data"], "presend_wire_encoding")
+        operation, direction = record["operation"], record["direction"]
+        if direction == "write_begin":
+            require(
+                pending is None and not data and record["written_bytes"] is None,
+                "presend_write_begin",
+            )
+            require(operation not in writes, "presend_duplicate_write")
+            pending = operation, sequence
+        elif direction == "outbound":
+            require(pending is not None and pending[0] == operation, "presend_unpaired_write")
+            require(
+                type(record["written_bytes"]) is int and record["written_bytes"] == len(data) > 0,
+                "presend_partial_write",
+            )
+            writes[operation] = (WriteReceipt(pending[1], sequence), data)
+            pending = None
+        else:
+            require(
+                direction == "inbound"
+                and operation == "raw_receive"
+                and record["written_bytes"] is None
+                and data,
+                "presend_wire_direction",
+            )
+            buffer += data
+            segments.extend([sequence] * len(data))
+            while len(buffer) >= 4:
+                length = int.from_bytes(buffer[:4], "big")
+                require(0 < length <= 65_536, "presend_frame_bound")
+                if len(buffer) < length + 4:
+                    break
+                packets.append(Packet(buffer[4 : length + 4], segments[0], segments[length + 3]))
+                buffer, segments = buffer[length + 4 :], segments[length + 4 :]
+    require(not buffer and pending is None and packets, "presend_incomplete_wire")
+    handshake = packets.pop(0)
+    fields = handshake.data.split(b"\0")
+    require(
+        len(fields) == 3 and fields[-1] == b"" and fields[0].isdigit() and fields[1],
+        "presend_handshake",
+    )
+    version = int(fields[0])
+    require(219 <= version <= 226, "presend_server_version")
+    expected = _expected_writes(sdk, proposal, version, tags=tags)
+    require(tuple(writes) == tuple(expected), "presend_write_inventory")
+    require(
+        all(writes[name][1] == value for name, value in expected.items()), "presend_write_bytes"
+    )
+    require(
+        writes["api_hello"][0].completed_record < handshake.first_record
+        and handshake.last_record < writes["startApi"][0].begin_record,
+        "presend_handshake_order",
+    )
+
+    return packets, writes, version, previous_ns, previous_utc

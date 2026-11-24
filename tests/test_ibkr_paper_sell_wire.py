@@ -64,7 +64,41 @@ def synthetic_peer(sdk, fake, mode):
             ).SerializeToString(),
         )
 
+    delayed = []
+    if mode == "v10_failure":
+        from ibapi.protobuf.ErrorMessage_pb2 import ErrorMessage
+
+        info = sdk.comm.make_msg_proto(
+            204,
+            ErrorMessage(
+                id=-1, errorTime=1, errorCode=2104, errorMsg="Synthetic data farm ready"
+            ).SerializeToString(),
+        )
+        original_recv = peer.recv
+
+        def recv(size):
+            with peer.condition:
+                if not peer.inbound and not peer.closed:
+                    peer.condition.wait(timeout=0.01)
+                if not peer.inbound:
+                    if peer.closed:
+                        return b""
+                    raise TimeoutError("synthetic idle")
+                frame_size = 4 + int.from_bytes(peer.inbound[:4], "big")
+                code = int.from_bytes(peer.inbound[4:8], "big")
+                # Two initialization reads, one farm-status burst, separate summary
+                # reads and the historical coalesced Position + PositionEnd.
+                length = {204: len(info) * 8, 261: frame_size + 8}.get(code, frame_size)
+                return original_recv(min(size, length))
+
+        peer.recv = recv
+
     def reply(peer, code):
+        if mode == "v10_failure" and code == 262:
+            delayed.append(previous(peer, code))
+            return b""
+        if mode == "v10_failure" and code == 201:
+            return info * 8 + b"".join(delayed)
         if code == 271 and mode == "wrong_managed_account":
             return previous(peer, code).replace(P.account.encode(), b"DU000000")
         if code == 261:
@@ -83,7 +117,7 @@ def synthetic_peer(sdk, fake, mode):
                     primaryExch="ARCA",
                 ),
             )
-            if mode == "omitted_primary":
+            if mode in {"omitted_primary", "v10_failure"}:
                 row.contract.ClearField("primaryExch")
                 row.contract.exchange = "ARCA"
                 row.contract.localSymbol = row.contract.tradingClass = "SPY"
@@ -91,7 +125,12 @@ def synthetic_peer(sdk, fake, mode):
             packet = sdk.comm.make_msg_proto(261, row.SerializeToString())
             if mode == "no_position_end":
                 return packet
+            if mode == "v10_failure":
+                delayed.append(packet + previous(peer, code))
+                return b""
             return packet + previous(peer, code)
+        if mode == "v10_failure" and code in (216, 209, 201):
+            return b""
         if code == 216 and mode == "no_order_end":
             return b""
         if code == 216 and mode in {"other_order", "manual_order"}:
@@ -205,7 +244,7 @@ def harness(sdk, request, tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "rth_close", lambda t: t + timedelta(hours=1))
     monkeypatch.setattr(runtime, "_socket_pending", lambda sock: bool(sock.inbound or sock.closed))
 
-    def prepare(mode, materials=None, *, real_terminal=False):
+    def prepare(mode, materials=None, *, real_terminal=False, source_pin="d" * 64):
         if mode in {"no_position_end", "no_order_end"}:
             original_wait = runtime._wait
 
@@ -292,7 +331,7 @@ def harness(sdk, request, tmp_path, monkeypatch):
                 return runtime.run_owner(
                     sdk,
                     terminal,
-                    source_sha256="d" * 64,
+                    source_sha256=source_pin,
                     deployment_sha256="e" * 64,
                     check_source=source,
                     xml_pin=xml_pin,
@@ -524,8 +563,8 @@ def test_controlling_terminal_approves_only_exact_fresh_sell(harness, approve):
     assert inspected["write_recorded"] is approve
 
 
-@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_pinned_successor_copy_and_xml(sdk, local_slot, monkeypatch, tmp_path, harness):
+@pytest.fixture
+def synthetic_buy_materials(sdk, local_slot, monkeypatch, tmp_path):
     from time import monotonic_ns
 
     from alphaforge.ibkr.runtime_lease import LocalClientLease
@@ -638,6 +677,12 @@ def test_pinned_successor_copy_and_xml(sdk, local_slot, monkeypatch, tmp_path, h
         new_pin = write("AlphaForge_First_Paper_BUY.xml", changed)
         with pytest.raises(ValueError):
             load_link(root, sdk, new_pin, slot_pin)
+    return original, raw, path
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_pinned_successor_copy_and_xml(synthetic_buy_materials, harness):
+    original, raw, path = synthetic_buy_materials
     run, peer, _ = harness("filled", (original, raw))
     assert run()["status"] == "FILLED_OBSERVED"
     assert sum(code == 203 for code, _ in peer.frames) == 1
