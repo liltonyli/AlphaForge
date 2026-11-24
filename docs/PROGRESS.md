@@ -10753,3 +10753,15 @@ original directory identity and HTTP scope. Independent reduced-scope review and
 browser acceptance are pending. Real IBKR data integration is NOT VERIFIED.
 See [verification](../dashboard/VERIFICATION.md) and the
 [independent audit handoff](../dashboard/docs/AUDIT_HANDOFF.md).
+
+## Dashboard V0.2 timestamp precision (2026-11-24)
+
+Reproduced the 30.000001-second Portfolio failure on
+`32f43baaaf486e4dd353f563395afcc28a5f935b`. The reviewed frontend now checks
+the response's exact UTC microsecond chronology and quote freshness. A legitimate
+STALE quote preserves NetLiquidation and the MSFT holding; contradictory data
+still clears the bundle. The backend and data provider required no changes.
+Verified 100 backend, 21 frontend and 6 headless Chrome tests, all passing with
+zero skips or deselections. Typecheck, build, offline guards, Ruff and all 147
+protected source hashes passed. See the [boundary matrix and independent
+re-review steps](../dashboard/VERIFICATION.md). Real IBKR remains NOT VERIFIED.

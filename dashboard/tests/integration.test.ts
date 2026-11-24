@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DataContext, type LoadState } from '../src/data.js';
@@ -33,6 +34,60 @@ test('synthetic API contracts preserve precision and original status', () => {
   assert.equal(displayFreshness(f.dashboard.quote, Date.parse(time)), 'RECENT');
   assert.equal(displayFreshness(f.dashboard.quote, Date.parse(time) + 21000), 'STALE');
   assert.equal(displayFreshness(f.dashboard.account), 'UNKNOWN');
+});
+
+test('Python dashboard and rendered pages agree at all four quote-age boundaries', () => {
+  const bundle = fixture();
+  bundle.dashboard.account.data!.positions = [{ symbol: 'MSFT', currency: 'USD', quantity: '1.025', average_cost: '99.0001' }];
+  bundle.dashboard.quote.observed_at = '2020-01-01T11:59:50.123456+00:00';
+  bundle.dashboard.quote.data!.bid_received_at = '2020-01-01T11:59:50.123456Z';
+  bundle.dashboard.quote.data!.ask_received_at = '2020-01-01T11:59:50.123457+00:00';
+  const python = existsSync('../.venv/bin/python') ? './.venv/bin/python' : 'python3';
+  const output = execFileSync(python, ['-B', '-m', 'dashboard.tests.timestamp_responses'], {
+    cwd: '..', input: JSON.stringify(bundle.dashboard), encoding: 'utf8',
+  });
+  const responses: unknown[] = JSON.parse(output);
+  const expected = ['RECENT', 'RECENT', 'STALE', 'STALE'];
+  assert.equal(responses.length, expected.length);
+  responses.forEach((response, i) => {
+    const dashboard = validateDashboard(response);
+    assert.equal(dashboard.quote.freshness, expected[i]);
+    const state: LoadState = { state: 'ready', bundle: { ...bundle, dashboard }, now: Date.parse(dashboard.read_at) };
+    const overview = render(Overview, state);
+    assert.match(overview, /2000\.1234567890123456789/);
+    assert.match(overview, /500\.00000000000000001/);
+    assert.ok(overview.includes(expected[i] === 'RECENT' ? '近期单次观察' : '历史 / 已过期'));
+    const portfolio = render(Portfolio, state);
+    assert.match(portfolio, /MSFT/);
+    assert.match(portfolio, /1\.025/);
+    const contradictory = structuredClone(dashboard);
+    const quote = contradictory.quote;
+    if (quote.freshness === 'STALE') {
+      quote.freshness = 'RECENT';
+      quote.reason_codes = quote.reason_codes.filter((r) => r !== 'OBSERVATION_EXPIRED');
+    } else {
+      quote.freshness = 'STALE';
+      quote.reason_codes.push('OBSERVATION_EXPIRED');
+    }
+    assert.throws(() => validateDashboard(contradictory), /INVALID_RESPONSE/);
+  });
+});
+
+test('timestamp syntax, calendar validity and exact ordering fail closed', () => {
+  for (const invalid of [null, undefined, '2020-02-30T00:00:00Z', '2020-01-01T24:00:00Z',
+    '2020-01-01T12:00:00.0000000Z', '2020-01-01T12:00:00', '2020-01-01T13:00:00+01:00',
+    '2020-01-01T12:00:00-00:00', '2099-01-01T00:00:00Z']) {
+    assert.throws(() => validateResearch({ ...fixture().research, read_at: invalid }), /INVALID_RESPONSE/);
+  }
+  for (const change of [
+    (f: Bundle) => { f.dashboard.account.exported_at = '2020-01-01T12:00:00.000001Z'; },
+    (f: Bundle) => { f.dashboard.quote.observed_at = '2020-01-01T11:59:50.000001Z'; },
+    (f: Bundle) => { f.dashboard.quote.data!.ask_received_at = '2020-01-01T12:00:00.000001Z'; },
+  ]) {
+    const f = fixture();
+    change(f);
+    assert.throws(() => validateDashboard(f.dashboard), /INVALID_RESPONSE/);
+  }
 });
 
 test('malformed contracts fail closed instead of inferring money or authorization', () => {

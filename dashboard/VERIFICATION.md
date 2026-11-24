@@ -1,3 +1,55 @@
+# V0.2 quote timestamp precision — 2026-11-24
+
+Parent `32f43baaaf486e4dd353f563395afcc28a5f935b` reproduced the acceptance
+failure in headless Chrome against a real loopback Dashboard and SHA-selected
+synthetic account/quote inputs. At 30.000001 seconds the Portfolio page showed
+the load error and hid the supplied NetLiquidation and MSFT holding. The parent
+browser check recorded 0 passed, 1 failed, 0 skipped and 0 deselected.
+
+The client validates the UTC calendar second, parses up to six fractional digits
+as integer microseconds, and compares the earliest callback with the response's
+read time. The supported suffixes are `Z` and `+00:00`. The browser clock checks
+the outer read time at its native millisecond precision and ages the display after
+the read. Neither step decides whether a backend freshness declaration is valid.
+
+| Observed age (seconds) | Backend declaration | Validated frontend |
+| --- | --- | --- |
+| 29.999999 | RECENT | accepted |
+| 30.000000 | RECENT | accepted |
+| 30.000001 | STALE | accepted |
+| 30.001000 | STALE | accepted |
+
+| Final synthetic check | Passed | Failed | Skipped | Deselected |
+| --- | ---: | ---: | ---: | ---: |
+| Backend excluding separate loopback file | 67 | 0 | 0 | 0 |
+| Loopback HTTP | 33 | 0 | 0 | 0 |
+| Frontend including the Python-to-TypeScript contract test | 21 | 0 | 0 | 0 |
+| Production frontend in headless Chrome | 6 | 0 | 0 | 0 |
+
+**Re-review.** Run `npm test` and `npm run build` in `dashboard/` with the project
+Python environment or Python 3.12+ available. The timestamp integration test
+invokes the real Python dashboard adapter against a temporary synthetic snapshot,
+checks the four rows above, then reverses each freshness label and adjusts its
+reason codes. All four contradictions must fail. The syntax and chronology test
+covers invalid dates, missing timestamps, future timestamps, unsupported offsets
+and sub-millisecond ordering errors.
+
+For browser re-review, serve the production build with an exported synthetic
+snapshot containing a NetLiquidation and an MSFT holding. With the quote callback
+at 11:59:50 UTC and server read time at 12:00:20.000001 UTC, Overview must retain
+both equity and the historical quote, and Portfolio must show the supplied holding.
+The browser run also confirmed the Health, Strategies and Trading pages. With
+the same response falsely labeled RECENT, Portfolio showed the error and hid the
+data. These checks cover the timestamp finding; full responsive, theme, keyboard
+and refresh interaction acceptance remains separate.
+
+TypeScript typechecks, Vite build, Ruff, Git whitespace and offline source guards
+passed. An intermediate Ruff format check requested line wrapping in the new
+fixture; the project-configured check passed after formatting. All 147 protected
+files matched original feature base `025cbb534304ad25c1a4bd7c25b5a8b7da356d65`.
+Research remains unavailable, AF-AUD-01 remains open for full Research, and real
+IBKR integration remains NOT VERIFIED.
+
 # V0.2 reduced-scope verification — 2026-11-24
 
 Parent: `3aa92d3401d5e13494b1cca100bab8fed5e0943a`. The tested server has
