@@ -95,6 +95,15 @@ def assess(
     held_fees=Decimal(0),
 ) -> dict:
     p.validate(link)
+    amount(held_fees)
+    return assess_sell_inventory(
+        p, snap, reserved, now, link.cash_held + link.fees_held + held_fees
+    )
+
+
+@decimal_math
+def assess_sell_inventory(p, snap: Snapshot, reserved: Decimal, now: datetime, retained: Decimal):
+    """Shared one-share risk arithmetic after the caller binds its inventory provenance."""
     require_rth(now)
     utc(snap.started_at)
     utc(snap.quote_at)
@@ -121,8 +130,8 @@ def assess(
     # AvailableFunds is observed capacity. Deduct the original held cash and fee claims
     # conservatively. Never credit expected sale proceeds or release the BUY reservation.
     amount(snap.available_funds)
-    amount(held_fees)
-    capacity = snap.available_funds - link.cash_held - link.fees_held - held_fees
+    amount(retained)
+    capacity = snap.available_funds - retained
     ceiling = Decimal(2000)
     limits = PaperLimits(ceiling, ceiling, ceiling, ("SPY",), timedelta(seconds=30))
     check_projection(
