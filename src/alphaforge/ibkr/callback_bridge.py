@@ -29,6 +29,7 @@ from alphaforge.ibkr.bootstrap import (
     validate_native_classic_callback,
     validate_native_classic_fields,
 )
+from alphaforge.ibkr.paper_sell_callbacks import SELL_PROTO, SellEchoTerms, omitted_sell_projection
 
 # Exact classic EWrapper 1052.1 parameter names, including its new errorTime.
 FIELDS = {
@@ -614,6 +615,7 @@ class CallbackBridge:
         self._active_packet: tuple[int, int] | None = None
         self._packet_count = 0
         self._native_classic_seen = False
+        self._sell_terms = None
 
     def _enable_bootstrap(self, wrapper_type: type, *, snapshot: bool = False) -> None:
         with self._lock:
@@ -752,6 +754,8 @@ class CallbackBridge:
             pending = None
             paired: set[int] = set()
             next_value = None
+            sell_open = sell_flat = False
+            sell_status = None
             for capture in captures:
                 if capture.problem:
                     problems.append(capture.problem)
@@ -759,6 +763,7 @@ class CallbackBridge:
                 if self._native and capture.name == "nativeClassicFields":
                     continue  # Original tokens, not a callback or financial event.
                 try:
+                    compatible = False
                     if capture.name in self._bootstrap_types:
                         wire_id, classic, _, _, _ = self._pairs[capture.name]
                         obs.require(
@@ -771,19 +776,44 @@ class CallbackBridge:
                         )
                         args, kwargs = _arguments(capture.source)
                         source = bind_bootstrap(capture.name, args, kwargs)
-                        fields = bootstrap_fields(
-                            capture.name, source, self._bootstrap_types[capture.name]
+                        cls = self._bootstrap_types[capture.name]
+                        projection = None
+                        if self._sell_terms is not None and wire_id in SELL_PROTO:
+                            projection = omitted_sell_projection(
+                                capture.name,
+                                source,
+                                cls,
+                                self._sell_terms,
+                                self._policy.native_orders[0].permId,
+                                opened=sell_open,
+                            )
+                        expected_source = (
+                            None
+                            if projection is None
+                            else _encode((projection, {}), self._limits.record_bytes, native=True)
                         )
-                        pending = capture, classic, fields
+                        fields = (
+                            bootstrap_fields(capture.name, source, cls)
+                            if expected_source is None
+                            else {}
+                        )
+                        pending = capture, classic, fields, expected_source
                         continue  # Source evidence only; the classic half folds once.
                     if pending is not None:
-                        proto, classic, expected = pending
+                        proto, classic, expected, expected_source = pending
                         obs.require(
                             capture.name == classic
                             and capture.packet_id == proto.packet_id
                             and capture.message_id == proto.message_id,
                             "bootstrap_pair_mismatch",
                         )
+                        compatible = expected_source is not None
+                        if compatible:
+                            obs.require(
+                                capture.sequence == proto.sequence + 1
+                                and capture.source == expected_source,
+                                "sell_echo_sdk_correspondence",
+                            )
                         fields = _fields(capture.name, capture.source, native=self._native)
                         for key, value in expected.items():
                             path = key.split(".")
@@ -831,6 +861,32 @@ class CallbackBridge:
                             "native_callback_packet",
                         )
                     callback = _project(capture.name, capture.source, native=self._native)
+                    if self._sell_terms is not None and capture.name in {
+                        "openOrder",
+                        "orderStatus",
+                    }:
+                        fields = _fields(capture.name, capture.source, native=True)
+                        status = (
+                            fields["orderState"].status
+                            if capture.name == "openOrder"
+                            else fields["status"]
+                        )
+                        obs.require(status in obs.STATUSES, "sell_unknown_status")
+                        if sell_status is not None:
+                            obs._progress(sell_status, status)
+                        sell_status = status
+                    if compatible and capture.name == "openOrder":
+                        if sell_open:
+                            # Repeated acknowledgments remain in the receipt. Fold
+                            # their verified identity without registering a second order.
+                            callback = obs.NativeStatusIdentity(
+                                callback.orderId, callback.clientId, callback.permId
+                            )
+                        sell_open = True
+                    if compatible and capture.name == "position":
+                        if sell_flat:
+                            callback = None  # Same bound explicit flat advisory.
+                        sell_flat = True
                     if callback is None:
                         if capture.name == "nextValidId":
                             next_id = True
@@ -988,6 +1044,7 @@ def replay_native_captures(
     captures: tuple[Capture, ...],
     problems: tuple[str, ...],
     wrapper_type: type | None = None,
+    sell_terms: SellEchoTerms | None = None,
 ) -> NativeObservation:
     """Replay immutable private source through the existing projection/reducer.
 
@@ -998,6 +1055,24 @@ def replay_native_captures(
     obs.require(type(captures) is tuple and type(problems) is tuple, "native_replay_shape")
     bridge = CallbackBridge(policy, client_id=client_id, limits=limits, clock=lambda: started_ns)
     obs.require(bridge._native, "native_evidence_disabled")
+    if sell_terms is not None:
+        obs.require(
+            type(sell_terms) is SellEchoTerms and len(policy.native_orders) == 1,
+            "sell_echo_binding",
+        )
+        identity = policy.native_orders[0]
+        obs.require(
+            (sell_terms.account, sell_terms.client_id, sell_terms.order_id, 756733, "SPY")
+            == (
+                identity.account,
+                identity.clientId,
+                identity.orderId,
+                identity.conId,
+                identity.symbol,
+            ),
+            "sell_echo_binding",
+        )
+        bridge._sell_terms = sell_terms
     obs.require(
         type(observed_ns) is int and started_ns <= observed_ns < 2**63, "native_replay_clock"
     )

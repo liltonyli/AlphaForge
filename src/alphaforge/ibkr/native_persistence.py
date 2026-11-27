@@ -27,6 +27,7 @@ from alphaforge.ibkr.callback_bridge import (
     replay_native_captures,
 )
 from alphaforge.ibkr.execution_evidence import Binding, Provenance, SourceKind
+from alphaforge.ibkr.paper_sell_callbacks import SellEchoTerms
 from alphaforge.paper.codec import dumps
 from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
 from alphaforge.paper.financial_admission import validate_contract
@@ -51,6 +52,28 @@ class NativeJournalBinding:
     acquisition_started_at: datetime
     history_from: datetime
     max_age: timedelta
+
+
+def sell_echo_terms(binding: NativeJournalBinding) -> SellEchoTerms | None:
+    owner, prepared, identity = binding.owner, binding.prepared, binding.native_order
+    request = prepared.intent.request
+    if (
+        owner.database == "paper-sell-slot"
+        and owner.policy_version == "paper-sell-v1"
+        and binding.transmission_claim is Transmission.POTENTIALLY_SENT
+        and (identity.conId, identity.symbol) == (756733, "SPY")
+        and request.side is Side.SELL
+        and request.quantity == 1
+        and prepared.order_id == prepared.client_order_id == prepared.idempotency_key
+    ):
+        return SellEchoTerms(
+            identity.account,
+            identity.clientId,
+            identity.orderId,
+            prepared.idempotency_key,
+            prepared.intent.limit_price,
+        )
+    return None
 
 
 @dataclass(frozen=True, repr=False)
@@ -504,6 +527,7 @@ class NativeEvidenceJournal:
             captures=captures,
             problems=source["problems"],
             wrapper_type=self._wrapper_type,
+            sell_terms=sell_echo_terms(self._binding),
         )
         flag(native.status == "QUARANTINED", "native_quarantine")
         snapshot = native.observation.snapshot

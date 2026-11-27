@@ -11807,3 +11807,22 @@ original evidence returned AWAITING_CONFIRMATION and CONFLICT. All 23 focused
 synthetic cases passed, including a complete synthetic failure-to-match case.
 The [forensic findings and confirmation procedure](IBKR_PAPER_SELL_POSTFILL.md)
 describe the outstanding original SELL TCF and the register design.
+
+## 2026-11-27 — SDK 1052.1 Paper SELL native callback compatibility
+
+The socket-denied receiver replay consumed the five retained post-send packets
+from the first SELL in their original order. The two coalesced OpenOrder and
+OrderStatus pairs and the subsequent flat Position produced all ten expected SDK
+callbacks. The archived 308-byte OpenOrder carries passive broker fields absent
+from the PR #89 request-shaped synthetic echo. The receiver validates both
+representations, including native field presence and the full SDK projection.
+The original consumed journal was opened read-only and its bytes matched after
+the in-memory check. The historical local CONFLICT and detached TCF correlation
+remain separate evidence.
+
+Synthetic end-to-end tests exercise both echoes, fragmented and delayed reads,
+wire-to-callback substitution, native journal replay, missing executions and
+missing fees. The verified flat advisory with pending acknowledgments and no
+execution leaves the simulated SELL at DECLARED / POTENTIALLY_SENT / UNKNOWN,
+with reservations held and retry disabled. This change adds no issuer or new
+enrollment. Reusing a consumed attempt remains prohibited.

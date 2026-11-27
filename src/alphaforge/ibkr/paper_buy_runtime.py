@@ -30,6 +30,7 @@ from alphaforge.ibkr.native_persistence import (
     NativeJournalBinding,
     NativeReceipt,
     native_source_sha256,
+    sell_echo_terms,
 )
 from alphaforge.ibkr.native_reconciliation import reconcile_native_journal
 from alphaforge.ibkr.paper_buy import (
@@ -846,17 +847,19 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
     }
     captures = tuple(
         replace(c, sequence=i)
-        for i, c in enumerate((c for c in capture.captures if c.name in allowed), 1)
-    )
-    native = replay_native_captures(
-        policy,
-        client_id=p.client_id,
-        limits=BUY_LIMITS,
-        started_ns=capture.started_ns,
-        observed_ns=monotonic_ns(),
-        captures=captures,
-        problems=problems,
-        wrapper_type=sdk.wrapper,
+        for i, c in enumerate(
+            (
+                c
+                for c in capture.captures
+                if c.name in allowed
+                or (
+                    sell
+                    and c.name in {"positionProtoBuf", "position"}
+                    and c.packet_id in capture.flat_packets
+                )
+            ),
+            1,
+        )
     )
     now = datetime.now(UTC)
     owner = Binding(
@@ -888,6 +891,17 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
         capture.started_at,
         slot.state["created_at"],
         timedelta(seconds=60),
+    )
+    native = replay_native_captures(
+        policy,
+        client_id=p.client_id,
+        limits=BUY_LIMITS,
+        started_ns=capture.started_ns,
+        observed_ns=monotonic_ns(),
+        captures=captures,
+        problems=problems,
+        wrapper_type=sdk.wrapper,
+        sell_terms=sell_echo_terms(registration),
     )
     provenance = Provenance(
         1,
@@ -933,6 +947,8 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
             if report.missing_fees
             else "FILLED_OBSERVED"
         )
+    elif sell and capture.unresolved_flat(report):
+        status = "UNKNOWN"
     elif capture.statuses and capture.statuses[-1] in {
         "Submitted",
         "PreSubmitted",
