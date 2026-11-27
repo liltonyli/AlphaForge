@@ -11796,3 +11796,14 @@ implementation at 13f61d1. The reviewer approved PR handoff after independent
 wire replay, source inventory comparison and synthetic duplicate-entry checks.
 Development's seven socket-denied SDK suites passed 316 cases with a controlling
 PTY. See the [audit disposition](IBKR_PAPER_SELL_V12.md#independent-audit).
+
+## 2026-11-27 — First Paper SELL post-fill correlation
+
+Socket-denied replay against the original SDK identified the first rejected
+OpenOrder callback and separated the retained order echoes and flat position
+from execution and fee evidence. The new read-only verifier checks the pinned
+journal, enrollment, approved write and detached Flex confirmation. The
+original evidence returned AWAITING_CONFIRMATION and CONFLICT. All 23 focused
+synthetic cases passed, including a complete synthetic failure-to-match case.
+The [forensic findings and confirmation procedure](IBKR_PAPER_SELL_POSTFILL.md)
+describe the outstanding original SELL TCF and the register design.
