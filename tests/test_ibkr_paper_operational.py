@@ -455,7 +455,17 @@ def test_default_cli_never_opens_custody_or_sdk(monkeypatch, capsys, cli):
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-@pytest.mark.parametrize("fault", ["missing_marker", "replaced_lock", "kill", "extra_directory"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_marker",
+        "replaced_lock",
+        "kill",
+        "extra_directory",
+        "foreign_native",
+        "foreign_native_lock",
+    ],
+)
 def test_declaration_rechecked_at_physical_write(issue, enrolled, sdk, monkeypatch, fault):
     base, pins, source, _ = enrolled
     stop = rt.SessionStop()
@@ -463,6 +473,9 @@ def test_declaration_rechecked_at_physical_write(issue, enrolled, sdk, monkeypat
 
     def disturb(slot, review):
         declare(slot, review)
+        if fault in ("foreign_native", "foreign_native_lock"):
+            name = "native.sqlite3" if fault == "foreign_native" else "native.sqlite3.lock"
+            (slot.store.path.parent / name).touch(mode=0o600)
         if fault == "missing_marker":
             (slot.store.path.parent / reg.MARKER).unlink()
         if fault == "extra_directory":
@@ -511,6 +524,24 @@ def test_anchor_and_legacy_wire_mutations(enrolled, issue, sdk):
     wire[1]["operation"] = "unattributed_order"
     with pytest.raises(ValueError):
         verify_buy(sdk, header, ambiguous, state)
+    for field in ("quote", "native_funds", "capacity"):
+        damaged = deepcopy(entries)
+        review = damaged[4][1]["payload"]["review"]
+        if field == "quote":
+            review["quote"]["source_sha256"] = "e" * 64
+        elif field == "capacity":
+            review["financial"]["observed_capacity"] += D("0.01")
+        else:
+            tag, currency, value = review["native_funds"][0]
+            review["native_funds"] = ((tag, currency, value + D(1)), *review["native_funds"][1:])
+        with pytest.raises(ValueError, match="legacy_buy_approved_snapshot"):
+            verify_buy(sdk, header, damaged, state)
+    extra = base / "another-slot"
+    extra.mkdir(mode=0o700)
+    (extra / "slot.sqlite3").touch(mode=0o600)
+    with pytest.raises(ValueError, match="ambiguous_register_sibling"):
+        op.inspect_operational(sdk, source)
+    (extra / "slot.sqlite3").unlink()
     with pytest.raises(ValueError, match="legacy_operational_enrollment_present"):
         op.refuse_legacy_issuer()
     assert issue[0]()["phase"] == "ARCHIVED"

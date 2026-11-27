@@ -601,8 +601,6 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                             require(
                                 not stop.requested and not stop.interrupted, "paper_session_stopped"
                             )
-                            if operational:
-                                book.check_custody()
                             executions = report.native.observation.snapshot.executions
                             _sync(folder)
                             book.append(

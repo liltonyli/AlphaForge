@@ -104,12 +104,30 @@ def _deployment(source):
 def _inventory(base):
     buy = base / "PaperBuyV1"
     sell = base / "PaperSellV1"
+    known = (
+        REGISTER,
+        ENROLLMENT,
+        "PaperBuyV1",
+        "PaperSellV1",
+        "PaperSellV12Enrollment",
+        "PaperSellPostFill",
+    )
+    signatures = (
+        DB,
+        "0",
+        "slot.sqlite3",
+        "sell.sqlite3",
+        "native.sqlite3",
+        "claim",
+        "AlphaForge_First_Paper_BUY.xml",
+        "AlphaForge_First_Paper_SELL.xml",
+        "preserved-buy.sqlite3",
+    )
     for sibling in base.iterdir():
-        if sibling.name not in (REGISTER, ENROLLMENT):
+        if sibling.name not in known:
             require(
-                not sibling.name.startswith((REGISTER, ENROLLMENT))
-                and not (sibling / DB).exists()
-                and not (sibling / "0").is_file(),
+                not sibling.name.startswith(known)
+                and not any(os.path.lexists(sibling / name) for name in signatures),
                 "ambiguous_register_sibling",
             )
     for folder in (buy, sell, base / "PaperSellV12Enrollment", base / "PaperSellPostFill"):
@@ -311,7 +329,7 @@ def enroll_operational(sdk, terminal: OperatorTerminal, pins: HistoryPins, *, so
 class _OperationalRegister(_Register):
     profile = OPERATIONAL
 
-    def check_files(self):
+    def check_files(self, *, native_stage):
         root = self.root
         _private_db(root)
         sessions = {record["session"] for record in self.state["history"]}
@@ -321,20 +339,24 @@ class _OperationalRegister(_Register):
             folder = root / active["session"]
 
             files = _files(folder)
-            require(ATTEMPT in files and ATTEMPT + ".lock" in files, "missing_attempt")
+            expected = {ATTEMPT, ATTEMPT + ".lock"}
             if active["phase"] == "POTENTIALLY_SENT":
+                expected.add(MARKER)
                 declaration = {k: active[k] for k in ("session", "order_id", "review_sha256")}
                 require(files.get(MARKER) == digest(declaration), "declaration_changed")
-            else:
-                require(MARKER not in files, "unexpected_declaration")
+                if native_stage == "completed" or (
+                    native_stage == "inspection" and "native.sqlite3" in files
+                ):
+                    expected.update(("native.sqlite3", "native.sqlite3.lock"))
+            require(set(files) == expected, "unexpected_attempt_files")
         require(
             {p.name for p in root.iterdir()} == sessions | {DB, DB + ".lock"},
             "register_inventory_changed",
         )
 
-    def check_custody(self):
+    def check_custody(self, *, native_stage="before"):
         self.check_history()
-        self.check_files()
+        self.check_files(native_stage=native_stage)
         self.check_anchor()
         self.store.assert_revision()
 
@@ -362,6 +384,10 @@ class _OperationalRegister(_Register):
 
     def append(self, kind, event):
         require(kind != "RECOVERY", "operational_recovery_disabled")
+        if kind == "DONE":
+            self.check_custody(native_stage="completed")
+            self.check_archives()
+            require(_files(self.root / event["session"]) == event["artifacts"], "archive_changed")
         updated = _transition(self.header, self.state, kind, event)
         self.check_anchor()
         self.store.assert_revision()
@@ -416,7 +442,7 @@ def _open_operational(sdk, source_sha256):
             _binding(header["account"], header["client_id"])
             book = _OperationalRegister(root, store, header["account"], header["client_id"])
             book.check_history, book.sequence = check, len(entries)
-            book.check_custody()
+            book.check_custody(native_stage="inspection")
             yield book
 
 
