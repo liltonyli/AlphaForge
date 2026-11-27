@@ -11836,3 +11836,32 @@ discrepancies keep their original conflict behavior in either arrival order.
 The 121 focused socket-denied SDK tests passed after these changes, including
 the historical failure-to-detached-match regression. The five archived packets
 also passed the receiver and in-memory native replay again.
+
+## 2026-11-27 — Reusable IBKR Paper execution V1, synthetic acceptance
+
+Developed on an independent worktree from bd426810eb32540c80368fc09a4f0c817822c1aa.
+The reusable register serializes one fresh Owner-reviewed SPY order across SDK
+acquisition, reservation, declaration, native reconciliation and archive. The
+synthetic BUY → SELL → BUY sequence reopened one register three times. Unknown
+transmission holds the account register frozen. The detached historical post-fill
+verifier has no admission path. See the [module and recovery guide](IBKR_REUSABLE_PAPER_EXECUTION_V1.md).
+
+Independent Astra High review found the BUY sampling-order error, SELL share-hold
+type mismatch, allocation crash window, fractional-cent accumulation, unread
+ingress at the observation cutoff and source recheck after connection consent.
+The directed fixes also identify native receipts as SYNTHETIC, check prior archive
+pins before physical writes and bind the guarantee to one enrolled simulation.
+The original PTY harness could block at waitpid. The corrected harness drains
+the terminal until a bounded child exit. On 85a0d8f6688eb9416fe963c08beebb61fafb2480
+the independent reviewer ran all 31 reusable tests with the official SDK 1052.1
+under macOS network denial and the Python socket audit hook, including the
+controlling PTY. All passed in 7.37 seconds with five fork/forkpty warnings.
+Development's five-file SDK run passed 218 cases including those 31.
+The independently recomputed 174-file protected SHA-256 is
+`6ad026b838f05fe9a2bdc4233fa9f7f3d66259c6427b3968c20ecc3d936cf985`.
+
+Independent disposition permits offline PR handoff. Real Paper transport,
+canonical operational enrollment, historical obligations, deployment and each
+connection and order require separate review and Owner authority. SettledCash
+and financing remain unverified. No real connection, transmission, production
+journal access, reservation release or merge occurred during development.
