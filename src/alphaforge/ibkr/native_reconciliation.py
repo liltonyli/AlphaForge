@@ -27,7 +27,9 @@ from alphaforge.ibkr.native_persistence import (
     RecoveryReport,
     _source_data,
     _utc,
+    sell_echo_terms,
 )
+from alphaforge.ibkr.paper_sell_callbacks import SellEchoTerms
 from alphaforge.paper.fake_models import Reservation, Transmission
 from alphaforge.paper.financial_admission import AdmissionOutcome as Outcome
 from alphaforge.paper.financial_admission import validate_contract
@@ -127,6 +129,7 @@ class ReconciliationReport:
     # Original replay context; private diagnostics, never authentication or JSON fields.
     replay_limits: Limits = DEFAULT_LIMITS
     replay_wrapper_type: type | None = None
+    replay_sell_terms: SellEchoTerms | None = None
 
     def __post_init__(self) -> None:
         self._validated_outcomes()  # Same boundary as every subsequent read; no validity cache.
@@ -392,6 +395,7 @@ def _report_invariants(r: ReconciliationReport) -> bool:
                 captures=source.captures,
                 problems=source.problems,
                 wrapper_type=r.replay_wrapper_type,
+                sell_terms=r.replay_sell_terms,
             )
             # Compare, never repair: retain every capture and diagnosis. This checks
             # derived events/snapshot AND source scope, generation and time bounds.
@@ -688,6 +692,7 @@ def _project(
         Decimal(binding.prepared.intent.request.quantity),
         limits,
         wrapper_type,
+        sell_echo_terms(binding),
     )
 
 

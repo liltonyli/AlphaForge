@@ -25,6 +25,8 @@ SELL_V12_BASE = "b0f2389499cc81060a76641310d3cec05d779671"
 SELL_V12_DIGEST = "1f3d0704f578e9949658629e8e6db198224a4db13a405ae726692e75f64b6e62"
 POSTFILL_BASE = "64adbb417ea04c7f3c4b0e450d4f9278308366b5"
 POSTFILL_DIGEST = "5c4b9291c320b8c30d271fe17f51c3004c8e097c8b09e0afd0e0b361db80f1a3"
+CALLBACK_BASE = "4d4c0d1aaf2181d6eef5eecf6200c31dbe248a4c"
+CALLBACK_DIGEST = "4005b42a2e7c98178c66c399b1ed57bdc90e82b4d4908c479f41eae897e9fcba"
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -298,7 +300,7 @@ def sell_v12_inventory(root: Path, previous: Inventory) -> Inventory:
 
 
 def postfill_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+    head = git_inventory(root, CALLBACK_BASE)
     changed = {
         "src/alphaforge/ibkr/paper_sell.py",
         "src/alphaforge/ibkr/paper_sell_history.py",
@@ -311,8 +313,31 @@ def postfill_inventory(root: Path, previous: Inventory) -> Inventory:
         or any(head[p][0] != "100644" for p in changed)
     ):
         raise ValueError("Unreviewed post-fill inventory delta")
-    if compact_digest(validate_integration(root, head)) != POSTFILL_DIGEST:
+    hashes = content_hashes(root, {p: v for p, v in head.items() if protected(p)})
+    if compact_digest(hashes) != POSTFILL_DIGEST:
         raise ValueError("Unreviewed post-fill source digest")
+    return head
+
+
+def callback_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    changed = {
+        "src/alphaforge/ibkr/bootstrap.py",
+        "src/alphaforge/ibkr/callback_bridge.py",
+        "src/alphaforge/ibkr/native_persistence.py",
+        "src/alphaforge/ibkr/native_reconciliation.py",
+        "src/alphaforge/ibkr/paper_buy_runtime.py",
+        "src/alphaforge/ibkr/paper_sell_callbacks.py",
+        "src/alphaforge/ibkr/paper_sell_runtime.py",
+    }
+    if (
+        not previous.keys() <= head.keys()
+        or {p for p in head if previous.get(p) != head[p]} != changed
+        or any(head[p][0] != "100644" for p in changed)
+    ):
+        raise ValueError("Unreviewed SELL callback inventory delta")
+    if compact_digest(validate_integration(root, head)) != CALLBACK_DIGEST:
+        raise ValueError("Unreviewed SELL callback source digest")
     return head
 
 
@@ -329,7 +354,9 @@ def main() -> None:
     previous = sell_inventory(ROOT, baseline, historical_commit=SELL_V11_BASE)
     v11 = sell_v11_inventory(ROOT, previous, historical_commit=SELL_V12_BASE)
     git(ROOT, "merge-base", "--is-ancestor", POSTFILL_BASE, "HEAD")
-    current = postfill_inventory(ROOT, sell_v12_inventory(ROOT, v11))
+    git(ROOT, "merge-base", "--is-ancestor", CALLBACK_BASE, "HEAD")
+    previous = postfill_inventory(ROOT, sell_v12_inventory(ROOT, v11))
+    current = callback_inventory(ROOT, previous)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

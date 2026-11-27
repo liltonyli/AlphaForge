@@ -37,6 +37,12 @@ from alphaforge.ibkr.paper_sell import (
     assess,
     refuse_unanchored_sell,
 )
+from alphaforge.ibkr.paper_sell_callbacks import (
+    SELL_PROTO,
+    SellEchoTerms,
+    omitted_sell_projection,
+    same_sdk_types,
+)
 from alphaforge.ibkr.paper_sell_history import HISTORY, SPY, load_link, pinned_materials
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.paper.codec import dumps
@@ -67,13 +73,37 @@ class _SellCapture(_CaptureSession):
         self.last_status = None
         self.status_fills = {}
         self.last_position = Decimal(1)
+        self.last_conventional_position = Decimal(1)
         self.expected_position_source = None
+        self.postsend_payload = None
+        self.expected_echo = None
+        self.open_echo_source = None
+        self.flat_packets = set()
 
     def _bootstrap_fields(self, name, source, cls):
         if name == "positionProtoBuf" and not self.sent:
             return bootstrap_fields(
                 name, source, cls, verify_missing_position_primary=self._verify_missing_primary
             )
+        if self.sent and self.postsend_payload is not None and self.next_id is not None:
+            callback = SELL_PROTO[self.message_id]
+            o.require(name == callback + "ProtoBuf", "sell_echo_packet")
+            wire = cls.FromString(self.postsend_payload)
+            o.require(
+                source.data == wire.SerializeToString(deterministic=True),
+                "sell_echo_wire_correspondence",
+            )
+            p = self.proposal
+            terms = SellEchoTerms(p.account, p.client_id, self.next_id, p.key, p.limit)
+            projection = omitted_sell_projection(
+                name, source, cls, terms, self.perm_id, previous_open=self.open_echo_source
+            )
+            if projection is not None:
+                # Singular duplicate fields are collapsed by the SDK. A canonical
+                # re-encoding can reorder fields but must account for all bytes.
+                o.require(len(self.postsend_payload) == len(source.data), "sell_echo_wire_size")
+                self.expected_echo = projection, source.data
+                return {}  # The entire classic argument tuple is compared in _project.
         return super()._bootstrap_fields(name, source, cls)
 
     def _verify_missing_primary(self, message):
@@ -123,6 +153,16 @@ class _SellCapture(_CaptureSession):
     @decimal_math
     def _project(self, name, args):
         p = self.proposal
+        compatible = self.expected_echo is not None
+        if compatible:
+            expected, proto_source = self.expected_echo
+            o.require(
+                name == SELL_PROTO[self.message_id]
+                and self.captures[-1].source == _encode((expected, {}), 262144, native=True)
+                and same_sdk_types(args, expected),
+                "sell_echo_sdk_correspondence",
+            )
+            self.expected_echo = None
         if name == "position":
             if self.expected_position_source is not None:
                 from ibapi.contract import Contract
@@ -152,6 +192,10 @@ class _SellCapture(_CaptureSession):
             else:
                 o.require(0 <= quantity <= self.last_position, "sell_position_update")
                 self.last_position = quantity
+                if compatible:
+                    self.flat_packets.add(self.packet_id)
+                else:
+                    self.last_conventional_position = quantity
         elif name == "openOrder":
             oid, c, order, state = args
             if not self.sent:
@@ -172,6 +216,8 @@ class _SellCapture(_CaptureSession):
                 "sell_order_echo",
             )
             self._status(state.status)
+            if compatible:
+                self.open_echo_source = proto_source
         elif name == "orderStatus":
             oid, status, filled, remaining, avg, perm, parent, last, client, held, cap = args
             o.require(self.sent, "sell_unexpected_status")
@@ -217,12 +263,23 @@ class _SellCapture(_CaptureSession):
         else:
             super()._project(name, args)
 
+    def unresolved_flat(self, report):
+        # An explicitly flat position and pending order echoes do not identify a
+        # fill, its price, or its fee. A partial execution remains a discrepancy.
+        return (
+            bool(self.flat_packets)
+            and self.last_conventional_position == 1
+            and report.observed_quantity is None
+            and self.statuses[-1] == "PreSubmitted"
+            and not self.status_fills
+        )
+
     @decimal_math
     def status_conflict(self, report):
         # Status and execution are independent streams. A status ahead of executions
         # prevents a financial completion claim. Preserve all original observations.
         quantity = report.observed_quantity or Decimal(0)
-        if self.last_position < Decimal(1) - quantity:
+        if self.last_position < Decimal(1) - quantity and not self.unresolved_flat(report):
             return True
         if self.statuses and (
             (self.statuses[-1] == "Filled" and quantity != 1)
@@ -263,7 +320,7 @@ class _SellBoundary(_BuyBoundary):
 
     def decode(self, packet):
         before = len(self.capture.captures)
-        code = self._message(packet)[0]
+        code, payload = self._message(packet)
         supported = {
             1,
             2,
@@ -299,8 +356,29 @@ class _SellBoundary(_BuyBoundary):
                 },
             )
         o.require((code - 200 if code > 200 else code) in supported, "sell_unrecognized_packet")
-        super().decode(packet)
-        if code in (261, 262):
+        # The reader may split or coalesce frames. Use the individual packet's
+        # earliest physical record to bind these advisories to the completed write.
+        receipt = self.connection.writes.get("placeOrder")
+        post_send = (
+            self.capture.sent
+            and code in SELL_PROTO
+            and receipt is not None
+            and receipt.completed_record is not None
+            and packet.first_record > receipt.completed_record
+        )
+        if post_send:
+            self.capture.postsend_payload = payload
+        try:
+            super().decode(packet)
+        finally:
+            self.capture.postsend_payload = None
+        if post_send:
+            name = SELL_PROTO[code]
+            o.require(
+                [c.name for c in self.capture.captures[before:]] == [name + "ProtoBuf", name],
+                "sell_echo_callback_pair",
+            )
+        elif code in (261, 262):
             name = "position" if code == 261 else "positionEnd"
             o.require(
                 [c.name for c in self.capture.captures[before:]] == [name + "ProtoBuf", name],

@@ -90,10 +90,41 @@ def test_trade_below_reviewed_limit_is_blocked():
         postfill._trade(statement(P.key), replace(P, limit=Decimal("724")), LINK, AT)
 
 
-def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatch):
+def incident_messages(payload):
     from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
     from ibapi.protobuf.OrderStatus_pb2 import OrderStatus
     from ibapi.protobuf.PlaceOrderRequest_pb2 import PlaceOrderRequest
+    from ibapi.protobuf.Position_pb2 import Position
+
+    write = PlaceOrderRequest.FromString(payload)
+    opened = OpenOrder(orderId=write.orderId, contract=write.contract, order=write.order)
+    opened.contract.ClearField("primaryExch")
+    opened.contract.strike = 0
+    opened.contract.localSymbol = opened.contract.tradingClass = "SPY"
+    opened.order.orderId = write.orderId
+    opened.order.filledQuantity = "0"
+    opened.orderState.status = "PreSubmitted"
+    opened.order.permId, opened.order.parentId = 98765, 0
+    status = OrderStatus(
+        orderId=write.orderId,
+        clientId=write.order.clientId,
+        permId=98765,
+        status="PreSubmitted",
+        filled="0",
+        remaining="1",
+        avgFillPrice=0,
+        lastFillPrice=0,
+        parentId=0,
+        mktCapPrice=0,
+    )
+    flat = Position(account=write.order.account, position="0", avgCost=0, contract=opened.contract)
+    flat.contract.exchange = "ARCA"
+    return opened, status, flat
+
+
+def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatch):
+    from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
+    from ibapi.protobuf.OrderStatus_pb2 import OrderStatus
     from ibapi.protobuf.Position_pb2 import Position
 
     root, _, _, _, _, _, pins = original
@@ -105,31 +136,7 @@ def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatc
     def reply(peer, code):
         if code != 203:
             return previous(peer, code)
-        write = PlaceOrderRequest.FromString(peer.frames[-1][1])
-        opened = OpenOrder(orderId=write.orderId, contract=write.contract, order=write.order)
-        opened.contract.ClearField("primaryExch")
-        opened.contract.strike = 0
-        opened.contract.localSymbol = opened.contract.tradingClass = "SPY"
-        opened.order.orderId = write.orderId
-        opened.order.filledQuantity = "0"
-        opened.orderState.status = "PreSubmitted"
-        opened.order.permId, opened.order.parentId = 98765, 0
-        status = OrderStatus(
-            orderId=write.orderId,
-            clientId=write.order.clientId,
-            permId=98765,
-            status="PreSubmitted",
-            filled="0",
-            remaining="1",
-            avgFillPrice=0,
-            lastFillPrice=0,
-            parentId=0,
-            mktCapPrice=0,
-        )
-        flat = Position(
-            account=write.order.account, position="0", avgCost=0, contract=opened.contract
-        )
-        flat.contract.exchange = "ARCA"
+        opened, status, flat = incident_messages(peer.frames[-1][1])
         group = sdk.comm.make_msg_proto(205, opened.SerializeToString()) + sdk.comm.make_msg_proto(
             203, status.SerializeToString()
         )
@@ -154,8 +161,18 @@ def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatc
         return pump(boundary, capture)
 
     monkeypatch.setattr(runtime, "_pump", process)
-    with pytest.raises(ValueError, match="^bootstrap_missing_field$"):
-        execute(sdk, pins)
+    # Preserve the original issuer's post-send failure for the detached verifier.
+    current = runtime._SellCapture._bootstrap_fields
+
+    def legacy_fields(self, name, source, cls):
+        if self.sent:
+            return runtime._CaptureSession._bootstrap_fields(name, source, cls)
+        return current(self, name, source, cls)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(runtime._SellCapture, "_bootstrap_fields", legacy_fields)
+        with pytest.raises(ValueError, match="^bootstrap_missing_field$"):
+            execute(sdk, pins)
     path = root / "sell.sqlite3"
     before = path.read_bytes()
     pin = hashlib.sha256(before).hexdigest()

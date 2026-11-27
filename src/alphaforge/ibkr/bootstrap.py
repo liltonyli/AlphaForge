@@ -446,9 +446,7 @@ def bind_bootstrap(name: str, args: tuple, kwargs: dict) -> object:
     return signature.bind(*args, **kwargs).arguments[argument]
 
 
-def bootstrap_fields(
-    name: str, source: ProtobufEvidence, cls: type, *, verify_missing_position_primary=None
-) -> dict:
+def bootstrap_message(source: ProtobufEvidence, cls: type):
     require(type(source) is ProtobufEvidence, "bootstrap_message_type")
     require(source.type_name == cls.__module__ + "." + cls.__name__, "bootstrap_message_type")
     try:
@@ -456,11 +454,21 @@ def bootstrap_fields(
         known = cls()
         known.CopyFrom(message)
         known.DiscardUnknownFields()
-        require(
-            known.SerializeToString(deterministic=True)
-            == message.SerializeToString(deterministic=True),
-            "bootstrap_unknown_fields",
-        )
+    except Exception:
+        raise ValueError("bootstrap_invalid_message") from None
+    require(
+        known.SerializeToString(deterministic=True)
+        == message.SerializeToString(deterministic=True),
+        "bootstrap_unknown_fields",
+    )
+    return message
+
+
+def bootstrap_fields(
+    name: str, source: ProtobufEvidence, cls: type, *, verify_missing_position_primary=None
+) -> dict:
+    try:
+        message = bootstrap_message(source, cls)
         result = {}
         for native, classic in ALL_PAIRS[name][4]:
             present = message.HasField(native)
@@ -556,6 +564,7 @@ def bootstrap_fields(
         return result
     except Exception as exc:
         if str(exc) in {
+            "bootstrap_message_type",
             "bootstrap_unknown_fields",
             "bootstrap_missing_field",
             "sell_position_omission_scope",
