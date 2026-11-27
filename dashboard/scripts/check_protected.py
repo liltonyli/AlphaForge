@@ -23,6 +23,8 @@ SELL_V11_BASE = "39e64455af9b013f05e1e820e0dc2775022d9bdd"
 SELL_V11_DIGEST = "588e91f26a00d18ae1c55f5813a72d519c0c52647c7239af89bf79464b7d86a5"
 SELL_V12_BASE = "b0f2389499cc81060a76641310d3cec05d779671"
 SELL_V12_DIGEST = "1f3d0704f578e9949658629e8e6db198224a4db13a405ae726692e75f64b6e62"
+POSTFILL_BASE = "64adbb417ea04c7f3c4b0e450d4f9278308366b5"
+POSTFILL_DIGEST = "5c4b9291c320b8c30d271fe17f51c3004c8e097c8b09e0afd0e0b361db80f1a3"
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -273,7 +275,7 @@ def sell_v11_inventory(root: Path, previous: Inventory, *, historical_commit=Non
 
 
 def sell_v12_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+    head = git_inventory(root, POSTFILL_BASE)
     changed = {
         "src/alphaforge/ibkr/paper_buy_presend_evidence.py",
         "src/alphaforge/ibkr/paper_sell.py",
@@ -289,8 +291,28 @@ def sell_v12_inventory(root: Path, previous: Inventory) -> Inventory:
         or any(head[path][0] != "100644" for path in changed)
     ):
         raise ValueError("Unreviewed SELL V1.2 inventory delta")
-    if compact_digest(validate_integration(root, head)) != SELL_V12_DIGEST:
+    hashes = content_hashes(root, {p: v for p, v in head.items() if protected(p)})
+    if compact_digest(hashes) != SELL_V12_DIGEST:
         raise ValueError("Unreviewed SELL V1.2 source digest")
+    return head
+
+
+def postfill_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    changed = {
+        "src/alphaforge/ibkr/paper_sell.py",
+        "src/alphaforge/ibkr/paper_sell_history.py",
+        "src/alphaforge/ibkr/paper_sell_postfill.py",
+        "tools/ibkr_paper_sell_postfill.py",
+    }
+    if (
+        not previous.keys() <= head.keys()
+        or {p for p in head if previous.get(p) != head[p]} != changed
+        or any(head[p][0] != "100644" for p in changed)
+    ):
+        raise ValueError("Unreviewed post-fill inventory delta")
+    if compact_digest(validate_integration(root, head)) != POSTFILL_DIGEST:
+        raise ValueError("Unreviewed post-fill source digest")
     return head
 
 
@@ -306,7 +328,8 @@ def main() -> None:
         git(ROOT, "merge-base", "--is-ancestor", ancestor, "HEAD")
     previous = sell_inventory(ROOT, baseline, historical_commit=SELL_V11_BASE)
     v11 = sell_v11_inventory(ROOT, previous, historical_commit=SELL_V12_BASE)
-    current = sell_v12_inventory(ROOT, v11)
+    git(ROOT, "merge-base", "--is-ancestor", POSTFILL_BASE, "HEAD")
+    current = postfill_inventory(ROOT, sell_v12_inventory(ROOT, v11))
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

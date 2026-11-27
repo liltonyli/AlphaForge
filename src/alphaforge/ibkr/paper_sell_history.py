@@ -52,7 +52,7 @@ class BuyLink:
     commission: Decimal
 
 
-def confirmation(raw: bytes) -> dict[str, str]:
+def single_trade_confirmation(raw: bytes) -> tuple[dict[str, str], dict[str, str]]:
     # This profile admits the one original, unambiguous trade-level report only.
     require(0 < len(raw) <= 65_536 and b"<!" not in raw and b"\x00" not in raw, "sell_xml_shape")
     root = ElementTree.fromstring(raw.decode("utf-8"))
@@ -89,6 +89,11 @@ def confirmation(raw: bytes) -> dict[str, str]:
         "isAPIOrder",
     }
     require(set(row) == fields and group.get("count") == "1", "sell_xml_fields")
+    return statement.attrib, row
+
+
+def confirmation(raw: bytes) -> dict[str, str]:
+    statement, row = single_trade_confirmation(raw)
     require(
         all(
             row.get(k) == v
