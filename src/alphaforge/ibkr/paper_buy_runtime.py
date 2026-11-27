@@ -802,7 +802,7 @@ def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
     _persist_order_native(root, slot, capture, binding, sdk, Side.BUY, problems=problems)
 
 
-def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
+def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, synthetic=False):
     """Both one-shot issuers retain the same native sources and reconciliation grammar."""
     from alphaforge.backtesting.models import OrderRequest, Side
 
@@ -906,7 +906,7 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
     provenance = Provenance(
         1,
         "native-1",
-        SourceKind.BROKER_OBSERVED,
+        SourceKind.SYNTHETIC if synthetic else SourceKind.BROKER_OBSERVED,
         owner,
         "owned-wire",
         native_source_sha256(native),
@@ -934,6 +934,7 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
     status = "UNKNOWN"
     if (
         (sell and (problems or report.orphan_fees or capture.status_conflict(report)))
+        or (synthetic and (problems or report.orphan_fees or capture.execution_conflict(report)))
         or native.status == "QUARANTINED"
         or report.outcome.value in {"BLOCKED", "INVALID"}
         or financial_breach
@@ -968,3 +969,4 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems):
         status=status,
         broker_acknowledged=native.observation.snapshot is not None,
     )
+    return report

@@ -219,34 +219,7 @@ class _SellCapture(_CaptureSession):
             if compatible:
                 self.open_echo_source = proto_source
         elif name == "orderStatus":
-            oid, status, filled, remaining, avg, perm, parent, last, client, held, cap = args
-            o.require(self.sent, "sell_unexpected_status")
-            self._native_identity(oid, client, perm)
-            o.require(
-                type(filled) is type(remaining) is Decimal
-                and 0 <= filled <= 1
-                and remaining == 1 - filled
-                and (status == "Filled") == (filled == 1)
-                and parent == cap == 0
-                and not held
-                and (
-                    (filled == 0 and avg == last == 0)
-                    or (filled > 0 and min(Decimal(str(avg)), Decimal(str(last))) >= p.limit)
-                ),
-                "sell_status_terms",
-            )
-            if self.last_status:
-                previous = self.last_status
-                o.require(
-                    filled >= previous[2]
-                    and (previous[1] not in o.TERMINAL or args == previous)
-                    and (filled != previous[2] or (avg, last) == (previous[4], previous[7])),
-                    "sell_status_regression",
-                )
-            self._status(status)
-            self.last_status = args
-            if filled > 0:
-                self.status_fills[filled] = (filled * Decimal(str(avg)), Decimal(str(last)))
+            self._order_status(args, sell=True)
         elif name == "execDetails":
             req, c, x = args
             _spy(c)
@@ -262,6 +235,45 @@ class _SellCapture(_CaptureSession):
             self._native_identity(x.orderId, x.clientId, x.permId)
         else:
             super()._project(name, args)
+
+    @decimal_math
+    def _order_status(self, args, *, sell):
+        oid, status, filled, remaining, avg, perm, parent, last, client, held, cap = args
+        prices = Decimal(str(avg)), Decimal(str(last))
+        o.require(self.sent, "sell_unexpected_status")
+        self._native_identity(oid, client, perm)
+        o.require(
+            type(filled) is type(remaining) is Decimal
+            and 0 <= filled <= 1
+            and remaining == 1 - filled
+            and (status == "Filled") == (filled == 1)
+            and parent == cap == 0
+            and not held
+            and (
+                (filled == 0 and avg == last == 0)
+                or (
+                    filled > 0
+                    and (
+                        min(prices) >= self.proposal.limit
+                        if sell
+                        else 0 < min(prices) and max(prices) <= self.proposal.limit
+                    )
+                )
+            ),
+            "sell_status_terms",
+        )
+        if self.last_status:
+            previous = self.last_status
+            o.require(
+                filled >= previous[2]
+                and (previous[1] not in o.TERMINAL or args == previous)
+                and (filled != previous[2] or (avg, last) == (previous[4], previous[7])),
+                "sell_status_regression",
+            )
+        self._status(status)
+        self.last_status = args
+        if filled > 0:
+            self.status_fills[filled] = (filled * Decimal(str(avg)), Decimal(str(last)))
 
     def unresolved_flat(self, report):
         # An explicitly flat position and pending order echoes do not identify a
@@ -281,6 +293,11 @@ class _SellCapture(_CaptureSession):
         quantity = report.observed_quantity or Decimal(0)
         if self.last_position < Decimal(1) - quantity and not self.unresolved_flat(report):
             return True
+        return self.execution_conflict(report)
+
+    @decimal_math
+    def execution_conflict(self, report):
+        quantity = report.observed_quantity or Decimal(0)
         if self.statuses and (
             (self.statuses[-1] == "Filled" and quantity != 1)
             or (self.statuses[-1] in {"Cancelled", "ApiCancelled", "Inactive"} and quantity == 1)
@@ -316,6 +333,9 @@ def _socket_pending(sock):
 
 
 class _SellBoundary(_BuyBoundary):
+    def socket_pending(self):
+        return _socket_pending(self.connection._socket)
+
     last_decoded = None
 
     def decode(self, packet):
@@ -408,7 +428,7 @@ class _SellBoundary(_BuyBoundary):
             and not self.violated
             and self.connection.isConnected()
             and self.reader.is_alive()
-            and not _socket_pending(self.connection._socket),
+            and not self.socket_pending(),
             "sell_ingress_changed",
         )
 

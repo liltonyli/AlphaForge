@@ -1,0 +1,530 @@
+"""Fictional SDK peer scenarios and portable register crash/locking checks."""
+
+import os
+import sqlite3
+from datetime import timedelta
+from decimal import Decimal as D
+from threading import Timer
+from types import SimpleNamespace
+
+import pytest
+from test_ibkr_native_execution import contract, execution, raw_fields
+from test_ibkr_paper_buy_wire import full_peer
+from test_ibkr_paper_buy_wire import sdk as sdk
+from test_ibkr_paper_sell import P
+
+from alphaforge.backtesting.models import Side
+from alphaforge.ibkr import paper_execution as rt
+from alphaforge.ibkr import paper_execution_register as reg
+from alphaforge.ibkr import paper_sell, runtime_lease
+from alphaforge.ibkr.activation_io import OperatorTerminal
+from alphaforge.ibkr.synthetic_peer import FakeSocket
+from alphaforge.paper.codec import dumps, loads
+from alphaforge.paper.storage import StorageError
+
+TTY_READ = OperatorTerminal.read
+
+
+@pytest.fixture
+def book(tmp_path):
+    root = tmp_path / "synthetic-book"
+    reg.enroll_synthetic(
+        root,
+        P.account,
+        P.client_id,
+        opening_cash_holds=D(12),
+        opening_share_holds=0,
+        previous_order_id=42,
+    )
+    return root
+
+
+def inspect(book):
+    return reg.inspect_register(book, P.account, P.client_id)
+
+
+@pytest.fixture
+def tty(monkeypatch):
+    prompts = []
+
+    def read(self, prompt, **kwargs):
+        prompts.append(prompt)
+        return prompt.split("Type exactly: ")[-1].strip()
+
+    monkeypatch.setattr(OperatorTerminal, "read", read)
+    return OperatorTerminal.__new__(OperatorTerminal), prompts
+
+
+def test_exclusive_account_and_replay(book):
+    with reg._open(book, P.account, P.client_id) as owner:
+        owner.claim(Side.BUY, D(100), D(5))
+        with pytest.raises(StorageError):
+            inspect(book)
+    active = inspect(book)["active"]
+    with pytest.raises(ValueError, match="previous_session_frozen"):
+        with reg._open(book, P.account, P.client_id) as owner:
+            owner.claim(Side.BUY, D(100), D(5))
+    for account, client in ((P.account, 19), ("DU777", P.client_id), ("U1111", P.client_id)):
+        with pytest.raises(ValueError):
+            reg.inspect_register(book, account, client)
+    with sqlite3.connect(book / reg.DB) as db:
+        old = loads(db.execute("SELECT payload FROM checkpoint").fetchone()[0])
+        db.execute("UPDATE checkpoint SET payload=?", (dumps(old | {"active": None}),))
+    with pytest.raises(ValueError, match="checkpoint_mismatch"):
+        inspect(book)
+    assert active["cash_hold"] == 105
+
+
+def test_interrupted_claim_retired_once(book, tty):
+    pid = os.fork()
+    if pid == 0:
+        with reg._open(book, P.account, P.client_id) as owner:
+            owner.claim(Side.BUY, D(100), D(5))
+            os._exit(51)
+    assert os.waitpid(pid, 0)[1] == 51 << 8
+    old = inspect(book)["active"]
+    reg.retire_presend(book, P.account, P.client_id, tty[0])
+    assert inspect(book)["history"][0]["phase"] == "RETIRED_NOT_SENT"
+    assert inspect(book)["retained"] == 12
+    with pytest.raises(ValueError):
+        reg.retire_presend(book, P.account, P.client_id, tty[0])
+    with reg._open(book, P.account, P.client_id) as owner:
+        with pytest.raises(ValueError, match="identity_reused"):
+            owner.append(
+                "START", {k: old[k] for k in ("session", "key", "side", "limit", "fee_budget")}
+            )
+
+
+def test_marker_survives_register_only_rollback(book, tty):
+    with reg._open(book, P.account, P.client_id) as owner:
+        folder, _ = owner.claim(Side.BUY, D(100), D(5))
+    previous = (book / reg.DB).read_bytes()
+    with reg._open(book, P.account, P.client_id) as owner:
+        owner.declare(folder, {"order_id": 100})
+    (book / reg.DB).write_bytes(previous)
+    with pytest.raises(ValueError):
+        reg.retire_presend(book, P.account, P.client_id, tty[0])
+    with pytest.raises(ValueError):
+        with reg._open(book, P.account, P.client_id) as owner:
+            owner.claim(Side.BUY, D(100), D(5))
+
+
+def make_peer(sdk, side, oid, mode, stop):
+    from ibapi.protobuf.Contract_pb2 import Contract
+    from ibapi.protobuf.ManagedAccounts_pb2 import ManagedAccounts
+    from ibapi.protobuf.NextValidId_pb2 import NextValidId
+    from ibapi.protobuf.OrderStatus_pb2 import OrderStatus
+    from ibapi.protobuf.PlaceOrderRequest_pb2 import PlaceOrderRequest
+    from ibapi.protobuf.Position_pb2 import Position
+
+    tags = ("AvailableFunds", "TotalCashValue") if side is Side.BUY else ("AvailableFunds",)
+    funds = "110" if mode == "funds" else "1900"
+    peer = full_peer(sdk, FakeSocket, P, summary_tags=tags, cash_values=dict.fromkeys(tags, funds))
+    peer.short, peer.fragment = 65536, 4096
+    previous = peer.reply
+
+    def proto(code, message):
+        return sdk.comm.make_msg_proto(code, message.SerializeToString())
+
+    def classic(code, name, args):
+        return peer.framed(code.to_bytes(4, "big") + b"\x00".join(raw_fields(name, args)) + b"\x00")
+
+    def reply(peer, code):
+        if code == 271:
+            account = "U1928" if mode == "live" else "DU444" if mode == "account" else P.account
+            return proto(209, NextValidId(orderId=oid)) + proto(
+                215, ManagedAccounts(accountsList=account)
+            )
+        if code == 261 and (side is Side.SELL or mode == "unexpected_position"):
+            row = Position(
+                account=P.account,
+                position="1",
+                avgCost=99,
+                contract=Contract(
+                    conId=756733,
+                    symbol="SPY",
+                    secType="STK",
+                    currency="USD",
+                    exchange="SMART",
+                    primaryExch="ARCA",
+                ),
+            )
+            return proto(261, row) + previous(peer, code)
+        if code != 203:
+            return previous(peer, code)
+        order = PlaceOrderRequest.FromString(peer.frames[-1][1])
+        assert order.orderId == oid and (
+            order.order.account,
+            order.order.clientId,
+            order.order.action,
+            order.order.totalQuantity,
+            order.order.orderType,
+            order.order.tif,
+            order.order.outsideRth,
+            order.order.transmit,
+        ) == (P.account, P.client_id, side.name, "1", "LMT", "DAY", False, True)
+        perm = 123456 if mode == "reused_perm" else 123156 + oid
+        x = execution(
+            orderId=oid,
+            clientId=P.client_id,
+            permId=perm,
+            acctNumber=P.account,
+            shares=D(1),
+            cumQty=D(1),
+            side="BOT" if side is Side.BUY else "SLD",
+            price=100.0,
+            avgPrice=100.0,
+            orderRef=order.order.orderRef,
+            execId="trade.300.01" if mode == "reused_exec" else f"trade.{oid}.01",
+        )
+        fill = classic(11, "execDetails", (-1, contract(), x))
+        fee = classic(
+            59,
+            "commissionAndFeesReport",
+            (SimpleNamespace(execId=x.execId, commissionAndFees=0.12, currency="USD"),),
+        )
+        status = proto(
+            203,
+            OrderStatus(
+                orderId=oid,
+                status="Filled",
+                filled="1",
+                remaining="0",
+                avgFillPrice=101 if mode == "price_conflict" else 100,
+                lastFillPrice=100,
+                permId=perm,
+                parentId=0,
+                clientId=P.client_id + int(mode == "wrong_client"),
+                whyHeld="",
+                mktCapPrice=0,
+            ),
+        )
+        if mode == "late":
+            Timer(0.04, peer.push, args=(fee,)).start()
+            return fill + status
+        return {
+            "lost": b"",
+            "status_only": status,
+            "no_status": fill + fee,
+            "no_fee": fill + status,
+            "duplicate": fill + status + fee + fill + status + fee,
+        }.get(mode, fill + status + fee)
+
+    peer.reply = reply
+    base_send = peer.send
+    short = []
+
+    def send(data):
+        if short:
+            if mode == "partial":
+                raise OSError("fictional interrupted frame")
+            pytest.fail("second write after pending input")
+        if (
+            len(data) >= 8
+            and int.from_bytes(data[4:8], "big") == 203
+            and mode in {"partial", "pending_short", "zero"}
+        ):
+            if mode == "zero":
+                return 0
+            short.append(True)
+            n = base_send(data[:1])
+            if mode == "pending_short":
+                peer.push(b"\x00")
+            return n
+        return base_send(data)
+
+    peer.send = send
+    return peer
+
+
+@pytest.fixture
+def run(sdk, book, tty, monkeypatch):
+    monkeypatch.setattr(runtime_lease, "LEASE_ROOT", book.parent / "leases")
+    monkeypatch.setattr(rt, "OBSERVE_NS", 180_000_000)
+    monkeypatch.setattr(rt, "require_rth", lambda _: None)
+    monkeypatch.setattr(paper_sell, "require_rth", lambda _: None)
+    monkeypatch.setattr(rt, "rth_close", lambda now: now + timedelta(minutes=10))
+    pin = rt.source_digest(rt.SOURCE_ROOT)
+    peers = []
+
+    def order(side=Side.BUY, oid=300, mode="filled", stop=None, terminal=None):
+        stop = stop or rt.SessionStop()
+        peer = make_peer(sdk, side, oid, mode, stop)
+        peers.append(peer)
+        return rt.run_order(
+            book,
+            sdk,
+            terminal or tty[0],
+            peer,
+            account=P.account,
+            client_id=P.client_id,
+            side=side,
+            limit=D(100),
+            fee_budget=D(5),
+            source_sha256=pin,
+            stop=stop,
+        )
+
+    return order, peers
+
+
+def test_buy_sell_buy_with_restart(book, run, tty):
+    order, peers = run
+    ids = set()
+    for i, (side, mode) in enumerate(
+        ((Side.BUY, "duplicate"), (Side.SELL, "late"), (Side.BUY, "filled"))
+    ):
+        result = order(side, 300 + i, mode)
+        assert result["phase"] == "ARCHIVED" and result["status"] == "FILLED_OBSERVED"
+        ids.update((result["order_reference"], result["session"]))
+        state = inspect(book)
+        assert state["active"] is None and len(state["history"]) == i + 1
+        assert state["inventory"] == int(side is Side.BUY)
+    assert len(ids) == 6 and state["retained"] == 227
+    assert len(tty[1]) == 6 and all(
+        len([c for c, _ in peer.frames if c == 203]) == 1 for peer in peers
+    )
+    folder = book / result["session"]
+    (folder / "native.sqlite3").write_bytes(b"synthetic change")
+    with pytest.raises(ValueError, match="archive_changed"):
+        inspect(book)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    (
+        "status_only",
+        "no_status",
+        "no_fee",
+        "lost",
+        "wrong_client",
+        "partial",
+        "zero",
+        "pending_short",
+        "price_conflict",
+    ),
+)
+def test_ambiguous_dispatch_fences_register(book, run, tty, mode):
+    order, _ = run
+    try:
+        assert order(mode=mode)["phase"] == "POTENTIALLY_SENT"
+    except ValueError:
+        pass
+    state = inspect(book)
+    assert state["active"]["phase"] == "POTENTIALLY_SENT" and state["active"]["cash_hold"] == 105
+    assert not state["history"] and not state["retry_authorized"]
+    with pytest.raises(ValueError):
+        order(oid=301)
+    with pytest.raises(ValueError):
+        reg.retire_presend(book, P.account, P.client_id, tty[0])
+
+
+@pytest.mark.parametrize("mode", ("live", "account", "unexpected_position", "funds"))
+def test_presend_risk_denials_require_controlled_retirement(book, run, tty, mode):
+    order, peers = run
+    with pytest.raises(ValueError):
+        order(mode=mode)
+    assert not any(c == 203 for c, _ in peers[-1].frames)
+    assert inspect(book)["active"]["phase"] == "CLAIMED"
+    reg.retire_presend(book, P.account, P.client_id, tty[0])
+    assert order(oid=302)["phase"] == "ARCHIVED"
+
+
+def test_stop_during_owner_review(book, run, monkeypatch, tty):
+    order, peers = run
+    stop = rt.SessionStop()
+    reader = OperatorTerminal.read
+
+    def stop_read(self, prompt, **kw):
+        if "APPROVE PAPER BUY" in prompt:
+            stop.stop()
+        return reader(self, prompt, **kw)
+
+    monkeypatch.setattr(OperatorTerminal, "read", stop_read)
+    with pytest.raises(ValueError):
+        order(stop=stop)
+    assert not any(c == 203 for c, _ in peers[0].frames)
+    assert inspect(book)["active"]["phase"] == "CLAIMED"
+
+
+def test_detached_match_never_serves_as_approval(book, run, monkeypatch, tty):
+    order, peers = run
+    reader = OperatorTerminal.read
+    monkeypatch.setattr(
+        OperatorTerminal,
+        "read",
+        lambda self, prompt, **kw: (
+            "MATCHED" if "APPROVE PAPER" in prompt else reader(self, prompt, **kw)
+        ),
+    )
+    with pytest.raises(ValueError, match="owner_denied"):
+        order()
+    assert not any(c == 203 for c, _ in peers[0].frames)
+    assert not inspect(book)["trading_authorized"]
+
+
+@pytest.mark.parametrize("phase", ("allocated", "directory_created", "declared"))
+def test_process_exit_between_durable_boundaries(book, tty, phase):
+    pid = os.fork()
+    if pid == 0:
+        with reg._open(book, P.account, P.client_id) as owner:
+            if phase == "declared":
+                folder, _ = owner.claim(Side.BUY, D(100), D(5))
+                owner.declare(folder, {"order_id": 301})
+            else:
+                event = dict(
+                    session="c" * 32, key="d" * 32, side="buy", limit=D(100), fee_budget=D(5)
+                )
+                owner.append("START", event)
+                if phase == "directory_created":
+                    (book / event["session"]).mkdir(mode=0o700)
+            os._exit(23)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 23
+    if phase == "declared":
+        assert inspect(book)["active"]["status"] == "UNKNOWN"
+        with pytest.raises(ValueError):
+            reg.retire_presend(book, P.account, P.client_id, tty[0])
+    else:
+        reg.retire_presend(book, P.account, P.client_id, tty[0])
+        assert inspect(book)["history"][0]["phase"] == "RETIRED_NOT_SENT"
+
+
+def test_no_share_double_claim_after_unknown_sale(book, run):
+    order, peers = run
+    assert order()["phase"] == "ARCHIVED"
+    assert order(Side.SELL, 301, "lost")["phase"] == "POTENTIALLY_SENT"
+    assert inspect(book)["active"]["share_hold"] == 1
+    for side in (Side.SELL, Side.BUY):
+        with pytest.raises(ValueError, match="previous_session_frozen"):
+            order(side, 302)
+        assert not peers[-1].frames
+
+
+def test_opening_share_claim_fences_sale(tmp_path):
+    root = tmp_path / "share-holds"
+    reg.enroll_synthetic(
+        root,
+        P.account,
+        P.client_id,
+        opening_cash_holds=D(8),
+        opening_share_holds=1,
+        previous_order_id=300,
+    )
+    with reg._open(root, P.account, P.client_id) as owner:
+        # Assess an already observed single share against the pre-existing claim.
+        with pytest.raises(ValueError, match="share_already_reserved"):
+            reg._transition(
+                owner.header,
+                owner.state | {"inventory": 1},
+                "START",
+                dict(session="a" * 32, key="b" * 32, side="sell", limit=D(100), fee_budget=D(1)),
+            )
+
+
+@pytest.mark.parametrize(
+    "mode,oid,expected",
+    (
+        ("filled", 300, "CLAIMED"),
+        ("reused_perm", 301, "POTENTIALLY_SENT"),
+        ("reused_exec", 301, "POTENTIALLY_SENT"),
+    ),
+)
+def test_stale_broker_ids(book, run, mode, oid, expected):
+    order, peers = run
+    assert order()["phase"] == "ARCHIVED"
+    with pytest.raises(ValueError):
+        order(Side.SELL, oid, mode)
+    assert inspect(book)["active"]["phase"] == expected
+    assert sum(c == 203 for c, _ in peers[-1].frames) == int(expected == "POTENTIALLY_SENT")
+
+
+def test_stop_after_first_physical_byte(book, run, monkeypatch):
+    import threading
+
+    stop = rt.SessionStop()
+    send = FakeSocket.send
+    killed = threading.Event()
+
+    def limited(self, data):
+        if len(data) >= 8 and int.from_bytes(data[4:8], "big") == 203:
+            size = send(self, data[:1])
+
+            def kill():
+                stop.control.fence()
+                killed.set()
+                stop.stop()
+
+            threading.Thread(target=kill).start()
+            assert killed.wait(1)
+            return size
+        return send(self, data)
+
+    monkeypatch.setattr(FakeSocket, "send", limited)
+    with pytest.raises(ValueError):
+        run[0](stop=stop)
+    assert inspect(book)["active"]["status"] == "UNKNOWN"
+    assert not any(c == 203 for c, _ in run[1][0].frames)
+
+
+def test_source_change_during_connection_consent(book, run, monkeypatch, tty):
+    reader = OperatorTerminal.read
+
+    def change_source(self, prompt, **kw):
+        if "CONNECT SYNTHETIC" in prompt:
+            monkeypatch.setattr(rt, "source_digest", lambda _: "f" * 64)
+        return reader(self, prompt, **kw)
+
+    monkeypatch.setattr(OperatorTerminal, "read", change_source)
+    with pytest.raises(ValueError, match="source_changed"):
+        run[0]()
+    assert run[1][0].frames == []
+
+
+def test_funds_ceiling_and_subcent_limits(book):
+    with reg._open(book, P.account, P.client_id) as owner:
+        for limit in (D("1988"), D("100.0001")):
+            with pytest.raises(ValueError):
+                owner.claim(Side.BUY, limit, D(1))
+    assert inspect(book)["active"] is None
+
+
+def test_real_controlling_tty_one_order(book, run):
+    import re
+    import select
+    import signal
+    from contextlib import closing
+    from time import monotonic
+
+    pid, fd = os.forkpty()
+    if pid == 0:
+        OperatorTerminal.read = TTY_READ
+        try:
+            with closing(OperatorTerminal()) as terminal:
+                result = run[0](terminal=terminal)
+            os._exit(0 if result["phase"] == "ARCHIVED" else 2)
+        except BaseException as exc:
+            os.write(2, repr(exc).encode())
+            os._exit(3)
+    transcript = b""
+    try:
+        for verb in (b"CONNECT SYNTHETIC PAPER", b"APPROVE PAPER BUY"):
+            deadline = monotonic() + 12
+            while not (
+                match := re.search(rb"Type exactly: (" + verb + rb" [0-9a-f]{64})", transcript)
+            ):
+                remaining = deadline - monotonic()
+                assert remaining > 0 and select.select([fd], [], [], remaining)[0]
+                data = os.read(fd, 65536)
+                assert data, transcript
+                transcript += data
+            os.write(fd, match[1] + b"\n")
+        assert select.select([fd], [], [], 12)[0]
+        _, code = os.waitpid(pid, 0)
+        pid = None
+        assert os.waitstatus_to_exitcode(code) == 0
+    finally:
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
+    assert inspect(book)["history"][0]["phase"] == "ARCHIVED"
