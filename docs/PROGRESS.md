@@ -11865,3 +11865,11 @@ canonical operational enrollment, historical obligations, deployment and each
 connection and order require separate review and Owner authority. SettledCash
 and financing remain unverified. No real connection, transmission, production
 journal access, reservation release or merge occurred during development.
+
+## 2026-11-27 — Reusable IBKR Paper operational admission V1.1
+
+Built from #91 merge fa0aca7086e7108b94935412e561204fdc3ec1c6 in an independent worktree. The fixed-path register joins the canonical BUY and SELL journals, two original Flex confirmations and the enrollment receipt. Separate local watermarks fence parallel enrollment and partial rollback. New orders consume one non-revolving budget and explicitly separate the old sold lot from a newly acquired share. Real Paper loopback transport has a distinct foreground TTY gate and fails closed after uncertain evidence or transmission. The historical credentials-free local readback identified the original retained principal and fees. Deployment custody pins and a new runtime authorization remain the Owner's responsibility.
+
+Separate Astra High review approved the offline PR and conditional future one-share Paper Functional Acceptance on 181e933c4df08de7b8750c3ecc0ee356835d4a57. Its independent 22-case socket-denied SDK run passed with one Python forkpty warning. The protected inventory guard verified 177 files against the new fixed digest and all preceding baselines. The [operational guide and audit disposition](IBKR_PAPER_OPERATIONAL_V11.md) describe the per-order approvals, financial limits, failure handling and residual Single-Mac risks. Development performed no production enrollment, connection or order.
+
+The final development regression on the reviewed code passed 509 tests in 278.23 seconds with 41 warnings in the macOS fork/PTY and dependency test paths. Eleven suites covered operational and reusable execution, sell post-fill, native callbacks, wire, recovery, first BUY and presend history under OS network denial and the Python socket audit hook. Ruff lint, formatting and the Git whitespace check passed.

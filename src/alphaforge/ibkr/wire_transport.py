@@ -386,6 +386,10 @@ class FramedConnection:
                         "wire_short_write_failure",
                     )
                     written += n
+                    if operation == "placeOrder" and getattr(
+                        self.owner, "freeze_on_short_order", False
+                    ):
+                        require(written == len(packet), "wire_short_write_failure")
                 self._remaining(cleanup=cleanup)
                 completed = self.owner.trace.add("outbound", operation, packet, written=written)
                 self.writes[operation] = WriteReceipt(begin, completed)

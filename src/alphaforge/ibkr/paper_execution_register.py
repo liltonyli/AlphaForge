@@ -21,6 +21,7 @@ from alphaforge.paper.models import amount
 from alphaforge.paper.storage import StateStore
 
 PROFILE = "reusable-ibkr-paper-v1-synthetic"
+OPERATIONAL = "reusable-ibkr-paper-operational-v1.1"
 DB = "register.sqlite3"
 ATTEMPT = "attempt.sqlite3"
 MARKER = "declaration"
@@ -40,8 +41,8 @@ def _binding(account, client_id):
     require(type(client_id) is int and 0 < client_id < 2**31, "paper_client")
 
 
-def _initial(header):
-    require(header["profile"] == PROFILE, "register_profile")
+def _initial(header, profile=PROFILE):
+    require(header["profile"] == profile, "register_profile")
     _binding(header["account"], header["client_id"])
     amount(header["opening_cash_holds"])
     require(
@@ -78,7 +79,11 @@ def enroll_synthetic(
         opening_share_holds=opening_share_holds,
         previous_order_id=previous_order_id,
     )
-    state = _initial(header)
+    _create(root, header, PROFILE)
+
+
+def _create(root, header, profile):
+    state = _initial(header, profile)
     parent = _private_directory(root.parent)
     try:
         os.mkdir(root.name, 0o700, dir_fd=parent)
@@ -128,6 +133,7 @@ def _transition(header, state, kind, event):
         require(active is None, "previous_session_frozen")
         session, ref = event["session"], event["key"]
         prior = {x[k] for x in history for k in ("session", "key")}
+        prior.update(header.get("legacy_identities", ()))
         require(
             all(type(v) is str and re.fullmatch(r"[a-f0-9]{32}", v) for v in (session, ref))
             and ref != session
@@ -153,6 +159,11 @@ def _transition(header, state, kind, event):
         require(state["inventory"] == int(side is Side.SELL), "register_inventory")
         if side is Side.SELL:
             require(header["opening_share_holds"] == 0, "share_already_reserved")
+        if header["profile"] == OPERATIONAL and side is Side.SELL:
+            # The sole current share must descend from a completed *new* BUY.
+            latest = history[-1]
+            require(latest["phase"] == "ARCHIVED" and latest["side"] == "buy", "missing_new_lot")
+            event = event | {"source_buy_session": latest["session"]}
         return state | {
             "active": event
             | {"phase": "ALLOCATED", "cash_hold": cash, "share_hold": int(side is Side.SELL)}
@@ -174,6 +185,7 @@ def _transition(header, state, kind, event):
             "last_order_id": oid,
         }
     if kind == "RECOVERY":
+        require(header["profile"] == PROFILE, "operational_recovery_disabled")
         require(
             active["phase"] in {"ALLOCATED", "CLAIMED"} and MARKER not in event["artifacts"],
             "presend_proof_required",
@@ -196,6 +208,11 @@ def _transition(header, state, kind, event):
         and event["perm_id"] > 0,
         "archive_native_identity",
     )
+    require(
+        event["perm_id"] not in header.get("legacy_perm_ids", ())
+        and not set(ids).intersection(header.get("legacy_exec_ids", ())),
+        "historical_native_identity_reused",
+    )
     for previous in history:
         require(
             previous.get("perm_id") != event["perm_id"]
@@ -212,10 +229,12 @@ def _transition(header, state, kind, event):
 
 
 class _Register:
+    profile = PROFILE
+
     def __init__(self, root, store, account, client_id):
         self.root, self.store = root, store
         self.header, entries, observed = store.read()
-        state = _initial(self.header)
+        state = _initial(self.header, self.profile)
         _binding(account, client_id)
         require(
             (account, client_id) == (self.header["account"], self.header["client_id"]),

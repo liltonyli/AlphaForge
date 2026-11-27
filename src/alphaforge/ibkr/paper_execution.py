@@ -1,5 +1,6 @@
-"""Owner-reviewed reusable SPY Paper sessions against the in-memory SDK peer."""
+"""Owner-reviewed reusable SPY sessions with separate Paper and synthetic transports."""
 
+import socket
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -8,9 +9,10 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic_ns, sleep
 
-from alphaforge.backtesting.models import OrderRequest, Side
+from alphaforge.backtesting.models import OrderRequest, Side, decimal_math
 from alphaforge.ibkr import observations
 from alphaforge.ibkr.activation_io import OperatorTerminal
+from alphaforge.ibkr.bootstrap import bootstrap_fields
 from alphaforge.ibkr.live_quote_probe import source_digest
 from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_buy import OwnerApproval, QuoteObservation, RuntimeBinding, digest
@@ -31,6 +33,7 @@ from alphaforge.ibkr.paper_buy_runtime import (
 from alphaforge.ibkr.paper_execution_register import (
     ATTEMPT,
     CAP,
+    OPERATIONAL,
     PROFILE,
     _confirm,
     _files,
@@ -39,6 +42,7 @@ from alphaforge.ibkr.paper_execution_register import (
 )
 from alphaforge.ibkr.paper_functional_acceptance import require_rth, rth_close
 from alphaforge.ibkr.paper_sell import SellSlot, Snapshot, _order_write, assess_sell_inventory
+from alphaforge.ibkr.paper_sell_callbacks import _stock
 from alphaforge.ibkr.paper_sell_runtime import (
     _SellActivation,
     _SellBoundary,
@@ -68,16 +72,20 @@ class SessionStop:
     """One-use Stop handle shared with each physical write of this session."""
 
     def __init__(self):
+        self.interrupted = False
+        self.requested = False
         self.control = DispatchControl()
         self.lock = Lock()
 
     def stop(self):
+        self.requested = True
         self.control.fence()
         with self.lock:
             pass
 
 
 class _Attempt(SellSlot):
+    @decimal_math
     def __init__(self, folder, book, binding, stop):
         self._initialize_fences()
         self.control, self.write_lock = stop.control, stop.lock
@@ -89,7 +97,7 @@ class _Attempt(SellSlot):
         self.store = StateStore(folder / ATTEMPT, create=True, execution=True, timeout=0.1)
         try:
             self.store.initialize(
-                dict(profile=PROFILE, claim=claim, binding=asdict(binding)), self.state
+                dict(profile=book.profile, claim=claim, binding=asdict(binding)), self.state
             )
             _sync(folder)
         except BaseException:
@@ -124,14 +132,62 @@ class _RegisteredSellCapture(_HistoryFence, _SellCapture):
 
 class _BuyCapture(_HistoryFence, _CaptureSession):
     _status = _SellCapture._status
-    execution_conflict = _SellCapture.execution_conflict
+
+    def execution_conflict(self, report):
+        if self.position_after_buy and report.observed_quantity != 1:
+            return True
+        return _SellCapture.execution_conflict(self, report)
 
     def __init__(self, sdk, p):
         super().__init__(sdk, p, financial_profile=FUNCTIONAL_PROFILE)
         self.last_status = None
         self.status_fills = {}
 
+        self.flat_snapshot = False
+        self.position_after_buy = False
+        self.postsend_payload = None
+
+    def _bootstrap_fields(self, name, source, cls):
+        if name == "positionProtoBuf":
+            return bootstrap_fields(
+                name,
+                source,
+                cls,
+                verify_missing_position_primary=lambda msg: _stock(msg.contract, "ARCA"),
+            )
+        return super()._bootstrap_fields(name, source, cls)
+
     def _project(self, name, args):
+        if name == "position":
+            account, contract, quantity, cost = args
+            _spy(contract)
+            cost = Decimal(str(cost))
+            require(
+                self.message_id == 261
+                and account == self.proposal.account
+                and contract.primaryExchange in ("", "ARCA")
+                and contract.exchange in ("SMART", "ARCA")
+                and cost.is_finite()
+                and type(quantity) is Decimal,
+                "buy_position_scope",
+            )
+            if self.sent:
+                require(
+                    self.postsend_payload is not None and quantity == 1 and cost > 0,
+                    "buy_position_after_send",
+                )
+                # A position advisory is never a fill. Archive still requires independent
+                # executions, consistent Filled status, fees and a complete outgoing frame.
+                self.position_after_buy = True
+            else:
+                require(
+                    "positions" not in self.ends
+                    and not self.flat_snapshot
+                    and quantity == cost == 0,
+                    "buy_existing_position",
+                )
+                self.flat_snapshot = True
+            return
         if name == "orderStatus":
             return _SellCapture._order_status(self, args, sell=False)
         if name == "openOrder" and self.sent:
@@ -168,6 +224,7 @@ class _OfflineBoundary(_SellBoundary):
             return bool(peer.inbound or peer.closed)
 
 
+@decimal_math
 def _risk(book, p, capture, side, accepted_at):
     retained = book.state["retained"]
     now = datetime.now(UTC)
@@ -256,6 +313,62 @@ def run_order(
     require(
         type(peer) is FakeSocket and not peer.frames and not peer.closed, "fresh_synthetic_peer"
     )
+    with _open(root, account, client_id) as book:
+        return _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop)
+
+
+def run_operational_order(
+    terminal: OperatorTerminal,
+    *,
+    side: Side,
+    limit: Decimal,
+    fee_budget: Decimal,
+    source_sha256: str,
+    stop: SessionStop,
+) -> dict:
+    """One foreground Paper connection and order, with separately staged official SDK."""
+    from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
+    from alphaforge.ibkr.paper_operational import _open_operational
+    from alphaforge.ibkr.sdk_source import stage_sdk
+
+    with stage_sdk(default_sdk_source()) as sdk, _open_operational(sdk, source_sha256) as book:
+        return _run_session(book, sdk, terminal, None, side, limit, fee_budget, source_sha256, stop)
+
+
+class _PaperActivation:
+    """One loopback socket for a confirmed operational claim. No factory injection."""
+
+    def __init__(self, check, guard, book):
+        self.check, self.authorized_io, self.book = check, guard, book
+        self.opened = False
+
+    def open_socket(self):
+        self.check()
+        self.book.check_custody()
+        require(
+            self.book.state["active"]["phase"] == "CLAIMED" and not self.opened,
+            "paper_socket_spent",
+        )
+        self.opened = True
+        return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+
+
+class _PaperBoundary(_SellBoundary):
+    freeze_on_short_order = True
+
+    def _connection_factory(self, host, port):
+        require((host, port) == ("127.0.0.1", 7497), "paper_endpoint")
+        return super()._connection_factory(host, port)
+
+
+def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
+    from alphaforge.ibkr.paper_operational import CUSTODY, _OperationalRegister
+
+    operational = type(book) is _OperationalRegister and book.profile == OPERATIONAL
+    require(
+        (operational and peer is None) or (book.profile == PROFILE and type(peer) is FakeSocket),
+        "transport_profile_mismatch",
+    )
     require(type(stop) is SessionStop and stop.control.status == (0, True, 0, False), "fresh_stop")
     require(type(terminal) is OperatorTerminal, "owner_tty_required")
     require_rth(datetime.now(UTC))
@@ -264,7 +377,8 @@ def run_order(
         require(source_digest(SOURCE_ROOT) == source_sha256, "paper_source_changed")
 
     check_source()
-    with _open(root, account, client_id) as book, LocalClientLease(client_id) as lease:
+    account, client_id = book.header["account"], book.header["client_id"]
+    with LocalClientLease(client_id) as lease:
         folder, p = book.claim(side, limit, fee_budget)
         binding = RuntimeBinding(
             account,
@@ -272,22 +386,45 @@ def run_order(
             p.session,
             lease.epoch,
             source_sha256,
-            digest((str(SOURCE_ROOT), source_sha256)),
+            book.header["deployment_sha256"]
+            if operational
+            else digest((str(SOURCE_ROOT), source_sha256)),
             "PAPER",
         )
         binding.validate(p)
         with closing(_Attempt(folder, book, binding, stop)) as slot:
             consent = dict(
-                profile=PROFILE,
+                profile=book.profile,
                 binding=asdict(binding),
                 side=side.name,
                 proposal=p.content(),
                 retained_cash=book.state["retained"],
                 retained_shares=book.header["opening_share_holds"],
-                premises=PREMISES,
+                premises=(
+                    (
+                        "Paper Functional Acceptance only. I verified the personal Paper TWS "
+                        "login, exact account, client, port 7497 and approved API write access.",
+                        *CUSTODY,
+                        *PREMISES[1:],
+                    )
+                    if operational
+                    else PREMISES
+                ),
                 financial_premises=FUNCTIONAL_PREMISES if side is Side.BUY else (),
             )
-            _confirm(terminal, consent, "CONNECT SYNTHETIC PAPER", monotonic_ns() + 60_000_000_000)
+            if operational:
+                consent.update(
+                    endpoint=("127.0.0.1", 7497),
+                    historical_holds=book.header["historical_holds"],
+                    current_claim=book.state["active"],
+                )
+                book.check_custody()
+            _confirm(
+                terminal,
+                consent,
+                "CONNECT REAL IBKR PAPER" if operational else "CONNECT SYNTHETIC PAPER",
+                monotonic_ns() + 60_000_000_000,
+            )
             check_source()
             accepted_at = slot.now()
             slot.commit("START", {"consent": consent, "at": accepted_at})
@@ -295,6 +432,8 @@ def run_order(
             history = book.state["history"]
             capture.used_perms = {record["perm_id"] for record in history if "perm_id" in record}
             capture.used_execs = {eid for record in history for eid in record.get("exec_ids", ())}
+            capture.used_perms.update(book.header.get("legacy_perm_ids", ()))
+            capture.used_execs.update(book.header.get("legacy_exec_ids", ()))
             slot.capture = capture
             deadline = monotonic_ns() + 55_000_000_000
             boundary = None
@@ -302,13 +441,20 @@ def run_order(
 
             def check():
                 lease.check()
+                if operational:
+                    require_rth(datetime.now(UTC))
                 require(
-                    not slot.control.status[3] and not capture.failed and monotonic_ns() < deadline,
+                    not stop.interrupted
+                    and not slot.control.status[3]
+                    and not capture.failed
+                    and monotonic_ns() < deadline,
                     "paper_session_fenced",
                 )
 
             def final_check():
                 check_source()
+                if operational:
+                    book.check_custody()
                 book.check_archives()
                 book.store.assert_revision()
                 check()
@@ -320,13 +466,22 @@ def run_order(
                 if boundary is not None and boundary._active == "placeOrder":
                     with slot.physical_write(final_check):
                         yield
+                elif operational:
+                    with slot.write_lock:
+                        check()
+                        yield
                 else:
                     check()
                     yield
 
-            activation = _SellActivation(check, guard)
-            activation.test_factory = lambda: peer
-            boundary = _OfflineBoundary(
+            if operational:
+                activation = _PaperActivation(check, guard, book)
+                boundary_type = _PaperBoundary
+            else:
+                activation = _SellActivation(check, guard)
+                activation.test_factory = lambda: peer
+                boundary_type = _OfflineBoundary
+            boundary = boundary_type(
                 sdk,
                 capture.wrapper(),
                 lease,
@@ -359,6 +514,7 @@ def run_order(
                     "ask": capture.prices[2],
                     "native_summary": capture.summaries.copy(),
                     "position_count": len(capture.positions),
+                    "explicit_flat_spy_row": getattr(capture, "flat_snapshot", False),
                     "open_order_count": 0,
                     "terms": (side.name, "SPY", 1, "LMT", "DAY", "RTH"),
                 }
@@ -377,12 +533,18 @@ def run_order(
                     boundary.invoke("placeOrder", args)
                 until = min(deadline - 1_000_000_000, monotonic_ns() + OBSERVE_NS)
                 while monotonic_ns() < until:
+                    check()
                     if not _pump(boundary, capture):
                         sleep(0.003)
                 with boundary.connection._ordered_io(writing=True):
                     while _pump(boundary, capture):
                         pass
                     boundary.ingress_clear()
+                    check()
+                    if operational:
+                        # Define the observation cutoff while ingress is fenced. No join under I/O.
+                        boundary.closing = True
+                        boundary.connection.disconnect()
                     finished = True
             finally:
                 slot.stop()
@@ -407,7 +569,7 @@ def run_order(
                             binding,
                             sdk,
                             side,
-                            synthetic=True,
+                            synthetic=not operational,
                             problems=(*sorted(boundary.problems), "interrupted"),
                         )
             if capture.sent:
@@ -418,7 +580,7 @@ def run_order(
                     binding,
                     sdk,
                     side,
-                    synthetic=True,
+                    synthetic=not operational,
                     problems=tuple(sorted(boundary.problems)),
                 )
                 if report is not None and slot.state["status"] == "FILLED_OBSERVED":
@@ -435,21 +597,25 @@ def run_order(
                     packet = sdk.comm.make_msg_proto(203, payload)
                     receipt = _order_write(sources["wire"], packet)
                     if complete and receipt and receipt["complete"]:
-                        executions = report.native.observation.snapshot.executions
-                        _sync(folder)
-                        book.append(
-                            "DONE",
-                            dict(
-                                session=p.session,
-                                perm_id=capture.perm_id,
-                                exec_ids=tuple(x.execId for x in executions),
-                                artifacts=_files(folder),
-                            ),
-                        )
+                        with stop.lock:
+                            require(
+                                not stop.requested and not stop.interrupted, "paper_session_stopped"
+                            )
+                            executions = report.native.observation.snapshot.executions
+                            _sync(folder)
+                            book.append(
+                                "DONE",
+                                dict(
+                                    session=p.session,
+                                    perm_id=capture.perm_id,
+                                    exec_ids=tuple(x.execId for x in executions),
+                                    artifacts=_files(folder),
+                                ),
+                            )
                     else:
                         slot.record_evidence({"event": "completion_unverified"}, status="CONFLICT")
             return dict(
-                profile=PROFILE,
+                profile=book.profile,
                 funding_admitted=False,
                 settlement_verified=False,
                 session=p.session,
