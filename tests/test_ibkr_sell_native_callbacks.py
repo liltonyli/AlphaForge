@@ -462,3 +462,99 @@ def test_collapsed_wire_field_and_replaced_class_fail(sdk, harness, monkeypatch,
         monkeypatch.setattr(runtime._SellCapture, "wrapper", wrapper)
     peer.reply = reply
     assert_receive_failure(run, root, peer)
+
+
+@pytest.mark.parametrize("change", ("submitter", "shareholder", "shape"))
+def test_duplicate_open_must_repeat_entire_bound_echo(sdk, harness, change):
+    run, peer, root = harness("lost")
+    previous = peer.reply
+
+    def reply(peer, code):
+        if code != 203:
+            return previous(peer, code)
+        messages = incident_messages(peer.frames[-1][1])
+        repeated = type(messages[0])()
+        repeated.CopyFrom(messages[0])
+        broker_echo(messages[0])
+        if change != "shape":
+            repeated.CopyFrom(messages[0])
+            setattr(repeated.order, change, "X" * len(getattr(repeated.order, change)))
+        first, status, _ = frames(sdk, messages)
+        return first + status + sdk.comm.make_msg_proto(205, repeated.SerializeToString())
+
+    peer.reply = reply
+    assert_receive_failure(run, root, peer)
+
+
+def test_native_replay_rechecks_duplicate_submitter(sdk, harness, monkeypatch):
+    from dataclasses import replace
+
+    from ibapi.decoder_utils import decodeContract, decodeOrder, decodeOrderState
+
+    import alphaforge.ibkr.paper_buy_runtime as shared
+
+    run, peer, _ = harness("lost")
+    previous = peer.reply
+    capture = {}
+    replay = shared.replay_native_captures
+
+    def remember(policy, **kwargs):
+        capture.update(policy=policy, **kwargs)
+        return replay(policy, **kwargs)
+
+    def reply(peer, code):
+        if code != 203:
+            return previous(peer, code)
+        messages = incident_messages(peer.frames[-1][1])
+        broker_echo(messages[0])
+        opened, status, flat = frames(sdk, messages)
+        return (opened + status) * 2 + flat
+
+    peer.reply = reply
+    monkeypatch.setattr(shared, "replay_native_captures", remember)
+    assert run()["status"] == "UNKNOWN"
+    records = list(capture["captures"])
+    second = [i for i, c in enumerate(records) if c.name == "openOrderProtoBuf"][1]
+    opened = incident_messages(peer.frames[-1][1])[0]
+    broker_echo(opened)
+    opened.order.submitter = "different"
+    args = (
+        opened.orderId,
+        decodeContract(opened.contract),
+        decodeOrder(opened.orderId, opened.contract, opened.order),
+        decodeOrderState(opened.orderState),
+    )
+    for i, change in enumerate(((opened,), args), start=second):
+        records[i] = replace(records[i], source=_encode((change, {}), 262144, native=True))
+    capture["captures"] = tuple(records)
+    assert replay(**capture).status == "QUARANTINED"
+
+
+@pytest.mark.parametrize("placement", ("before", "after"))
+def test_verified_flat_preserves_other_position_conflict(sdk, harness, placement):
+    run, peer, root = harness("lost")
+    previous = peer.reply
+
+    def reply(peer, code):
+        if code != 203:
+            return previous(peer, code)
+        messages = incident_messages(peer.frames[-1][1])
+        opened, status, verified = frames(sdk, messages)
+        other = messages[2]
+        other.contract.primaryExch = "ARCA"
+        other.position = "0.5" if placement == "before" else "0"
+        other.avgCost = 42.0
+        conventional = sdk.comm.make_msg_proto(261, other.SerializeToString())
+        updates = conventional + verified if placement == "before" else verified + conventional
+        return opened + status + updates
+
+    peer.reply = reply
+    state = run()
+    assert state["status"] == "CONFLICT"
+    assert state["approval_consumed"] and not state["retry_authorized"]
+    assert state["reserved_shares"] == 1
+    _, entries, _ = read_slot(root / "sell.sqlite3")
+    final = next(e for _, e in entries if e.get("stage") == "native_observation")
+    assert [c["name"] for c in final["callbacks"][-5:]] == ["positionProtoBuf", "position"] * 2 + [
+        "connectionClosed"
+    ]

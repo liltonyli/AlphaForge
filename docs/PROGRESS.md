@@ -11826,3 +11826,13 @@ missing fees. The verified flat advisory with pending acknowledgments and no
 execution leaves the simulated SELL at DECLARED / POTENTIALLY_SENT / UNKNOWN,
 with reservations held and retry disabled. This change adds no issuer or new
 enrollment. Reusing a consumed attempt remains prohibited.
+
+Independent Astra High review of `020e300` identified two evidence conflicts.
+A second otherwise valid OpenOrder could change broker metadata and still fold
+as a duplicate. A compatible flat advisory could also mask an ordinary position
+decrease unsupported by executions. The receiver and journal replay now compare
+the complete presence-preserving duplicate order source. Ordinary position
+discrepancies keep their original conflict behavior in either arrival order.
+The 121 focused socket-denied SDK tests passed after these changes, including
+the historical failure-to-detached-match regression. The five archived packets
+also passed the receiver and in-memory native replay again.

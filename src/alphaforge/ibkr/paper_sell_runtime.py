@@ -73,10 +73,11 @@ class _SellCapture(_CaptureSession):
         self.last_status = None
         self.status_fills = {}
         self.last_position = Decimal(1)
+        self.last_conventional_position = Decimal(1)
         self.expected_position_source = None
         self.postsend_payload = None
         self.expected_echo = None
-        self.opened_echo = False
+        self.open_echo_source = None
         self.flat_packets = set()
 
     def _bootstrap_fields(self, name, source, cls):
@@ -95,13 +96,13 @@ class _SellCapture(_CaptureSession):
             p = self.proposal
             terms = SellEchoTerms(p.account, p.client_id, self.next_id, p.key, p.limit)
             projection = omitted_sell_projection(
-                name, source, cls, terms, self.perm_id, opened=self.opened_echo
+                name, source, cls, terms, self.perm_id, previous_open=self.open_echo_source
             )
             if projection is not None:
                 # Singular duplicate fields are collapsed by the SDK. A canonical
                 # re-encoding can reorder fields but must account for all bytes.
                 o.require(len(self.postsend_payload) == len(source.data), "sell_echo_wire_size")
-                self.expected_echo = projection
+                self.expected_echo = projection, source.data
                 return {}  # The entire classic argument tuple is compared in _project.
         return super()._bootstrap_fields(name, source, cls)
 
@@ -154,7 +155,7 @@ class _SellCapture(_CaptureSession):
         p = self.proposal
         compatible = self.expected_echo is not None
         if compatible:
-            expected = self.expected_echo
+            expected, proto_source = self.expected_echo
             o.require(
                 name == SELL_PROTO[self.message_id]
                 and self.captures[-1].source == _encode((expected, {}), 262144, native=True)
@@ -193,6 +194,8 @@ class _SellCapture(_CaptureSession):
                 self.last_position = quantity
                 if compatible:
                     self.flat_packets.add(self.packet_id)
+                else:
+                    self.last_conventional_position = quantity
         elif name == "openOrder":
             oid, c, order, state = args
             if not self.sent:
@@ -214,7 +217,7 @@ class _SellCapture(_CaptureSession):
             )
             self._status(state.status)
             if compatible:
-                self.opened_echo = True
+                self.open_echo_source = proto_source
         elif name == "orderStatus":
             oid, status, filled, remaining, avg, perm, parent, last, client, held, cap = args
             o.require(self.sent, "sell_unexpected_status")
@@ -265,6 +268,7 @@ class _SellCapture(_CaptureSession):
         # fill, its price, or its fee. A partial execution remains a discrepancy.
         return (
             bool(self.flat_packets)
+            and self.last_conventional_position == 1
             and report.observed_quantity is None
             and self.statuses[-1] == "PreSubmitted"
             and not self.status_fills

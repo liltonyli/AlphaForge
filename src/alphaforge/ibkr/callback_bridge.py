@@ -754,7 +754,8 @@ class CallbackBridge:
             pending = None
             paired: set[int] = set()
             next_value = None
-            sell_open = sell_flat = False
+            sell_open_source = None
+            sell_flat = False
             sell_status = None
             for capture in captures:
                 if capture.problem:
@@ -785,7 +786,7 @@ class CallbackBridge:
                                 cls,
                                 self._sell_terms,
                                 self._policy.native_orders[0].permId,
-                                opened=sell_open,
+                                previous_open=sell_open_source,
                             )
                         expected_source = (
                             None
@@ -797,10 +798,10 @@ class CallbackBridge:
                             if expected_source is None
                             else {}
                         )
-                        pending = capture, classic, fields, expected_source
+                        pending = capture, classic, fields, expected_source, source.data
                         continue  # Source evidence only; the classic half folds once.
                     if pending is not None:
-                        proto, classic, expected, expected_source = pending
+                        proto, classic, expected, expected_source, proto_source = pending
                         obs.require(
                             capture.name == classic
                             and capture.packet_id == proto.packet_id
@@ -876,13 +877,13 @@ class CallbackBridge:
                             obs._progress(sell_status, status)
                         sell_status = status
                     if compatible and capture.name == "openOrder":
-                        if sell_open:
+                        if sell_open_source is not None:
                             # Repeated acknowledgments remain in the receipt. Fold
                             # their verified identity without registering a second order.
                             callback = obs.NativeStatusIdentity(
                                 callback.orderId, callback.clientId, callback.permId
                             )
-                        sell_open = True
+                        sell_open_source = proto_source
                     if compatible and capture.name == "position":
                         if sell_flat:
                             callback = None  # Same bound explicit flat advisory.

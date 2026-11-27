@@ -135,7 +135,9 @@ def _unmodified_order(order):
     )
 
 
-def omitted_sell_projection(name, source, cls, terms: SellEchoTerms, perm_id, *, opened):
+def omitted_sell_projection(
+    name, source, cls, terms: SellEchoTerms, perm_id, *, previous_open: bytes | None
+):
     """Return the complete official classic arguments only for a checked omission.
 
     The position update and the status carry fewer identifiers: both require
@@ -159,6 +161,14 @@ def omitted_sell_projection(name, source, cls, terms: SellEchoTerms, perm_id, *,
     if name == "openOrderProtoBuf":
         from ibapi.decoder_utils import decodeContract, decodeOrder, decodeOrderState
 
+        # The retained SDK source uses deterministic serialization even when
+        # physical wire field order differs. An identical acknowledgment can
+        # repeat; a change to any supplied value or its presence is a conflict.
+        require(
+            source.data == m.SerializeToString(deterministic=True)
+            and (previous_open is None or source.data == previous_open),
+            "sell_open_echo_changed",
+        )
         _stock(m.contract, "SMART")
         order = m.order
         require(
@@ -207,7 +217,7 @@ def omitted_sell_projection(name, source, cls, terms: SellEchoTerms, perm_id, *,
             decodeOrderState(m.orderState),
         )
 
-    require(opened and perm_id is not None, "sell_missing_order_echo")
+    require(previous_open is not None and perm_id is not None, "sell_missing_order_echo")
     if name == "orderStatusProtoBuf":
         require(
             all(
