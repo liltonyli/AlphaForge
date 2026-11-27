@@ -518,8 +518,12 @@ def test_real_controlling_tty_one_order(book, run):
                 assert data, transcript
                 transcript += data
             os.write(fd, match[1] + b"\n")
-        assert select.select([fd], [], [], 12)[0]
-        _, code = os.waitpid(pid, 0)
+        deadline = monotonic() + 12
+        while not (finished := os.waitpid(pid, os.WNOHANG))[0]:
+            assert monotonic() < deadline, transcript.decode(errors="replace")
+            if select.select([fd], [], [], 0.05)[0]:
+                transcript += os.read(fd, 65536)
+        _, code = finished
         pid = None
         assert os.waitstatus_to_exitcode(code) == 0
     finally:
