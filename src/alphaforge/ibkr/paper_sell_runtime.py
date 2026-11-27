@@ -486,7 +486,10 @@ def run_owner(
 
 
 def run_recovery_owner(sdk, terminal: OperatorTerminal, **pins):
+    from alphaforge.ibkr.paper_operational import refuse_legacy_issuer
     from alphaforge.ibkr.paper_sell_recovery import approved_transfer
+
+    refuse_legacy_issuer()
 
     root = sell_root()
     require_rth(datetime.now(UTC))

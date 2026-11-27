@@ -28,6 +28,14 @@ def main() -> int:
     with stage_sdk(args.sdk_source) as sdk:
 
         class Fixtures:
+            @pytest.fixture(autouse=True)
+            def isolated_operational_custody(self, monkeypatch, tmp_path):
+                from alphaforge.ibkr import paper_operational
+
+                monkeypatch.setattr(
+                    paper_operational, "canonical_root", lambda: tmp_path / "PaperBuyV1"
+                )
+
             @pytest.fixture
             def pinned_sdk_source(self):
                 return args.sdk_source

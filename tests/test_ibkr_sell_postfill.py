@@ -122,14 +122,7 @@ def incident_messages(payload):
     return opened, status, flat
 
 
-def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatch):
-    from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
-    from ibapi.protobuf.OrderStatus_pb2 import OrderStatus
-    from ibapi.protobuf.Position_pb2 import Position
-
-    root, _, _, _, _, _, pins = original
-    pins["source_sha256"] = postfill.ISSUER_SOURCE
-    _, peer, _ = harness("lost")
+def record_incident(sdk, pins, peer, monkeypatch):
     previous = peer.reply
     drained = Event()
 
@@ -173,6 +166,17 @@ def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatc
         legacy.setattr(runtime._SellCapture, "_bootstrap_fields", legacy_fields)
         with pytest.raises(ValueError, match="^bootstrap_missing_field$"):
             execute(sdk, pins)
+
+
+def test_historical_failure_to_detached_match(sdk, original, harness, monkeypatch):
+    from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
+    from ibapi.protobuf.OrderStatus_pb2 import OrderStatus
+    from ibapi.protobuf.Position_pb2 import Position
+
+    root, _, _, _, _, _, pins = original
+    pins["source_sha256"] = postfill.ISSUER_SOURCE
+    _, peer, _ = harness("lost")
+    record_incident(sdk, pins, peer, monkeypatch)
     path = root / "sell.sqlite3"
     before = path.read_bytes()
     pin = hashlib.sha256(before).hexdigest()

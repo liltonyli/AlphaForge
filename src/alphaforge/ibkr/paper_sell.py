@@ -310,15 +310,14 @@ class SellSlot:
 
 
 @contextmanager
-def locked_sell_bytes(root: Path):
+def locked_journal(path: Path):
     import fcntl
     import stat
 
     from alphaforge.ibkr.paper_buy_workflow import _read_original
     from alphaforge.ibkr.paper_sell_history import require_quiescent
 
-    path = root / "sell.sqlite3"
-    lock = root / "sell.sqlite3.lock"
+    lock = path.with_name(path.name + ".lock")
     fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
@@ -335,11 +334,26 @@ def locked_sell_bytes(root: Path):
             raise ValueError("sell_active_slot") from None
         require_quiescent(path)
         raw = _read_original(path, max_bytes=64 * 1024 * 1024)
-        yield raw
-        require_quiescent(path)
-        require(os.path.samestat(info, lock.lstat()), "sell_recovery_lock_changed")
+
+        def check():
+            require_quiescent(path)
+            require(os.path.samestat(info, lock.lstat()), "sell_recovery_lock_changed")
+
+        check()
+        yield raw, check
+        check()
     finally:
         os.close(fd)
+
+
+@contextmanager
+def locked_journal_bytes(path: Path):
+    with locked_journal(path) as (raw, _):
+        yield raw
+
+
+def locked_sell_bytes(root: Path):
+    return locked_journal_bytes(root / "sell.sqlite3")
 
 
 def _read_sell_snapshot(root: Path):

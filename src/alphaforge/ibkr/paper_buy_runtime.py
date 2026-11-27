@@ -57,6 +57,7 @@ from alphaforge.ibkr.sdk_boundary import MESSAGE_IDS, SIGNATURES
 from alphaforge.ibkr.wire import SDKBindings, _WireBoundary
 from alphaforge.paper.codec import dumps
 
+OBSERVATION_NS = 10_000_000_000
 BUY_LIMITS = Limits(timeout_ns=60_000_000_000, record_bytes=262_144, total_bytes=4_194_304)
 
 
@@ -89,7 +90,7 @@ class _BuyActivation:
             result = self.test_factory()
             o.require(not isinstance(result, socket.socket), "buy_test_socket_real")
             return result
-        return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raise ValueError("legacy_order_transport_retired")
 
     def authorized_io(self):
         from contextlib import contextmanager
@@ -567,6 +568,9 @@ def run_once(
     Tests substitute the socket factory and terminal only under socket denial.
     Existing slot.sqlite3 always blocks; production has no test-mode argument.
     """
+    from alphaforge.ibkr.paper_operational import refuse_legacy_issuer
+
+    refuse_legacy_issuer()
     proposal.validate()
     tags, premise_terms = profile_terms(financial_profile)
     if financial_profile == FUNCTIONAL_PROFILE:
@@ -737,7 +741,7 @@ def run_once(
 
         with failure_stage(BuyStage.DISPATCH):
             slot.dispatch(review, send)
-        until = min(deadline - 1_000_000_000, monotonic_ns() + 10_000_000_000)
+        until = min(deadline - 1_000_000_000, monotonic_ns() + OBSERVATION_NS)
         while monotonic_ns() < until:
             if not _pump(boundary, capture):
                 sleep(0.005)

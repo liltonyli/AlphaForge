@@ -1,0 +1,538 @@
+"""Offline operational entry point, using consumed synthetic journals and the pinned SDK."""
+
+import hashlib
+import os
+import re
+import select
+import signal
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal as D
+from time import monotonic
+from types import SimpleNamespace
+
+import pytest
+from test_ibkr_paper_buy_presend import failed_slot as failed_slot
+from test_ibkr_paper_buy_wire import full_peer
+from test_ibkr_paper_buy_wire import sdk as sdk
+from test_ibkr_paper_local_recovery import close
+from test_ibkr_paper_local_recovery import local_slot as local_slot
+from test_ibkr_paper_sell import LINK, xml
+from test_ibkr_paper_sell_wire import harness as harness
+from test_ibkr_reusable_execution import TTY_READ, make_peer
+from test_ibkr_sell_postfill import record_incident, statement
+
+from alphaforge.backtesting.models import Side
+from alphaforge.ibkr import paper_buy_runtime as buy_runtime
+from alphaforge.ibkr import paper_execution as rt
+from alphaforge.ibkr import paper_execution_register as reg
+from alphaforge.ibkr import paper_operational as op
+from alphaforge.ibkr import paper_sell, paper_sell_postfill, paper_sell_runtime, sdk_source
+from alphaforge.ibkr.activation_io import OperatorTerminal
+from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
+from alphaforge.ibkr.paper_buy_runtime import _CaptureSession
+from alphaforge.ibkr.paper_sell_presend import ORIGINAL_SOURCE
+from alphaforge.paper.storage import StorageError
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+@pytest.fixture
+def buy_materials(sdk, local_slot, monkeypatch, tmp_path):
+    from zoneinfo import ZoneInfo
+
+    from ibapi.protobuf.ManagedAccounts_pb2 import ManagedAccounts
+    from ibapi.protobuf.NextValidId_pb2 import NextValidId
+    from ibapi.protobuf.TickPrice_pb2 import TickPrice
+
+    from alphaforge.ibkr import paper_functional_acceptance as functional
+    from alphaforge.ibkr import paper_sell_history
+    from alphaforge.ibkr.paper_buy_financial import FUNCTIONAL_PROFILE, FUNCTIONAL_TAGS
+    from alphaforge.ibkr.synthetic_peer import FakeSocket
+
+    path, previous, _ = local_slot
+    _, terminal = close(local_slot, sdk, monkeypatch)
+    p = replace(
+        previous, session=LINK.session, key=LINK.order_ref, limit=D(720), maximum_risk=D(2000)
+    )
+    peer = full_peer(sdk, FakeSocket, p, mode="lost", summary_tags=FUNCTIONAL_TAGS)
+    peer.short, peer.fragment = 65536, 4096
+    previous_reply = peer.reply
+
+    def reply(peer, code):
+        if code == 271:
+            return sdk.comm.make_msg_proto(
+                209, NextValidId(orderId=42).SerializeToString()
+            ) + sdk.comm.make_msg_proto(
+                215, ManagedAccounts(accountsList=p.account).SerializeToString()
+            )
+        raw = previous_reply(peer, code)
+        if code == 201:
+            result = b""
+            while raw:
+                _, frame, raw = sdk.comm.read_msg(raw)
+                message = int.from_bytes(frame[:4], "big")
+                if message == 201:
+                    tick = TickPrice.FromString(frame[4:])
+                    tick.price += 620
+                    frame = frame[:4] + tick.SerializeToString()
+                result += len(frame).to_bytes(4, "big") + frame
+            return result
+        return raw
+
+    peer.reply = reply
+
+    def activate(self, check, **_kwargs):
+        self.check, self.test_factory, self.opened = check, lambda: peer, False
+
+    with monkeypatch.context() as old:
+        old.setattr(buy_runtime._BuyActivation, "__init__", activate)
+        old.setattr(functional, "require_rth", lambda _: None)
+        old.setattr(buy_runtime, "OBSERVATION_NS", 50_000_000)
+        state = buy_runtime.run_successor_once(
+            p,
+            sdk,
+            root=path.parent,
+            source_sha256="a" * 64,
+            deployment_sha256="b" * 64,
+            source_check=lambda: None,
+            terminal=terminal,
+            financial_profile=FUNCTIONAL_PROFILE,
+        )
+        assert state["status"] == "UNKNOWN"
+    raw = path.read_bytes()
+    _, entries, _, _ = paper_sell_postfill.read_snapshot(raw)
+    wire = entries[-2][1]["payload"]["wire"]
+    stamp = datetime.fromisoformat(wire[-1]["acquired_utc"]).astimezone(
+        ZoneInfo("America/New_York")
+    )
+    day = stamp.strftime("%Y%m%d")
+    monkeypatch.setattr(paper_sell_history, "FIRST_TRADE_DATE", day)
+    return (
+        xml(p.account, p.key)
+        .replace(b"20261124", day.encode())
+        .replace(b"131225", stamp.strftime("%H%M%S").encode()),
+        raw,
+        path,
+    )
+
+
+@pytest.fixture
+def legacy(sdk, buy_materials, harness, tmp_path, monkeypatch):
+    xml, buy, buy_path = buy_materials
+    run, _, root = harness("v10_failure", (xml, buy), source_pin=ORIGINAL_SOURCE)
+    with monkeypatch.context() as old:
+        old.setattr(
+            paper_sell_runtime._SellCapture,
+            "_bootstrap_fields",
+            staticmethod(_CaptureSession._bootstrap_fields),
+        )
+        with pytest.raises(BuyStopped):
+            run()
+    _, peer, _ = harness("lost", (xml, buy))
+    pins = dict(
+        source_sha256=paper_sell_postfill.ISSUER_SOURCE,
+        deployment_sha256="b" * 64,
+        check_source=lambda: None,
+        xml_pin=sha(xml),
+        slot_pin=sha(buy),
+        original_sell_pin=sha((root / "sell.sqlite3").read_bytes()),
+        old_deployment="e" * 64,
+    )
+    record_incident(sdk, pins, peer, monkeypatch)
+    path = root / "sell.sqlite3"
+    sell_pin = sha(path.read_bytes())
+    report = paper_sell_postfill.inspect_postfill(root, sdk, sell_pin)
+
+    sell_xml = statement(
+        report["order_reference"], datetime.fromisoformat(report["write_begin_utc"])
+    )
+    sell_xml = sell_xml.replace(
+        b"DU123456",
+        paper_sell_postfill.read_snapshot(path.read_bytes())[0]["proposal"]["account"].encode(),
+    )
+    dest = tmp_path / "PaperSellPostFill" / "AlphaForge_First_Paper_SELL.xml"
+    dest.parent.mkdir(mode=0o700)
+    dest.touch(mode=0o600)
+    dest.write_bytes(sell_xml)
+    base = tmp_path / "AlphaForge"
+    base.mkdir(mode=0o700)
+    for directory in ("PaperSellV12Enrollment", "PaperSellPostFill"):
+        (tmp_path / directory).rename(base / directory)
+    root.rename(base / "PaperSellV1")
+    buy_path.parent.rename(base / "PaperBuyV1")
+    monkeypatch.setattr(op, "canonical_root", lambda: base / "PaperBuyV1")
+    monkeypatch.setattr(paper_sell_postfill, "rth_close", lambda t: t + timedelta(hours=1))
+    source_pin = rt.source_digest(rt.SOURCE_ROOT)
+    tty = OperatorTerminal.__new__(OperatorTerminal)
+    return base, op.HistoryPins(sha(buy), sha(xml), sell_pin, sha(sell_xml)), source_pin, tty
+
+
+@pytest.fixture
+def enrolled(legacy, sdk):
+    base, pins, source, tty = legacy
+    holds = op.enroll_operational(sdk, tty, pins, source_sha256=source)
+    assert holds["buy_cash"] == 720 and holds["successor_sell_shares"] == 1
+    with op._open_operational(sdk, source) as book:
+        assert book.state["retained"] == sum(
+            holds[k] for k in ("buy_cash", "buy_fees", "old_sell_fees", "successor_sell_fees")
+        )
+        assert not book.state["history"] and book.state["inventory"] == 0
+        assert book.header["matched"]["trade_authorized"] is False
+    return legacy
+
+
+@pytest.fixture
+def issue(enrolled, sdk, monkeypatch):
+    base, pins, source, tty = enrolled
+    monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(sdk))
+    monkeypatch.setattr(rt, "OBSERVE_NS", 150_000_000)
+    monkeypatch.setattr(rt, "require_rth", lambda _: None)
+    monkeypatch.setattr(paper_sell, "require_rth", lambda _: None)
+    monkeypatch.setattr(rt, "rth_close", lambda t: t + timedelta(hours=1))
+    peers = []
+
+    def order(side=Side.BUY, oid=350, mode="filled", cli=None, limit=D(100), stop=None):
+        stop = stop or rt.SessionStop()
+        peer = make_peer(sdk, side, oid, mode, stop)
+        peers.append(peer)
+        if mode == "connection_failure":
+
+            def refuse_connection(endpoint):
+                assert endpoint == ("127.0.0.1", 7497)
+                raise ConnectionRefusedError("synthetic refusal")
+
+            peer.connect = refuse_connection
+        if mode == "short":
+            physical_send = peer.send
+
+            def short_write(data):
+                if len(data) >= 8 and int.from_bytes(data[4:8], "big") == 203:
+                    return physical_send(data[:1])
+                return physical_send(data)
+
+            peer.send = short_write
+        if side is Side.BUY and mode == "filled":
+            from ibapi.protobuf.Contract_pb2 import Contract
+            from ibapi.protobuf.Position_pb2 import Position
+
+            previous = peer.reply
+
+            def reply(sock, code):
+                data = previous(sock, code)
+                if code not in (261, 203):
+                    return data
+                position = Position(
+                    account=peer.account,
+                    position="0" if code == 261 else "1",
+                    avgCost=0 if code == 261 else 100,
+                    contract=Contract(
+                        conId=756733,
+                        symbol="SPY",
+                        secType="STK",
+                        currency="USD",
+                        exchange="ARCA",
+                        strike=0,
+                        localSymbol="SPY",
+                        tradingClass="SPY",
+                    ),
+                )
+                frame = sdk.comm.make_msg_proto(261, position.SerializeToString())
+                return frame + data
+
+            peer.reply = reply
+
+        def socket_only(family, kind):
+            assert family == rt.socket.AF_INET and kind == rt.socket.SOCK_STREAM
+            return peer
+
+        import socket
+
+        monkeypatch.setattr(
+            rt,
+            "socket",
+            SimpleNamespace(
+                socket=socket_only, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM
+            ),
+        )
+        if cli is not None:
+            return cli.main(
+                [
+                    "--execute-paper-once",
+                    "--approved-source-sha256",
+                    source,
+                    "--side",
+                    side.value,
+                    "--limit",
+                    str(limit),
+                    "--fee-budget",
+                    "5",
+                ]
+            )
+        return rt.run_operational_order(
+            tty,
+            side=side,
+            limit=limit,
+            fee_budget=D(5),
+            source_sha256=source,
+            stop=stop,
+        )
+
+    return order, peers
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_enrollment_duplicate_and_rollback(enrolled, sdk):
+    base, pins, source, tty = enrolled
+    with pytest.raises(ValueError, match="already_enrolled"):
+        op.enroll_operational(sdk, tty, pins, source_sha256=source)
+    root = base / op.REGISTER
+    with op._open_operational(sdk, source) as book:
+        with pytest.raises(StorageError):
+            with op._open_operational(sdk, source):
+                pytest.fail("competing owner")
+        account, client = book.header["account"], book.header["client_id"]
+        with pytest.raises(ValueError):
+            reg._transition(
+                book.header,
+                book.state,
+                "START",
+                dict(
+                    session=book.header["legacy_identities"][0],
+                    key="e" * 32,
+                    side="buy",
+                    limit=D(100),
+                    fee_budget=D(5),
+                ),
+            )
+    for cid in (client, client + 1):
+        with pytest.raises(ValueError, match="register_profile"):
+            reg.inspect_register(root, account, cid)
+    backup = (root / reg.DB).read_bytes()
+    with op._open_operational(sdk, source) as book:
+        book.claim(Side.BUY, D(100), D(5))
+    (root / reg.DB).write_bytes(backup)
+    with pytest.raises(ValueError):
+        with op._open_operational(sdk, source):
+            pytest.fail("database rollback")
+    root.rename(base / "relocated")
+    with pytest.raises(ValueError, match="already_enrolled"):
+        op.enroll_operational(sdk, tty, pins, source_sha256=source)
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_historical_evidence_required(legacy, sdk):
+    base, pins, source, tty = legacy
+
+    for field in vars(pins):
+        with pytest.raises(ValueError):
+            op.enroll_operational(
+                sdk, tty, replace(pins, **{field: "0" * 64}), source_sha256=source
+            )
+    (base / "PaperBuyV1/slot.sqlite3").write_bytes(b"rolled back")
+    with pytest.raises(ValueError):
+        op.enroll_operational(sdk, tty, pins, source_sha256=source)
+    assert not (base / op.ENROLLMENT).exists()
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_operational_cycle_pty(issue, enrolled, sdk, cli):
+    base, _, source, _ = enrolled
+    with op._open_operational(sdk, source) as book:
+        opening = book.state["retained"]
+    order, peers = issue
+    pid, fd = os.forkpty()
+    if pid == 0:
+        OperatorTerminal.read = TTY_READ
+        try:
+            for i, side in enumerate((Side.BUY, Side.SELL, Side.BUY)):
+                assert order(side, 350 + i, cli=cli) == 0
+            assert len(peers) == 3 and all(sum(c == 203 for c, _ in p.frames) == 1 for p in peers)
+            os._exit(0)
+        except BaseException as exc:
+            os.write(2, repr(exc).encode())
+            os._exit(3)
+    transcript = b""
+    try:
+        for side in (b"BUY", b"SELL", b"BUY"):
+            for verb in (b"CONNECT REAL IBKR PAPER", b"APPROVE PAPER " + side):
+                end = monotonic() + 15
+                while not (
+                    match := re.search(rb"Type exactly: (" + verb + rb" [0-9a-f]{64})", transcript)
+                ):
+                    assert (
+                        monotonic() < end
+                        and select.select([fd], [], [], max(end - monotonic(), 0))[0]
+                    ), transcript[-500:]
+                    data = os.read(fd, 65536)
+                    assert data, transcript[-500:]
+                    transcript += data
+                os.write(fd, match[1] + b"\n")
+                transcript = transcript[match.end() :]
+        end = monotonic() + 12
+        while not (finished := os.waitpid(pid, os.WNOHANG))[0]:
+            assert monotonic() < end
+            if select.select([fd], [], [], 0.05)[0]:
+                transcript += os.read(fd, 65536)
+        pid = None
+        assert os.waitstatus_to_exitcode(finished[1]) == 0, transcript[-500:]
+    finally:
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
+    with op._open_operational(sdk, source) as book:
+        first, sale, last = book.state["history"]
+        assert sale["source_buy_session"] == first["session"] != last["session"]
+        assert book.state["retained"] == opening + 215
+        assert book.header["historical_holds"]["successor_sell_shares"] == 1
+        with pytest.raises(ValueError, match="register_budget"):
+            book.claim(Side.SELL, D(100), D(2000))
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "connection_failure",
+        "short",
+        "partial",
+        "lost",
+        "no_status",
+        "no_fee",
+        "status_only",
+        "live",
+        "account",
+    ],
+)
+def test_operational_freeze(issue, enrolled, sdk, mode):
+    order, peers = issue
+    try:
+        assert order(mode=mode)["phase"] == "POTENTIALLY_SENT"
+    except (ValueError, ConnectionRefusedError):
+        pass
+    if mode in ("partial", "short", "connection_failure", "live", "account"):
+        assert not any(n == 203 for n, _ in peers[0].frames)
+    with op._open_operational(sdk, enrolled[2]) as book:
+        claim = book.state["active"]
+        assert claim["phase"] == (
+            "CLAIMED" if mode in ("connection_failure", "live", "account") else "POTENTIALLY_SENT"
+        )
+        assert claim["cash_hold"] == 105
+    with pytest.raises(ValueError, match="previous_session_frozen"):
+        order(oid=351)
+    assert not peers[-1].frames
+
+
+@pytest.fixture
+def cli():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "paper_v11_cli", rt.SOURCE_ROOT / "tools/ibkr_paper_operational.py"
+    )
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    return cli
+
+
+def test_default_cli_never_opens_custody_or_sdk(monkeypatch, capsys, cli):
+    monkeypatch.setattr(op, "_base", lambda: pytest.fail("default read private files"))
+    monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: pytest.fail("default staged SDK"))
+    assert cli.main([]) == 0
+    assert '"transport": "DISABLED"' in capsys.readouterr().out
+    stop = rt.SessionStop()
+    with pytest.raises(KeyboardInterrupt), cli.foreground_stop(stop):
+        os.kill(os.getpid(), signal.SIGTERM)
+    assert stop.interrupted and stop.control.status[3]
+    with pytest.raises(ValueError, match="legacy_order_transport_retired"):
+        buy_runtime._BuyActivation(lambda: None).open_socket()
+    with pytest.raises(ValueError, match="legacy_order_transport_retired"):
+        paper_sell_runtime._SuccessorActivation(lambda: None, lambda: None).open_socket()
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("fault", ["missing_marker", "replaced_lock", "kill", "extra_directory"])
+def test_declaration_rechecked_at_physical_write(issue, enrolled, sdk, monkeypatch, fault):
+    base, pins, source, _ = enrolled
+    stop = rt.SessionStop()
+    declare = rt._Attempt.declare
+
+    def disturb(slot, review):
+        declare(slot, review)
+        if fault == "missing_marker":
+            (slot.store.path.parent / reg.MARKER).unlink()
+        if fault == "extra_directory":
+            (base / op.REGISTER / "untracked").mkdir()
+        if fault == "replaced_lock":
+            lock = base / "PaperBuyV1/slot.sqlite3.lock"
+            lock.rename(lock.with_suffix(".changed"))
+            lock.touch(mode=0o600)
+        if fault == "kill":
+            stop.stop()
+
+    monkeypatch.setattr(rt._Attempt, "declare", disturb)
+    with pytest.raises((ValueError, OSError)):
+        issue[0](stop=stop)
+    assert not any(n == 203 for n, _ in issue[1][0].frames)
+    assert (base / op.ENROLLMENT / "3").exists()
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_statement_never_approves_order(issue, enrolled, monkeypatch):
+    prior = OperatorTerminal.read
+
+    def read(self, prompt, **kwargs):
+        if "APPROVE PAPER BUY" in prompt:
+            return "MATCHED"
+        return prior(self, prompt, **kwargs)
+
+    monkeypatch.setattr(OperatorTerminal, "read", read)
+    with pytest.raises(ValueError, match="owner_denied"):
+        issue[0]()
+    assert not any(n == 203 for n, _ in issue[1][0].frames)
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_anchor_and_legacy_wire_mutations(enrolled, issue, sdk):
+    from copy import deepcopy
+
+    from alphaforge.ibkr.paper_operational_history import verify_buy
+
+    base, _, source, _ = enrolled
+    header, entries, state, _ = paper_sell_postfill.read_snapshot(
+        (base / "PaperBuyV1/slot.sqlite3").read_bytes()
+    )
+    ambiguous = deepcopy(entries)
+    wire = ambiguous[-2][1]["payload"]["wire"]
+    wire[1]["operation"] = "unattributed_order"
+    with pytest.raises(ValueError):
+        verify_buy(sdk, header, ambiguous, state)
+    with pytest.raises(ValueError, match="legacy_operational_enrollment_present"):
+        op.refuse_legacy_issuer()
+    assert issue[0]()["phase"] == "ARCHIVED"
+    (base / op.ENROLLMENT / "1").write_bytes(b"rollback")
+    with pytest.raises(ValueError, match="anchor_mismatch"):
+        op.inspect_operational(sdk, source)
+    (base / op.REGISTER).rename(base / "relocated_register")
+    (base / op.ENROLLMENT).rename(base / "relocated_enrollment")
+    with pytest.raises(ValueError, match="already_enrolled"):
+        op.enroll_operational(sdk, enrolled[3], enrolled[1], source_sha256=source)
+
+
+def test_historical_totals_ignore_ambient_precision():
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 3
+        assert op._cash_holds(
+            dict(
+                buy_cash=D("718.99"),
+                buy_fees=D("4.99"),
+                old_sell_fees=D("5.01"),
+                successor_sell_fees=D("5.01"),
+            )
+        ) == D("734.00")

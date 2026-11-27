@@ -29,6 +29,8 @@ CALLBACK_BASE = "4d4c0d1aaf2181d6eef5eecf6200c31dbe248a4c"
 CALLBACK_DIGEST = "4005b42a2e7c98178c66c399b1ed57bdc90e82b4d4908c479f41eae897e9fcba"
 REUSABLE_BASE = "bd426810eb32540c80368fc09a4f0c817822c1aa"
 REUSABLE_DIGEST = "6ad026b838f05fe9a2bdc4233fa9f7f3d66259c6427b3968c20ecc3d936cf985"
+OPERATIONAL_BASE = "fa0aca7086e7108b94935412e561204fdc3ec1c6"
+OPERATIONAL_DIGEST = "4b268247f6b289af320d972343017c8a0ffdb63d21fbfcad3f0b5de8b9eed61f"
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -345,7 +347,7 @@ def callback_inventory(root: Path, previous: Inventory) -> Inventory:
 
 
 def reusable_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+    head = git_inventory(root, OPERATIONAL_BASE)
     changed = {
         "src/alphaforge/ibkr/paper_buy_runtime.py",
         "src/alphaforge/ibkr/paper_execution.py",
@@ -361,8 +363,34 @@ def reusable_inventory(root: Path, previous: Inventory) -> Inventory:
         or any(head[p][0] != "100644" for p in changed)
     ):
         raise ValueError("Unreviewed reusable Paper inventory delta")
-    if compact_digest(validate_integration(root, head)) != REUSABLE_DIGEST:
+    hashes = content_hashes(root, {p: v for p, v in head.items() if protected(p)})
+    if compact_digest(hashes) != REUSABLE_DIGEST:
         raise ValueError("Unreviewed reusable Paper source digest")
+    return head
+
+
+def operational_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    changes = {
+        "src/alphaforge/ibkr/paper_buy_runtime.py",
+        "src/alphaforge/ibkr/paper_sell.py",
+        "src/alphaforge/ibkr/paper_sell_runtime.py",
+        "src/alphaforge/ibkr/paper_execution.py",
+        "src/alphaforge/ibkr/paper_execution_register.py",
+        "src/alphaforge/ibkr/paper_operational.py",
+        "src/alphaforge/ibkr/paper_operational_history.py",
+        "src/alphaforge/ibkr/wire_transport.py",
+        "tools/ibkr_paper_operational.py",
+        "tools/verify_ibkr_supervised_lifecycle.py",
+    }
+    if (
+        not previous.keys() <= head.keys()
+        or {p for p in head if previous.get(p) != head[p]} != changes
+        or any(head[p][0] != "100644" for p in changes)
+    ):
+        raise ValueError("Unreviewed operational Paper inventory delta")
+    if compact_digest(validate_integration(root, head)) != OPERATIONAL_DIGEST:
+        raise ValueError("Unreviewed operational Paper source digest")
     return head
 
 
@@ -382,7 +410,10 @@ def main() -> None:
     git(ROOT, "merge-base", "--is-ancestor", CALLBACK_BASE, "HEAD")
     previous = postfill_inventory(ROOT, sell_v12_inventory(ROOT, v11))
     git(ROOT, "merge-base", "--is-ancestor", REUSABLE_BASE, "HEAD")
-    current = reusable_inventory(ROOT, callback_inventory(ROOT, previous))
+    git(ROOT, "merge-base", "--is-ancestor", OPERATIONAL_BASE, "HEAD")
+    current = operational_inventory(
+        ROOT, reusable_inventory(ROOT, callback_inventory(ROOT, previous))
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
