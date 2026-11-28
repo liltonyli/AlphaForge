@@ -11961,3 +11961,22 @@ tests passed with loopback enabled. Repository-wide Ruff lint and format,
 Git whitespace, protected inventory and Dashboard offline checks passed.
 Independent Astra High review returned GO after verifying historical digests
 and comparing the observer pins with the original audited Git blobs.
+
+### T0 observer refusal diagnostics
+
+The single-run CLI reports fixed categories on refusal. The first known refusal
+retains its phase, local query write receipt, dispatch context, actual and
+expected callback categories, and error-call shape. A subsequent cleanup fault
+is reported separately. An unrecognized callback becomes OTHER. The CLI never
+renders exception text, callback arguments or wire bytes in the diagnostic.
+A complete receipt describes the local write only. The categories cannot
+recover the cause of a previous run or prove remote receipt.
+
+Offline SDK 1052.1 and Synthetic Peer verification passed 180 observer,
+bootstrap and lease cases with OS and Python network denial. The suite covered
+normal paired dispatch, malformed protobuf, a four-argument error in the
+expected classic slot, partial writes, swallowed lifecycle refusal and
+secondary cleanup failures. The protected source guard retains the original
+PR #93 file pins at merge a78ee53 and admits the reviewed replacement bytes
+and modes of the observer and launcher only. Broker access was not authorized.
+Paper execution and operational enrollment remain NO-GO.

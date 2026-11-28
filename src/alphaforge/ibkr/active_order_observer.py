@@ -40,6 +40,50 @@ _CALLBACK_NAMES = {name: name for proto in _ALLOWED.values() for name in (proto,
 _CALLBACK_NAMES.update(connectAck="connectAck", connectionClosed="connectionClosed")
 
 
+# Only literal public codes can cross stderr, including failures from SDK and I/O helpers.
+_PUBLIC_CODES = frozenset(
+    """
+    observer_account_mismatch observer_before_request observer_broker_error
+    observer_callback_fields observer_callback_pair observer_connect_ack observer_consent_denied
+    observer_consent_expired observer_disabled observer_duplicate_conflict
+    observer_early_handshake observer_endpoint observer_fill_price_conflict
+    observer_filled_conflict observer_inactive_or_invalid observer_incomplete_close
+    observer_next_id_conflict observer_order_account_or_allocation observer_order_identity
+    observer_order_status_conflict observer_packet_correspondence observer_paper_account
+    observer_perm_conflict observer_perm_id observer_remaining observer_scope
+    observer_sdk_denied observer_sdk_payload observer_source_changed
+    observer_terminal_or_rejected_order observer_timeout observer_transport_fault
+    observer_unapproved_source observer_unexpected_callback observer_unexpected_close
+    observer_unexpected_packet observer_unpaired_order observer_wire_extra observer_wire_frame
+    bootstrap_message_type bootstrap_missing_field bootstrap_representation_conflict
+    bootstrap_unknown_fields incompatible_bootstrap_signature incompatible_bootstrap_type
+    incompatible_bootstrap_wrapper invalid_integer invalid_number negative_zero
+    operator_approval_expired operator_approval_missing operator_input_bound
+    lease_directory_changed lease_inode_changed lease_not_owned unsafe_lease_directory
+    unsafe_lease_file probe_socket_reuse isolated_mac_required python_version protobuf_version
+    sdk_already_imported sdk_import_origin sdk_runtime_version sdk_setup_hash sdk_source_bound
+    sdk_source_count sdk_source_hash sdk_source_path sdk_stage_integrity incompatible_sdk_client
+    incompatible_sdk_signature invalid_sdk_deadline outbound_bound outbound_deadline_or_clock
+    outbound_message_denied outbound_operation_denied sdk_dispatch_incomplete
+    sdk_handshake_not_started sdk_method_forbidden sdk_operation_denied sdk_process_changed
+    sdk_unexpected_connection unsupported_offline_server_version wire_api_hello_denied
+    wire_buffer_bound wire_clock_invalid wire_connect_incomplete wire_connect_reuse
+    wire_connect_signature wire_connection_reuse wire_deadline wire_decode_overlap
+    wire_dispatch_during_decode wire_endpoint_conflict wire_evidence_bound wire_frame_length
+    wire_handshake_shape wire_lifecycle_evidence_failed wire_message_id wire_no_connection
+    wire_no_negotiation wire_not_connected wire_overlapping_write wire_packet_source
+    wire_queue_closed wire_queue_session_fault wire_read_shape wire_sdk_types wire_sdk_version
+    wire_server_version wire_short_write_failure wire_socket_not_fenced wire_unapproved_packet
+""".split()
+)
+
+
+def public_refusal_code(exc: ObservationError) -> str | None:
+    if len(exc.args) == 1 and type(exc.args[0]) is str and exc.args[0] in _PUBLIC_CODES:
+        return exc.args[0]
+    return None
+
+
 class ObserverRefusal(ObservationError):
     """A fixed code and a snapshot of categories taken before SDK or cleanup unwinding."""
 
@@ -69,6 +113,11 @@ class ObserverRefusal(ObservationError):
         decoding = bool(b and b._decoding)
         expected = _CALLBACK_NAMES.get(events.expected[0], "OTHER") if events.expected else "NONE"
         name = _CALLBACK_NAMES.get(actual, "OTHER") if actual is not None else "NONE"
+        dispatch = "ACTIVE" if decoding else "OUTSIDE"
+        if wire_pair:
+            # _record validates the already matched pair after the decoder has returned.
+            expected = name
+            dispatch = "VERIFIED_PAIR"
         shape = "NONE"
         if name == "error":
             shape = {4: "FOUR", 5: "FIVE"}.get(arity, "OTHER")
@@ -82,7 +131,7 @@ class ObserverRefusal(ObservationError):
             origin = "UNATTRIBUTED"
         self.detail = (
             f"phase={phase} query={query} origin={origin} "
-            f"decode={'ACTIVE' if decoding else 'OUTSIDE'} actual={name} "
+            f"decode={dispatch} actual={name} "
             f"expected={expected} error_shape={shape}"
         )
         self.cleanup_failed = False
@@ -196,6 +245,8 @@ class _Callbacks:
             )
         if cleanup or (b and b.closing):
             self.first_refusal.cleanup_failed = True
+        if b is not None:
+            b.fail(code)
         return self.first_refusal
 
     @property
@@ -214,9 +265,13 @@ class _Callbacks:
 
     def __getattr__(self, name):
         def receive(*args):
-            if not self.expected or self.expected[0] != name or not self.boundary._decoding:
-                self.refusal("observer_unexpected_callback", actual=name, arity=len(args))
-                self.boundary._deny("observer_unexpected_callback")
+            if (
+                not self.expected
+                or self.expected[0] != name
+                or not self.boundary._decoding
+                or (name == "error" and len(args) != 5)
+            ):
+                raise self.refusal("observer_unexpected_callback", actual=name, arity=len(args))
             self.expected = self.expected[1:]
             self.calls.append(args)
 
@@ -254,7 +309,13 @@ class _Callbacks:
             for key in rest:
                 actual = getattr(actual, key)
             require(type(actual) is type(value) and actual == value, "observer_callback_fields")
-        self._record(code, args, payload, message)
+        try:
+            self._record(code, args, payload, message)
+        except ObservationError as exc:
+            reason = public_refusal_code(exc)
+            if reason is None:
+                raise
+            raise self.refusal(reason, actual=classic, arity=len(args), wire_pair=True) from None
         self.last_packet = packet
 
     def _record(self, code, args, payload, message):
@@ -267,10 +328,10 @@ class _Callbacks:
             require(self.next_id in {None, value}, "observer_next_id_conflict")
             self.next_id = value
         elif code == 204:
-            if not (args[0] == -1 and args[2] in {2104, 2106, 2158} and not args[4]):
-                raise self.refusal(
-                    "observer_broker_error", actual="error", arity=len(args), wire_pair=True
-                )
+            require(
+                args[0] == -1 and args[2] in {2104, 2106, 2158} and not args[4],
+                "observer_broker_error",
+            )
         elif code == 253:
             require(self.orders.keys() == self.statuses.keys(), "observer_unpaired_order")
             self.end = True
@@ -424,6 +485,7 @@ def _observe(
     try:
         deadline = monotonic_ns() + timeout_ns
         b = _Boundary(sdk, events, lease, config=scope, activation=activation, deadline_ns=deadline)
+        runtime_failed = False
         try:
             check_stop()
             b.invoke("startApi")
@@ -449,16 +511,26 @@ def _observe(
                     b.invoke(QUERY)
                 else:
                     sleep(0.001)
+        except Exception as exc:
+            runtime_failed = True
+            # Preserve a known primary refusal even if physical cleanup also fails.
+            code = public_refusal_code(exc) if isinstance(exc, ObservationError) else None
+            if events.first_refusal is None and code is not None:
+                events.refusal(code)
+            raise
         finally:
-            previous_faults = b.problems.copy() if events.first_refusal is not None else None
+            previous_faults = b.problems.copy() if runtime_failed or events.first_refusal else None
             try:
                 b.close()
             except Exception:
                 raise events.refusal("observer_incomplete_close", cleanup=True) from None
             if previous_faults is not None and (
-                b.problems - previous_faults or not b.closed or (b.reader and not b.reader_joined)
+                b.problems - previous_faults
+                or not b.closed
+                or (b.reader and not b.reader_joined)
+                or (b.connection and not events.closed)
             ):
-                events.first_refusal.cleanup_failed = True
+                raise events.refusal("observer_incomplete_close", cleanup=True) from None
         if events.first_refusal is not None:
             raise events.first_refusal
         check_stop()

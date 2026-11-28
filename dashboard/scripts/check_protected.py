@@ -46,11 +46,11 @@ REFUSAL_BASE = "a78ee5347a722885457e0d7f07dcbecda7c4dbf2"
 REFUSAL_FILES = {
     "src/alphaforge/ibkr/active_order_observer.py": (
         "100644",
-        "deab74abe2311a88e3b327bbfb1d57eed0297becbdf633a07b60f97bde927317",
+        "4259083ce9d8963614952291f9f6ff7fb16653f59af40d047f14f0576eb278d0",
     ),
     "tools/ibkr_active_orders_once.py": (
         "100644",
-        "d7b26687c1a3223ce173ad125680449b5f54f45b1e40dc295457b475731dec00",
+        "41be99712fa6842c2403ed5209116a519ccb5bf955be9c7714f7bc705bbfe0c1",
     ),
 }
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
