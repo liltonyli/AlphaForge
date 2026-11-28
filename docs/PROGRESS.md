@@ -11873,3 +11873,91 @@ Built from #91 merge fa0aca7086e7108b94935412e561204fdc3ec1c6 in an independent 
 Separate Astra High review approved the offline PR and conditional future one-share Paper Functional Acceptance on 181e933c4df08de7b8750c3ecc0ee356835d4a57. Its independent 22-case socket-denied SDK run passed with one Python forkpty warning. The protected inventory guard verified 177 files against the new fixed digest and all preceding baselines. The [operational guide and audit disposition](IBKR_PAPER_OPERATIONAL_V11.md) describe the per-order approvals, financial limits, failure handling and residual Single-Mac risks. Development performed no production enrollment, connection or order.
 
 The final development regression on the reviewed code passed 509 tests in 278.23 seconds with 41 warnings in the macOS fork/PTY and dependency test paths. Eleven suites covered operational and reusable execution, sell post-fill, native callbacks, wire, recovery, first BUY and presend history under OS network denial and the Python socket audit hook. Ruff lint, formatting and the Git whitespace check passed.
+
+## 2026-11-27 — One-shot non-binding Paper active order observation
+
+Baseline `c712224ccb2f5717526861909b44f45985585dff`. The isolated foreground
+entry is `tools/ibkr_active_orders_once.py`. With no arguments it describes the
+disabled transport and the protected source fingerprint. A future invocation
+requires separate Owner authorization, the audited fingerprint, an explicit
+nonzero client ID, an exact Paper account entered on the controlling terminal,
+a confirmed Paper TWS login on 127.0.0.1 port 7497 and fresh scope-bound consent.
+The observer can enforce its own outgoing allowlist with the native Read-Only
+API setting off. Paper identity relies on the Owner's inspection and the exact
+singleton managedAccounts reply. The endpoint alone cannot authenticate TWS.
+
+The pinned 1052.1 EClient documents that reqAllOpenOrders takes no arguments,
+returns visible orders across clients and TWS, and establishes no association.
+The SDK returns openOrder(orderId, contract, order, orderState), orderStatus
+(including clientId and permId), and openOrderEnd() without a request ID.
+The existing SDK negotiation, FramedConnection, reader, queue, decoder,
+write receipts and local client lease are reused. Server versions 219–226
+and canonical protobuf callbacks are supported. The ordered bytes permitted
+are the API hello for v100..226, 271 with only the approved client ID, then
+one 216 with an empty body. Local disconnect emits no frame. Only the three
+informational farm notices 2104, 2106 and 2158 for ID −1 are accepted.
+SIGINT, SIGTERM, SIGHUP, time limits, source or identity failures, ambiguous
+identity, unknown messages, incomplete pairs, conflicting duplicates, missing
+end and acquired residual ingress reject completion. There is no retry.
+
+The count includes unique positive permanent IDs with matching account,
+client/order ID, active state, parent and exact quantities. Snapshots lacking
+the required protobuf field presence, a paired status or unambiguous order IDs
+can be refused, including manual orders and other-client activity. Identical
+duplicates can arrive in either order. The API provides no causal request ID.
+A successful end bounds one locally observed reply. Manual orders, other clients
+and accounts, and changes around the snapshot limit coverage. Zero reports
+`OBSERVED_ACTIVE_ORDERS = 0` and `ACCOUNT_WIDE_ORDER_COVERAGE = UNVERIFIED`.
+Admission still requires independent account, position, funds, historical
+obligation and external-client checks. The result is an in-memory count and
+scope limitations. No register, enrollment, journal or reservation is opened.
+The protected source inventory includes new files. Existing source approvals
+are never migrated to this checkout.
+
+Verification used the existing isolated Python 3.12.16, SDK 1052.1 with its
+235-file manifest, protobuf 7.36.2, synthetic FakeSocket, macOS deny-network
+sandbox and a Python socket audit denial. The focused observer and selected
+existing boundary regressions produced 240 passes and 11 fixture-specific
+skips. All 20 legacy-deactivation cases passed under their dedicated verifier,
+including those 11. Ruff checks covered changed Python files. Real broker
+connection remains unauthorized. Paper execution and operational enrollment
+remain NO-GO.
+
+Independent Astra High review of `0bad355` ran all 53 focused cases and found
+three gaps. A nonempty read racing close could exceed the 2048-record trace
+budget without latching its failure. Explicit completion, rejection, fill
+and allocation fields could contradict the active order projection. A first
+SIGTERM during cleanup could interrupt descriptor closure and reader join.
+
+The observer now latches receive failures through shutdown, allows bounded
+in-flight reads to finish, and validates explicit order completion, rejection,
+allocation and fill evidence. The foreground signal handler records Stop during
+wire I/O and teardown. The observer checks Stop before physical operations,
+while waiting and after close. Terminal waits remain interruptible. Regressions
+cover the actual trace limit and a first SIGTERM inside local disconnect.
+Post-fix focused and selected boundary regressions passed 242 cases under
+the same offline verifier. The dedicated 20-case legacy suite passed separately.
+
+Re-review of `a03398e` passed all 64 focused cases and six independent
+counterexamples. A seventh counterexample delivered SIGTERM while the CLI
+restored its signal handlers and observed publication despite Stop. The final
+normal-exit check now follows restoration of every handler. The new end-to-end
+case requires clean closure and no output. The updated focused and selected
+regression run passed 243 cases under OS and Python network denial.
+
+### PR #93 protected inventory verification
+
+CI #183's Dashboard failure reproduced at `473adf1`. The operational
+inventory now verifies the 177 protected files at PR #92 merge `c712224`
+against the existing operational changes, modes and SHA-256 digest.
+The observer layer admits exactly two additions, each pinned to its
+reviewed SHA-256 and mode `100644`, and checks the resulting 179 files
+and historical audit records against HEAD, the index and the worktree.
+
+The focused suite passed 55 cases, including the original CI failure
+and negative tests for content, mode, deletion, extra source, historical
+evidence and index-only or worktree-only changes. All 154 Dashboard backend
+tests passed with loopback enabled. Repository-wide Ruff lint and format,
+Git whitespace, protected inventory and Dashboard offline checks passed.
+Independent Astra High review returned GO after verifying historical digests
+and comparing the observer pins with the original audited Git blobs.

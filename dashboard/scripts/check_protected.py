@@ -31,6 +31,17 @@ REUSABLE_BASE = "bd426810eb32540c80368fc09a4f0c817822c1aa"
 REUSABLE_DIGEST = "6ad026b838f05fe9a2bdc4233fa9f7f3d66259c6427b3968c20ecc3d936cf985"
 OPERATIONAL_BASE = "fa0aca7086e7108b94935412e561204fdc3ec1c6"
 OPERATIONAL_DIGEST = "e54c0b229e8bff77239599196f35dd71467d8fbcc8d780423a11d83f5ffc0cd1"
+OBSERVER_BASE = "c712224ccb2f5717526861909b44f45985585dff"
+OBSERVER_FILES = {
+    "src/alphaforge/ibkr/active_order_observer.py": (
+        "100644",
+        "9428cee81ca782ac271e8c8b60361c685c769c63d56eed912da36ffe10101a4b",
+    ),
+    "tools/ibkr_active_orders_once.py": (
+        "100644",
+        "59d3027ce25688a2ca917c2cf828421a881888fc226297209c62e3f0c5ab8485",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -370,7 +381,7 @@ def reusable_inventory(root: Path, previous: Inventory) -> Inventory:
 
 
 def operational_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+    head = git_inventory(root, OBSERVER_BASE)
     changes = {
         "src/alphaforge/ibkr/paper_buy_runtime.py",
         "src/alphaforge/ibkr/paper_sell.py",
@@ -389,9 +400,22 @@ def operational_inventory(root: Path, previous: Inventory) -> Inventory:
         or any(head[p][0] != "100644" for p in changes)
     ):
         raise ValueError("Unreviewed operational Paper inventory delta")
-    if compact_digest(validate_integration(root, head)) != OPERATIONAL_DIGEST:
+    hashes = content_hashes(root, {p: v for p, v in head.items() if protected(p)})
+    if compact_digest(hashes) != OPERATIONAL_DIGEST:
         raise ValueError("Unreviewed operational Paper source digest")
     return head
+
+
+def observer_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    additions = {p: entry for p, entry in head.items() if p not in previous}
+    if additions.keys() != OBSERVER_FILES.keys():
+        raise ValueError("Unreviewed observer inventory delta")
+    expected = previous | additions
+    hashes = validate_integration(root, expected)
+    reviewed = {p: (mode, hashes[p]) for p, (mode, _) in additions.items()}
+    compare(OBSERVER_FILES, reviewed, "Observer")
+    return expected
 
 
 def main() -> None:
@@ -411,9 +435,11 @@ def main() -> None:
     previous = postfill_inventory(ROOT, sell_v12_inventory(ROOT, v11))
     git(ROOT, "merge-base", "--is-ancestor", REUSABLE_BASE, "HEAD")
     git(ROOT, "merge-base", "--is-ancestor", OPERATIONAL_BASE, "HEAD")
-    current = operational_inventory(
+    git(ROOT, "merge-base", "--is-ancestor", OBSERVER_BASE, "HEAD")
+    operational = operational_inventory(
         ROOT, reusable_inventory(ROOT, callback_inventory(ROOT, previous))
     )
+    current = observer_inventory(ROOT, operational)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
