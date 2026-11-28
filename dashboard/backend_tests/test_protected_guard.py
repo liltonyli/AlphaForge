@@ -433,13 +433,24 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
         reviewed = guard.git_inventory(repo, "HEAD")
         revision = git(repo, "rev-parse", "HEAD").decode().strip()
         assert guard.refusal_inventory(repo, previous, pins) == reviewed
-        (repo / next(iter(pins))).write_text("Later synthetic revision")
+        observer = "src/alphaforge/ibkr/active_order_observer.py"
+        cleanup = b"# Synthetic cleanup revision\n"
+        (repo / observer).write_bytes(cleanup)
         git(repo, "commit", "-qam", "Synthetic later HEAD")
         assert guard.refusal_inventory(repo, previous, pins, historical_commit=revision) == reviewed
         with pytest.raises(ValueError, match="Refusal mismatch"):
             guard.refusal_inventory(
                 repo, previous, guard.OBSERVER_FILES, historical_commit=revision
             )
+        cleanup_pins = guard.CLEANUP_FILES.copy()
+        cleanup_pins[observer] = (cleanup_pins[observer][0], hashlib.sha256(cleanup).hexdigest())
+        assert guard.refusal_inventory(repo, reviewed, cleanup_pins) == guard.git_inventory(
+            repo, "HEAD"
+        )
+        (repo / "tools/ibkr_active_orders_once.py").write_text("# Unreviewed launcher revision\n")
+        git(repo, "commit", "-qam", "Synthetic out-of-scope change")
+        with pytest.raises(ValueError, match="Unreviewed refusal diagnostic inventory delta"):
+            guard.refusal_inventory(repo, reviewed, cleanup_pins)
         return
     name = next(iter(pins))
     path = repo / name

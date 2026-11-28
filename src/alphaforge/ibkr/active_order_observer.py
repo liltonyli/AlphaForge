@@ -12,7 +12,7 @@ from alphaforge.ibkr.bootstrap import PAIRS, ProtobufEvidence, bootstrap_fields,
 from alphaforge.ibkr.live_quote_probe import Endpoint
 from alphaforge.ibkr.observations import ObservationError, integer, number, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
-from alphaforge.ibkr.wire import SDKBindings, _WireBoundary
+from alphaforge.ibkr.wire import SDKBindings, _bound, _WireBoundary
 from alphaforge.ibkr.wire_transport import FramedConnection, Packet
 
 QUERY = "reqAllOpenOrders"
@@ -174,14 +174,24 @@ class _Connection(FramedConnection):
     def recvMsg(self) -> bytes:
         try:
             return super().recvMsg()
-        except BaseException:
+        except BaseException as exc:
             # EReader can swallow exceptions. Latch failures even when a recv
             # racing local shutdown exceeds the framing or trace budget.
-            self.owner.fail("observer_receive_failed")
+            if not self.owner.reported_cleanup_exception(exc):
+                self.owner.fail("observer_receive_failed")
             raise
 
     def stop_reading(self) -> None:
         self._connected = False
+
+    def disconnect(self) -> None:
+        try:
+            super().disconnect()
+        except Exception as exc:
+            # Keep the original exception type for the SDK. The physical failure
+            # was recorded by the transport before it propagated here.
+            self.owner.note_cleanup_exception(exc)
+            raise
 
     def sendMsg(self, packet: bytes) -> int:
         b = self.owner
@@ -272,21 +282,13 @@ class _Callbacks:
             self.first_refusal.cleanup_failed = True
         if b is not None:
             b.fail(code)
+            b.note_cleanup_exception(self.first_refusal)
         return self.first_refusal
 
-    def cleanup_refusal(self, previous_faults, *, residual=False, close_raised=False):
-        # Sample only after the close attempt. During connectionClosed() the reader
-        # join and the independent socket fence can still be outstanding.
+    def cleanup_refusal(self, *, residual=False):
+        # Attempt failures remain diagnostic facts even after a successful fence.
         b = self.boundary
-        new_faults = b.problems - previous_faults
-        refusal = self.refusal("observer_incomplete_close", cleanup=True)
-        reasons = refusal.cleanup_reasons
-        reasons.update(_CLEANUP_FAULTS.get(fault, "OTHER") for fault in new_faults)
-        # Pending ingress is latched by close(), but does not itself raise.
-        if close_raised and not new_faults.intersection(
-            {"wire_socket_close_failed", "wire_reader_not_joined", "observer_unexpected_close"}
-        ):
-            reasons.add("OTHER")
+        reasons = b.cleanup_reasons.copy()
         if residual or b.queue.pending() or (b.connection and b.connection.has_buffered_bytes):
             reasons.add("RESIDUAL_INGRESS")
         if b.connection and not b.connection.fenced:
@@ -295,8 +297,8 @@ class _Callbacks:
             reasons.add("READER")
         if b.connection and not self.closed:
             reasons.add("CLOSE_CALLBACK")
-        if not reasons:
-            reasons.add("OTHER")
+        refusal = self.refusal("observer_incomplete_close", cleanup=True)
+        refusal.cleanup_reasons.update(reasons or {"OTHER"})
         return refusal
 
     @property
@@ -469,6 +471,8 @@ class _Boundary(_WireBoundary):
             clock=monotonic_ns,
         )
         self.events = events
+        self.cleanup_reasons: set[str] = set()
+        self._cleanup_causes: list[Exception] | None = None
         events.boundary = self
         request_type = (
             inspect.signature(sdk.client.startApiProtoBuf)
@@ -483,6 +487,56 @@ class _Boundary(_WireBoundary):
             QUERY: bytes.fromhex("00000004 000000d8"),
         }
 
+    def fail(self, code: str) -> None:
+        super().fail(code)
+        if self.closing and code != "observer_incomplete_close":
+            # The aggregate refusal is emitted after the individual failures.
+            self.cleanup_reasons.add(_CLEANUP_FAULTS.get(code, "OTHER"))
+
+    def note_cleanup_exception(self, exc: Exception) -> None:
+        causes = self._cleanup_causes
+        if causes is not None:
+            causes.append(exc)
+
+    def reported_cleanup_exception(self, exc: BaseException) -> bool:
+        # Only the same propagated exception has already been attributed. A new
+        # SDK exception from the same disconnect call is an independent OTHER.
+        causes = self._cleanup_causes
+        return causes is not None and any(exc is cause for cause in causes)
+
+    def _join_reader(self, timeout: float, *, only_if_alive: bool = False) -> bool:
+        try:
+            if only_if_alive and not self.reader.is_alive():
+                return True
+            self.reader.join(timeout=timeout)
+            if not self.reader.is_alive():
+                return True
+        except Exception:
+            pass
+        self.fail("wire_reader_not_joined")
+        return False
+
+    def _fence_and_join(self) -> None:
+        try:
+            if self.connection is not None and not self.connection.fenced:
+                self.connection.disconnect()
+        except Exception:
+            self.fail("wire_socket_close_failed")
+        finally:
+            if self.reader is not None:
+                self.reader_joined = self._join_reader(0.2)
+            if self.queue.pending() or (self.connection and self.connection.has_buffered_bytes):
+                self.fail("wire_pending_ingress_at_close")
+
+    def can_release_lease(self) -> bool:
+        if self.connection is not None and not self.connection.fenced:
+            return False
+        try:
+            return self.reader is None or not self.reader.is_alive()
+        except Exception:
+            self.cleanup_reasons.add("READER")
+            raise self.events.cleanup_refusal() from None
+
     def close(self) -> None:
         self.closing = True
         try:
@@ -490,10 +544,20 @@ class _Boundary(_WireBoundary):
                 # Let bounded recv return before closing its descriptor. A chunk
                 # already acquired must still enter the trace or latch a fault.
                 self.connection.stop_reading()
-            if self.reader is not None and self.reader.is_alive():
-                self.reader.join(timeout=0.10)
+            if self.reader is not None:
+                self._join_reader(0.10, only_if_alive=True)
         finally:
-            super().close()
+            self._closed = True
+            self.queue.wake()
+            self._active = "disconnect"
+            try:
+                _bound(self.sdk.client.disconnect)(self._client)
+            except Exception as exc:
+                if not self.reported_cleanup_exception(exc):
+                    self.cleanup_reasons.add("OTHER")
+            finally:
+                self._active = None
+                self._fence_and_join()
 
     def _connection_factory(self, host, port):
         require(
@@ -575,38 +639,40 @@ def _observe(
             raise
         finally:
             check_failed_run = runtime_failed or events.first_refusal is not None
-            previous_faults = b.problems.copy()
+            b._cleanup_causes = []
             try:
                 b.close()
-            except Exception:
-                raise events.cleanup_refusal(previous_faults, close_raised=True) from None
+            except Exception as exc:
+                if not b.reported_cleanup_exception(exc):
+                    b.cleanup_reasons.add("OTHER")
+                raise events.cleanup_refusal() from None
+            finally:
+                b._cleanup_causes = None
             if check_failed_run and (
-                b.problems - previous_faults
+                b.cleanup_reasons
                 or not b.closed
                 or (b.reader and not b.reader_joined)
                 or (b.connection and not events.closed)
             ):
-                raise events.cleanup_refusal(previous_faults) from None
+                raise events.cleanup_refusal() from None
         if events.first_refusal is not None:
             if events.first_refusal.cleanup_failed:
-                raise events.cleanup_refusal(previous_faults)
+                raise events.cleanup_refusal()
             raise events.first_refusal
         check_stop()
         ingress_accounted = consumed == sum(
             len(r.data) for r in b.trace.records if r.direction == "inbound"
         )
         if not (
-            not b.violated
+            not b.cleanup_reasons
+            and not b.violated
             and b.closed
             and b.reader_joined
             and events.closed
             and tuple(b.connection.writes) == ("api_hello", "startApi", QUERY)
             and ingress_accounted
         ):
-            raise events.cleanup_refusal(
-                previous_faults,
-                residual=not ingress_accounted,
-            )
+            raise events.cleanup_refusal(residual=not ingress_accounted)
         return {
             "OBSERVED_ACTIVE_ORDERS": len(events.orders),
             "ACCOUNT_WIDE_ORDER_COVERAGE": "UNVERIFIED",
@@ -620,10 +686,7 @@ def _observe(
     finally:
         # Keep the process-local lease on an unconfirmed descriptor/worker fence.
         # The one-shot process exits on this fault. There is no reuse or reconnect.
-        if b is None or (
-            (b.connection is None or b.connection.fenced)
-            and (b.reader is None or not b.reader.is_alive())
-        ):
+        if b is None or b.can_release_lease():
             try:
                 lease.close()
             except Exception:

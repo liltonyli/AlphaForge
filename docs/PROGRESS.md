@@ -11996,3 +11996,29 @@ partial ingress produced NOT_CONNECTED plus RESIDUAL_INGRESS. Independently
 failing the socket fence produced NOT_CONNECTED plus CLOSE_CALLBACK and
 SOCKET_FENCE, and retained the client lease. These are synthetic results.
 The cause of the earlier Paper refusal remains unknown.
+
+### T0 observer cleanup attribution
+
+Five synthetic cases failed at `5263a85`. A repeated physical close failure
+lost SOCKET_FENCE after the independent fence succeeded. A raised first reader
+join became OTHER, and a timed-out first join disappeared after the final join.
+An independent SDK disconnect exception lost OTHER alongside a reader timeout
+or when the SDK translated a physical close exception.
+
+The observer now records each failed stage as it happens. Final socket,
+reader, callback and ingress checks supplement those facts. An exception that
+propagates from a classified operation keeps its original type. The three
+required cases retain the first NOT_CONNECTED refusal, with zero query writes
+and no published count. Their complete cleanup categories are respectively
+CLOSE_CALLBACK,RESIDUAL_INGRESS,SOCKET_FENCE, then READER, then OTHER,READER.
+The stuck reader retains its lease. The two confirmed fences release theirs.
+A separate case checks that failure to confirm reader exit at lease release
+also retains the lease and the existing refusal and cleanup categories.
+
+With SDK 1052.1, Synthetic Peer and macOS and Python network denial, all
+94 observer cases, four prior independent counterexamples and 131 bootstrap,
+lease, wire and I/O ordering regressions passed. All 62 protected guard tests
+passed. The new inventory layer pins only the observer after checking the
+original category pins at `5263a85`. Independent re-review is pending.
+Real broker connection remains unauthorized. Paper execution and operational
+enrollment remain NO-GO.
