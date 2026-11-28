@@ -398,3 +398,57 @@ def test_observer_checks_uncommitted_layers(observer_repo, layer):
         path.write_bytes(original)
     with pytest.raises(ValueError, match=rf"{layer} mismatch.*{name}"):
         guard.observer_inventory(repo, previous)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "historical_pin",
+        "head_content",
+        "head_mode",
+        "historical_evidence",
+        "extra",
+        "index",
+        "worktree",
+    ],
+)
+def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeypatch, fault):
+    repo, operational = observer_repo
+    checkpoint = git(repo, "rev-parse", "HEAD").decode().strip()
+    pins = {}
+    for name in guard.OBSERVER_FILES:
+        data = f"# Reviewed synthetic diagnostics: {name}\n".encode()
+        (repo / name).write_bytes(data)
+        pins[name] = ("100644", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(guard, "REFUSAL_FILES", pins)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Synthetic refusal diagnostics")
+    if fault == "historical_pin":
+        monkeypatch.setattr(guard, "OBSERVER_FILES", pins)
+        with pytest.raises(ValueError, match="Observer mismatch"):
+            guard.observer_inventory(repo, operational, historical_commit=checkpoint)
+        return
+    previous = guard.observer_inventory(repo, operational, historical_commit=checkpoint)
+    if fault == "none":
+        assert guard.refusal_inventory(repo, previous) == guard.git_inventory(repo, "HEAD")
+        return
+    name = next(iter(pins))
+    path = repo / name
+    if fault == "head_mode":
+        path.chmod(0o755)
+        git(repo, "update-index", "--chmod=+x", name)
+    elif fault == "historical_evidence":
+        (repo / guard.BEFORE).write_text("changed")
+    elif fault == "extra":
+        (repo / "tools/extra.py").touch()
+    else:
+        path.write_bytes(b"changed")
+    if fault != "worktree":
+        git(repo, "add", ".")
+        if fault == "index":
+            git(repo, "restore", "--source=HEAD", "--worktree", name)
+        else:
+            git(repo, "commit", "-qm", "Unreviewed synthetic change")
+    with pytest.raises(ValueError, match="mismatch|Unreviewed refusal"):
+        guard.refusal_inventory(repo, previous)

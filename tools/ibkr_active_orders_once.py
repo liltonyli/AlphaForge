@@ -13,10 +13,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from alphaforge.ibkr.activation_io import OperatorTerminal  # noqa: E402
-from alphaforge.ibkr.active_order_observer import ObserverScope, _observe  # noqa: E402
+from alphaforge.ibkr.active_order_observer import (  # noqa: E402
+    ObserverRefusal,
+    ObserverScope,
+    _observe,
+    public_refusal_code,
+)
 from alphaforge.ibkr.live_quote_probe import _ProbeActivation, digest, source_digest  # noqa: E402
 from alphaforge.ibkr.observations import ObservationError, require  # noqa: E402
 from alphaforge.ibkr.sdk_source import stage_sdk  # noqa: E402
+
+
+def _refusal_message(exc):
+    code = public_refusal_code(exc)
+    if code is None:
+        return "Observation stopped before completion."
+    message = f"Observation refused ({code})."
+    if type(exc) is ObserverRefusal:
+        cleanup = "FAILED" if exc.cleanup_failed else "NO_FAILURE_REPORTED"
+        message += f" {exc.detail} cleanup={cleanup}"
+    return message
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Observation stopped before completion.\n")
 
 
 class _Stop:
@@ -60,7 +81,7 @@ def _foreground():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--observe-once", action="store_true")
     parser.add_argument("--approved-source-sha256")
     parser.add_argument("--client-id", type=int)
@@ -108,6 +129,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except ObservationError as exc:
-        sys.exit(f"Observation refused ({exc}).")
+        sys.exit(_refusal_message(exc))
     except (Exception, KeyboardInterrupt):
         sys.exit("Observation stopped before completion.")

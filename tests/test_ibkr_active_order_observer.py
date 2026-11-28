@@ -133,6 +133,286 @@ def test_exact_empty(rig):
     assert rig.peer.closed and rig.peer.endpoint == ("127.0.0.1", 7497)
 
 
+def test_all_six_native_callback_pairs_preserve_success(rig):
+    rig.boot = (
+        account()
+        + frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=2106, errorMsg="synthetic")
+        + frame(209, "NextValidId", orderId=41)
+    )
+    rig.body = status() + order() + rig.end
+    result = rig.run()
+    assert result["OBSERVED_ACTIVE_ORDERS"] == 1
+    assert set(result) == {
+        "OBSERVED_ACTIVE_ORDERS",
+        "ACCOUNT_WIDE_ORDER_COVERAGE",
+        "coverage_limits",
+    }
+    assert [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
+    assert rig.peer.closed
+
+
+@pytest.mark.parametrize(
+    ("failure", "phase", "query", "origin", "decode", "actual", "expected", "shape", "frames"),
+    [
+        (
+            "connect",
+            "HANDSHAKE",
+            "NOT_STARTED",
+            "SDK_LOCAL_ERROR",
+            "OUTSIDE",
+            "error",
+            "NONE",
+            "FOUR",
+            [],
+        ),
+        (
+            "bad_boot",
+            "BEFORE_QUERY",
+            "NOT_STARTED",
+            "WIRE_DISPATCH",
+            "ACTIVE",
+            "error",
+            "nextValidIdProtoBuf",
+            "FOUR",
+            ["hello", 271],
+        ),
+        (
+            "partial",
+            "QUERY_SEND",
+            "UNCERTAIN",
+            "SDK_LOCAL_ERROR",
+            "OUTSIDE",
+            "error",
+            "NONE",
+            "FOUR",
+            ["hello", 271],
+        ),
+        (
+            "bad_body",
+            "AFTER_QUERY",
+            "COMPLETE",
+            "WIRE_DISPATCH",
+            "ACTIVE",
+            "error",
+            "openOrdersEndProtoBuf",
+            "FOUR",
+            ["hello", 271, 216],
+        ),
+        (
+            "wire_error",
+            "BEFORE_QUERY",
+            "NOT_STARTED",
+            "WIRE_DISPATCH",
+            "VERIFIED_PAIR",
+            "error",
+            "error",
+            "FIVE",
+            ["hello", 271],
+        ),
+        (
+            "unknown",
+            "AFTER_QUERY",
+            "COMPLETE",
+            "WIRE_DISPATCH",
+            "ACTIVE",
+            "OTHER",
+            "openOrdersEndProtoBuf",
+            "NONE",
+            ["hello", 271, 216],
+        ),
+        (
+            "reordered",
+            "AFTER_QUERY",
+            "COMPLETE",
+            "WIRE_DISPATCH",
+            "ACTIVE",
+            "openOrderEnd",
+            "openOrdersEndProtoBuf",
+            "NONE",
+            ["hello", 271, 216],
+        ),
+        (
+            "close",
+            "CLEANUP",
+            "COMPLETE",
+            "UNATTRIBUTED",
+            "OUTSIDE",
+            "NONE",
+            "NONE",
+            "NONE",
+            ["hello", 271, 216],
+        ),
+    ],
+)
+def test_public_refusal(
+    rig, monkeypatch, capsys, failure, phase, query, origin, decode, actual, expected, shape, frames
+):
+    private = "PRIVATE_" + ACCOUNT
+
+    def fail(*args):
+        raise OSError(private)
+
+    code = "observer_unexpected_callback"
+    if failure == "connect":
+        monkeypatch.setattr(rig.peer, "connect", fail)
+    elif failure in {"bad_boot", "bad_body"}:
+        boot = failure == "bad_boot"
+        malformed = (209 if boot else 253).to_bytes(4, "big") + b"\x80"
+        setattr(rig, "boot" if boot else "body", FakeSocket.framed(malformed))
+    elif failure == "partial":
+        send = rig.peer.send
+
+        def partial(packet):
+            if len(rig.peer.frames) == 2:
+                if rig.peer.received:
+                    fail()
+                return send(packet[:1])
+            return send(packet)
+
+        monkeypatch.setattr(rig.peer, "send", partial)
+    elif failure == "wire_error":
+        rig.boot += frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=999, errorMsg=private)
+        code = "observer_broker_error"
+    elif failure == "close":
+        close = rig.peer.close
+
+        def fail_after_close():
+            close()
+            fail()
+
+        monkeypatch.setattr(rig.peer, "close", fail_after_close)
+        code = "observer_incomplete_close"
+    else:
+
+        def wrong(decoder, payload):
+            name = private if failure == "unknown" else "openOrderEnd"
+            getattr(decoder.wrapper, name)(private)
+
+        monkeypatch.setattr(rig.sdk.decoder, "processOpenOrdersEndMsgProtoBuf", wrong)
+
+    with pytest.raises(ao.ObserverRefusal) as refused:
+        rig.run()
+    cleanup = "FAILED" if failure == "close" else "NO_FAILURE_REPORTED"
+    assert launcher()._refusal_message(refused.value) == (
+        f"Observation refused ({code}). phase={phase} query={query} origin={origin} "
+        f"decode={decode} actual={actual} expected={expected} error_shape={shape} cleanup={cleanup}"
+    )
+    assert capsys.readouterr() == ("", "")
+    assert [code for code, _ in rig.peer.frames] == frames and rig.peer.closed
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_cleanup_failure_preserves_first_callback_evidence(rig, monkeypatch, raises):
+    rig.body = FakeSocket.framed((253).to_bytes(4, "big") + b"\x80")
+    close = ao._Boundary.close
+
+    def failed_cleanup(boundary):
+        close(boundary)
+        if raises:
+            raise RuntimeError(ACCOUNT)
+        boundary.fail("wire_pending_ingress_at_close")
+
+    monkeypatch.setattr(ao._Boundary, "close", failed_cleanup)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    assert launcher()._refusal_message(exc.value) == (
+        "Observation refused (observer_unexpected_callback). phase=AFTER_QUERY query=COMPLETE "
+        "origin=WIRE_DISPATCH decode=ACTIVE actual=error expected=openOrdersEndProtoBuf "
+        "error_shape=FOUR cleanup=FAILED"
+    )
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
+
+
+def test_four_argument_error_in_expected_classic_slot_is_refused(rig, monkeypatch):
+    from ibapi.protobuf.ErrorMessage_pb2 import ErrorMessage
+
+    def wrong(decoder, payload):
+        decoder.wrapper.errorProtoBuf(ErrorMessage.FromString(payload))
+        decoder.wrapper.error(-1, 1, 2104, ACCOUNT)
+
+    monkeypatch.setattr(rig.sdk.decoder, "processErrorMsgProtoBuf", wrong)
+    rig.boot += frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=2104, errorMsg=ACCOUNT)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    assert launcher()._refusal_message(exc.value) == (
+        "Observation refused (observer_unexpected_callback). phase=BEFORE_QUERY query=NOT_STARTED "
+        "origin=WIRE_DISPATCH decode=ACTIVE actual=error expected=error error_shape=FOUR "
+        "cleanup=NO_FAILURE_REPORTED"
+    )
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+def test_swallowed_duplicate_ack_fences_query(rig, monkeypatch):
+    ack = ao._Callbacks.connectAck
+
+    def duplicate(events):
+        ack(events)
+        with pytest.raises(ao.ObserverRefusal):
+            ack(events)
+
+    monkeypatch.setattr(ao._Callbacks, "connectAck", duplicate)
+    with pytest.raises(ao.ObserverRefusal, match="observer_connect_ack"):
+        rig.run()
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_secondary_cleanup_preserves_account_refusal(rig, monkeypatch, raises):
+    rig.boot = account("DU999")
+    if raises:
+        close = ao._Boundary.close
+
+        def fail_close(boundary):
+            close(boundary)
+            raise RuntimeError(ACCOUNT)
+
+        monkeypatch.setattr(ao._Boundary, "close", fail_close)
+    else:
+        rig.peer.fragment = 4096
+        rig.boot += b"\x00"
+    with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
+        rig.run()
+    message = launcher()._refusal_message(exc.value)
+    assert "phase=BEFORE_QUERY query=NOT_STARTED" in message and message.endswith("cleanup=FAILED")
+    assert "origin=WIRE_DISPATCH decode=VERIFIED_PAIR actual=managedAccounts" in message
+    assert ACCOUNT not in message and "DU999" not in message
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+def test_private_exception_and_cli_argument_are_redacted(capsys):
+    cli = launcher()
+    private = "observer_unexpected_callback " + ACCOUNT
+    assert (
+        cli._refusal_message(ao.ObservationError(private))
+        == "Observation stopped before completion."
+    )
+    with pytest.raises(SystemExit):
+        cli.main(["--client-id", private])
+    assert capsys.readouterr() == ("", "Observation stopped before completion.\n")
+
+
+def test_unknown_decoder_failure_with_residual_ingress_reports_cleanup(rig):
+    rig.peer.fragment = 4096
+    rig.body = status(filled="private-invalid-decimal") + b"\x00"
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    assert launcher()._refusal_message(exc.value) == (
+        "Observation refused (observer_incomplete_close). phase=CLEANUP query=COMPLETE "
+        "origin=UNATTRIBUTED decode=OUTSIDE actual=NONE expected=orderStatus error_shape=NONE "
+        "cleanup=FAILED"
+    )
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
+
+
+def test_primary_refusal_with_missing_close_callback(rig, monkeypatch):
+    rig.boot = account("DU999")
+    monkeypatch.setattr(ao._Callbacks, "connectionClosed", lambda self: None)
+    with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
+        rig.run()
+    assert launcher()._refusal_message(exc.value).endswith("cleanup=FAILED")
+    assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
 def test_reordered_exact_repeats_multiple_clients(rig):
     rig.boot = account() + account() + frame(209, "NextValidId", orderId=41)
     rig.body = (
