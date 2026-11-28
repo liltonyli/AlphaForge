@@ -332,7 +332,9 @@ def test_encoder_faults_latch(rig, monkeypatch, mistake):
     assert rig.peer.closed
 
 
-@pytest.mark.parametrize("outcome", ["approved", "refused", "wrong-source", "stop"])
+@pytest.mark.parametrize(
+    "outcome", ["approved", "refused", "wrong-source", "stop", "stop_restoring"]
+)
 def test_foreground_entry_with_fake_io(rig, monkeypatch, capsys, outcome):
     import signal
 
@@ -344,11 +346,26 @@ def test_foreground_entry_with_fake_io(rig, monkeypatch, capsys, outcome):
                 return ACCOUNT
             if outcome == "stop":
                 signal.raise_signal(signal.SIGTERM)
-            return prompt.split("Type ")[1].strip() if outcome == "approved" else "no"
+            return (
+                prompt.split("Type ")[1].strip()
+                if outcome in {"approved", "stop_restoring"}
+                else "no"
+            )
 
         def close(self):
             pass
 
+    if outcome == "stop_restoring":
+        initial = signal.getsignal(signal.SIGINT)
+        install = signal.signal
+
+        def restore(sig, handler):
+            previous = install(sig, handler)
+            if sig == signal.SIGINT and handler == initial:
+                signal.raise_signal(signal.SIGTERM)
+            return previous
+
+        monkeypatch.setattr(signal, "signal", restore)
     monkeypatch.setattr(cli, "OperatorTerminal", Terminal)
     monkeypatch.setattr(cli, "stage_sdk", lambda _: nullcontext(rig.sdk))
     monkeypatch.setattr(cli._ProbeActivation, "open_socket", lambda act: rig.peer)
@@ -360,9 +377,14 @@ def test_foreground_entry_with_fake_io(rig, monkeypatch, capsys, outcome):
         assert '"OBSERVED_ACTIVE_ORDERS": 0' in output and ACCOUNT not in output
         assert rig.peer.closed
     else:
-        with pytest.raises(KeyboardInterrupt if outcome == "stop" else ValueError):
+        with pytest.raises(
+            KeyboardInterrupt if outcome in {"stop", "stop_restoring"} else ValueError
+        ):
             cli.main(argv)
-        assert rig.peer.endpoint is None
+        if outcome == "stop_restoring":
+            assert rig.peer.closed and not capsys.readouterr().out
+        else:
+            assert rig.peer.endpoint is None
 
 
 @pytest.mark.parametrize(

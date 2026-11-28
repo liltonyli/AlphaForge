@@ -11937,3 +11937,10 @@ while waiting and after close. Terminal waits remain interruptible. Regressions
 cover the actual trace limit and a first SIGTERM inside local disconnect.
 Post-fix focused and selected boundary regressions passed 242 cases under
 the same offline verifier. The dedicated 20-case legacy suite passed separately.
+
+Re-review of `a03398e` passed all 64 focused cases and six independent
+counterexamples. A seventh counterexample delivered SIGTERM while the CLI
+restored its signal handlers and observed publication despite Stop. The final
+normal-exit check now follows restoration of every handler. The new end-to-end
+case requires clean closure and no output. The updated focused and selected
+regression run passed 243 cases under OS and Python network denial.

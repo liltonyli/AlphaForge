@@ -53,10 +53,10 @@ def _foreground():
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             old[sig] = signal.signal(sig, stop.interrupt)
         yield stop
-        stop.check()
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
+    stop.check()
 
 
 def main(argv=None):
