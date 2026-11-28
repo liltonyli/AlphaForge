@@ -404,6 +404,7 @@ def test_observer_checks_uncommitted_layers(observer_repo, layer):
     "fault",
     [
         "none",
+        "final_reader",
         "historical_pin",
         "head_content",
         "head_mode",
@@ -429,7 +430,7 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
             guard.observer_inventory(repo, operational, historical_commit=checkpoint)
         return
     previous = guard.observer_inventory(repo, operational, historical_commit=checkpoint)
-    if fault == "none":
+    if fault in {"none", "final_reader"}:
         reviewed = guard.git_inventory(repo, "HEAD")
         revision = git(repo, "rev-parse", "HEAD").decode().strip()
         assert guard.refusal_inventory(repo, previous, pins) == reviewed
@@ -442,7 +443,8 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
             guard.refusal_inventory(
                 repo, previous, guard.OBSERVER_FILES, historical_commit=revision
             )
-        cleanup_pins = guard.CLEANUP_FILES.copy()
+        layer = guard.FINAL_READER_FILES if fault == "final_reader" else guard.CLEANUP_FILES
+        cleanup_pins = layer.copy()
         cleanup_pins[observer] = (cleanup_pins[observer][0], hashlib.sha256(cleanup).hexdigest())
         assert guard.refusal_inventory(repo, reviewed, cleanup_pins) == guard.git_inventory(
             repo, "HEAD"

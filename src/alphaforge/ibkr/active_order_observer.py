@@ -529,13 +529,16 @@ class _Boundary(_WireBoundary):
                 self.fail("wire_pending_ingress_at_close")
 
     def can_release_lease(self) -> bool:
-        if self.connection is not None and not self.connection.fenced:
-            return False
+        fenced = self.connection is None or self.connection.fenced
+        if not fenced:
+            self.cleanup_reasons.add("SOCKET_FENCE")
         try:
-            return self.reader is None or not self.reader.is_alive()
+            stopped = self.reader is None or not self.reader.is_alive()
         except Exception:
+            stopped = False
+        if not stopped:
             self.cleanup_reasons.add("READER")
-            raise self.events.cleanup_refusal() from None
+        return fenced and stopped
 
     def close(self) -> None:
         self.closing = True
@@ -601,6 +604,7 @@ def _observe(
     events = _Callbacks(sdk, scope)
     lease = LocalClientLease(scope.client_id)
     b = None
+    runtime_error = None
     try:
         deadline = monotonic_ns() + timeout_ns
         b = _Boundary(sdk, events, lease, config=scope, activation=activation, deadline_ns=deadline)
@@ -673,16 +677,8 @@ def _observe(
             and ingress_accounted
         ):
             raise events.cleanup_refusal(residual=not ingress_accounted)
-        return {
-            "OBSERVED_ACTIVE_ORDERS": len(events.orders),
-            "ACCOUNT_WIDE_ORDER_COVERAGE": "UNVERIFIED",
-            "coverage_limits": LIMITATIONS,
-        }
-    except Exception:
-        # SDK handlers can translate or swallow a callback's exception.
-        if events.first_refusal is not None:
-            raise events.first_refusal from None
-        raise
+    except Exception as exc:
+        runtime_error = exc
     finally:
         # Keep the process-local lease on an unconfirmed descriptor/worker fence.
         # The one-shot process exits on this fault. There is no reuse or reconnect.
@@ -693,3 +689,15 @@ def _observe(
                 refusal = events.refusal("observer_incomplete_close", cleanup=True)
                 refusal.cleanup_reasons.add("OTHER")
                 raise refusal from None
+        else:
+            events.cleanup_refusal()
+    # Finish the lease decision before selecting a refusal or publishing a count.
+    if events.first_refusal is not None:
+        raise events.first_refusal from None
+    if runtime_error is not None:
+        raise runtime_error
+    return {
+        "OBSERVED_ACTIVE_ORDERS": len(events.orders),
+        "ACCOUNT_WIDE_ORDER_COVERAGE": "UNVERIFIED",
+        "coverage_limits": LIMITATIONS,
+    }

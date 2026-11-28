@@ -541,10 +541,11 @@ def refused_query(rig, monkeypatch, capsys):
 
 
 def expected_query_refusal(reasons):
+    cleanup = f"FAILED CLEANUP_REASON={reasons}" if reasons else "NO_FAILURE_REPORTED"
     return (
         "Observation refused (observer_unexpected_callback). phase=QUERY_SEND query=NOT_STARTED "
         "origin=SDK_LOCAL_ERROR decode=OUTSIDE actual=error expected=NONE error_shape=FOUR "
-        f"SDK_ERROR_BRANCH=NOT_CONNECTED cleanup=FAILED CLEANUP_REASON={reasons}"
+        f"SDK_ERROR_BRANCH=NOT_CONNECTED cleanup={cleanup}"
     )
 
 
@@ -690,6 +691,112 @@ def test_cleanup_lease_reader_probe_fails(rig, monkeypatch, refused_query):
     finally:
         if probes:
             probes[0].lease.close()
+
+
+@pytest.mark.parametrize("prior_refusal", [False, True], ids=["completed-query", "sdk-refusal"])
+@pytest.mark.parametrize(
+    "socket_fenced,reader_alive,reasons",
+    [
+        (True, False, ""),
+        (True, True, "READER"),
+        (False, False, "SOCKET_FENCE"),
+        (False, True, "READER,SOCKET_FENCE"),
+    ],
+    ids=["clean", "reader", "socket", "both"],
+)
+def test_final_lease_fences_at_cli_exit(
+    rig, monkeypatch, capfd, prior_refusal, socket_fenced, reader_alive, reasons
+):
+    import json
+    import multiprocessing
+    import runpy
+    import sys
+
+    from alphaforge.ibkr import activation_io, sdk_source
+
+    cli = launcher()
+    rig.body = order() + status() + rig.end
+    native_query = rig.sdk.client.reqAllOpenOrders
+    check_fences = ao._Boundary.can_release_lease
+    queries, first, probes = [], [], []
+
+    class Terminal:
+        def read(self, prompt, **kwargs):
+            return ACCOUNT if prompt.startswith("Enter ") else prompt.split("Type ")[1].strip()
+
+        def close(self):
+            pass
+
+    def query(self):
+        queries.append(self.wrapper.boundary)
+        if prior_refusal:
+            self.connState = self.DISCONNECTED
+        try:
+            return native_query(self)
+        except ao.ObserverRefusal as exc:
+            first.append(exc)
+            raise
+
+    def final_probe(b):
+        # Change only the final lease check, after normal close and both joins.
+        assert b.connection.fenced and b.reader_joined and not b.reader.is_alive()
+        probes.append(b)
+        b.connection.fenced = socket_fenced
+        monkeypatch.setattr(b.reader, "is_alive", lambda: reader_alive)
+        return check_fences(b)
+
+    monkeypatch.setattr(ao._Boundary, "can_release_lease", final_probe)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    monkeypatch.setattr(activation_io, "OperatorTerminal", Terminal)
+    monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(rig.sdk))
+    monkeypatch.setattr(cli._ProbeActivation, "open_socket", lambda act: rig.peer)
+    args = ["--observe-once", "--approved-source-sha256", cli.source_digest(cli.ROOT)]
+    monkeypatch.setattr(sys, "argv", [cli.__file__, *args, "--client-id", "19"])
+
+    def run_cli():
+        try:
+            runpy.run_path(cli.__file__, run_name="__main__")
+        except SystemExit as exit_status:
+            (b,) = probes
+            try:
+                assert (b.lease._fd is not None) == bool(reasons)
+                assert queries == [b] and rig.peer.closed
+                assert [code for code, _ in rig.peer.frames] == (
+                    ["hello", 271] if prior_refusal else ["hello", 271, 216]
+                )
+                if prior_refusal:
+                    (original,) = first
+                    assert exit_status.__context__ is original is b.events.first_refusal
+                else:
+                    assert b.events.end and len(b.events.orders) == 1
+            finally:
+                b.lease.close()
+            raise
+
+    # The child inherits both network denials and the synthetic SDK fixtures.
+    # Running __main__ gives a process exit status for sys.exit(message).
+    child = multiprocessing.get_context("fork").Process(target=run_cli)
+    child.start()
+    child.join(timeout=8)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("Synthetic observer CLI did not exit")
+    out, err = capfd.readouterr()
+    if not prior_refusal and not reasons:
+        assert child.exitcode == 0 and err == ""
+        assert json.loads(out)["OBSERVED_ACTIVE_ORDERS"] == 1
+        return
+    assert child.exitcode == 1 and out == ""
+    if prior_refusal:
+        expected = expected_query_refusal(reasons)
+    else:
+        expected = (
+            "Observation refused (observer_incomplete_close). phase=CLEANUP query=COMPLETE "
+            "origin=UNATTRIBUTED decode=OUTSIDE actual=NONE expected=NONE error_shape=NONE "
+            f"cleanup=FAILED CLEANUP_REASON={reasons}"
+        )
+    assert err == expected + "\n"
 
 
 def test_reader_and_residual_facts_survive_later_lease_failure(rig, monkeypatch):

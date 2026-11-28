@@ -71,6 +71,13 @@ CLEANUP_FILES = {
         "9070cc2d04c98528a633b74fdeaa8ed1ad3efbe3b525215d1c494b1dc000f6da",
     ),
 }
+FINAL_READER_BASE = "c45ba83943b3c2aa67a63d0a4de86e54de3b6d86"
+FINAL_READER_FILES = {
+    "src/alphaforge/ibkr/active_order_observer.py": (
+        "100644",
+        "e3dec326d0e31797843ccba65d1339957dd68c53ab745e67eb6510a2e07baf01",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -502,7 +509,9 @@ def main() -> None:
     previous = refusal_inventory(ROOT, previous, REFUSAL_FILES, historical_commit=CATEGORY_BASE)
     git(ROOT, "merge-base", "--is-ancestor", CLEANUP_BASE, "HEAD")
     previous = refusal_inventory(ROOT, previous, CATEGORY_FILES, historical_commit=CLEANUP_BASE)
-    current = refusal_inventory(ROOT, previous, CLEANUP_FILES)
+    git(ROOT, "merge-base", "--is-ancestor", FINAL_READER_BASE, "HEAD")
+    previous = refusal_inventory(ROOT, previous, CLEANUP_FILES, historical_commit=FINAL_READER_BASE)
+    current = refusal_inventory(ROOT, previous, FINAL_READER_FILES)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
