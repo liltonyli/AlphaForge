@@ -19,21 +19,41 @@ from alphaforge.ibkr.observations import ObservationError, require  # noqa: E402
 from alphaforge.ibkr.sdk_source import stage_sdk  # noqa: E402
 
 
-@contextmanager
-def _foreground():
-    stopped = False
+class _Stop:
+    requested = False
+    reading_terminal = False
 
-    def interrupt(*_args):
-        nonlocal stopped
-        if not stopped:
-            stopped = True
+    def interrupt(self, *_args):
+        if self.requested:
+            return
+        self.requested = True
+        # Wake a blocking TTY read. Resource acquisition and wire cleanup
+        # instead check the sticky flag at safe boundaries.
+        if self.reading_terminal:
+            self.check()
+
+    def check(self):
+        if self.requested:
             raise KeyboardInterrupt
 
+    def read(self, tty, prompt, *, deadline_ns):
+        self.reading_terminal = True
+        try:
+            self.check()
+            return tty.read(prompt, secret=True, deadline_ns=deadline_ns)
+        finally:
+            self.reading_terminal = False
+
+
+@contextmanager
+def _foreground():
+    stop = _Stop()
     old = {}
     try:
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            old[sig] = signal.signal(sig, interrupt)
-        yield
+            old[sig] = signal.signal(sig, stop.interrupt)
+        yield stop
+        stop.check()
     finally:
         for sig, handler in old.items():
             signal.signal(sig, handler)
@@ -53,28 +73,33 @@ def main(argv=None):
     require(source == args.approved_source_sha256, "observer_unapproved_source")
     from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
 
-    with _foreground(), stage_sdk(default_sdk_source()) as sdk, closing(OperatorTerminal()) as tty:
+    with (
+        _foreground() as stop,
+        stage_sdk(default_sdk_source()) as sdk,
+        closing(OperatorTerminal()) as tty,
+    ):
         expiry = monotonic_ns() + 60_000_000_000
-        account = tty.read(
-            "Enter the separately authorized Paper TWS account: ", secret=True, deadline_ns=expiry
+        account = stop.read(
+            tty, "Enter the separately authorized Paper TWS account: ", deadline_ns=expiry
         )
         scope = ObserverScope(account, args.client_id)
         phrase = "OBSERVE ONCE " + digest([uuid4().hex, account, scope.client_id, source])
-        answer = tty.read(
+        answer = stop.read(
+            tty,
             f"Confirm Owner authorized one observation for {account} on Paper TWS 127.0.0.1:7497, "
             f"client {scope.client_id}. Verify the Paper login, endpoint and unused client ID. "
             f"The observer enforces its own write restrictions. Reviewed source {source}. "
             f"Type {phrase}\n",
-            secret=True,
             deadline_ns=expiry,
         )
         require(answer == phrase, "observer_consent_denied")
         require(source_digest(ROOT) == source, "observer_source_changed")
 
         def check():
+            stop.check()
             require(monotonic_ns() < expiry, "observer_consent_expired")
 
-        result = _observe(scope, sdk, _ProbeActivation(check))
+        result = _observe(scope, sdk, _ProbeActivation(check), check_stop=stop.check)
     print(json.dumps(result))
     return 0
 

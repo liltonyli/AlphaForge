@@ -2,7 +2,9 @@
 
 import inspect
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from time import monotonic_ns, sleep
 
 from alphaforge.backtesting.models import decimal_math
@@ -53,6 +55,18 @@ class ObserverScope:
 class _Connection(FramedConnection):
     """Check the whole framed packet independently of SDK encoding and expect()."""
 
+    def recvMsg(self) -> bytes:
+        try:
+            return super().recvMsg()
+        except BaseException:
+            # EReader can swallow exceptions. Latch failures even when a recv
+            # racing local shutdown exceeds the framing or trace budget.
+            self.owner.fail("observer_receive_failed")
+            raise
+
+    def stop_reading(self) -> None:
+        self._connected = False
+
     def sendMsg(self, packet: bytes) -> int:
         b = self.owner
         try:
@@ -85,6 +99,24 @@ class _Connection(FramedConnection):
         except BaseException:
             b.fail("observer_wire_rejected")
             raise
+
+
+@dataclass(frozen=True, slots=True)
+class _OrderReport:
+    perm_id: int
+    parent_id: int
+    status: str
+    total: Decimal
+    filled: Decimal | None
+    payload: bytes = field(repr=False)
+
+    def agrees_with(self, other: "_OrderReport") -> bool:
+        return (self.perm_id, self.parent_id, self.status, self.total) == (
+            other.perm_id,
+            other.parent_id,
+            other.status,
+            other.total,
+        ) and (self.filled is None or other.filled is None or self.filled == other.filled)
 
 
 class _Callbacks:
@@ -158,10 +190,10 @@ class _Callbacks:
             for key in rest:
                 actual = getattr(actual, key)
             require(type(actual) is type(value) and actual == value, "observer_callback_fields")
-        self._record(code, args, payload)
+        self._record(code, args, payload, message)
         self.last_packet = packet
 
-    def _record(self, code, args, payload):
+    def _record(self, code, args, payload, message):
         if code == 215:
             require(args == (self.scope.account,), "observer_account_mismatch")
             self.accounts = True
@@ -179,15 +211,15 @@ class _Callbacks:
             require(self.orders.keys() == self.statuses.keys(), "observer_unpaired_order")
             self.end = True
         else:
-            self._order(code, args, payload)
+            self._order(code, args, payload, message)
 
     @decimal_math
-    def _order(self, code, args, payload):
+    def _order(self, code, args, payload, message):
         if code == 205:
             oid, contract, order, state = args
             require(
                 order.account == self.scope.account
-                and not order.faGroup
+                and not (order.faGroup or order.faMethod or order.faPercentage)
                 and not state.orderAllocations
                 and not order.whatIf
                 and all(
@@ -200,16 +232,28 @@ class _Callbacks:
                 ),
                 "observer_order_account_or_allocation",
             )
+            require(
+                not (state.completedStatus or state.completedTime or state.rejectReason),
+                "observer_terminal_or_rejected_order",
+            )
             integer(contract.conId, 1)
             require(contract.symbol and order.orderId == oid, "observer_order_identity")
             cid, perm, parent = order.clientId, order.permId, order.parentId
             status, total = state.status, number(order.totalQuantity)
+            filled = None
+            if message.order.HasField("filledQuantity"):
+                filled = number(message.order.filledQuantity)
+                require(
+                    filled == order.filledQuantity and filled < total, "observer_filled_conflict"
+                )
             table, other = self.orders, self.statuses
         else:
             oid, status, filled, remaining, avg, perm, parent, last, cid, _, cap = args
             for price in (avg, last, cap):
                 number(price, price=True, signed=True)
-            total = number(filled) + number(remaining)
+            filled = number(filled)
+            require(filled or (avg == 0 and last == 0), "observer_fill_price_conflict")
+            total = filled + number(remaining)
             require(remaining > 0, "observer_remaining")
             table, other = self.statuses, self.orders
         integer(cid)
@@ -219,10 +263,12 @@ class _Callbacks:
         require(status in _ACTIVE and total > 0, "observer_inactive_or_invalid")
         key = (cid, oid)
         require(self.identities.setdefault(perm, key) == key, "observer_perm_conflict")
-        facts = (perm, parent, status, total)
-        require(key not in other or other[key][0] == facts, "observer_order_status_conflict")
+        report = _OrderReport(perm, parent, status, total, filled, payload)
         require(
-            table.setdefault(key, (facts, payload)) == (facts, payload),
+            key not in other or report.agrees_with(other[key]), "observer_order_status_conflict"
+        )
+        require(
+            table.setdefault(key, report) == report,
             "observer_duplicate_conflict",
         )
 
@@ -257,6 +303,18 @@ class _Boundary(_WireBoundary):
             QUERY: bytes.fromhex("00000004 000000d8"),
         }
 
+    def close(self) -> None:
+        self.closing = True
+        try:
+            if self.connection is not None:
+                # Let bounded recv return before closing its descriptor. A chunk
+                # already acquired must still enter the trace or latch a fault.
+                self.connection.stop_reading()
+            if self.reader is not None and self.reader.is_alive():
+                self.reader.join(timeout=0.10)
+        finally:
+            super().close()
+
     def _connection_factory(self, host, port):
         require(
             self.connection is None and (host, port) == ("127.0.0.1", 7497), "observer_endpoint"
@@ -285,7 +343,14 @@ class _Boundary(_WireBoundary):
         super()._capture(message_id, payload, protobuf)
 
 
-def _observe(scope: ObserverScope, sdk: SDKBindings, activation, *, timeout_ns=5_000_000_000):
+def _observe(
+    scope: ObserverScope,
+    sdk: SDKBindings,
+    activation,
+    *,
+    timeout_ns=5_000_000_000,
+    check_stop: Callable[[], None] = lambda: None,
+):
     """Internal one-shot. Only the foreground launcher supplies a real activation."""
     require(type(scope) is ObserverScope and scope.endpoint == Endpoint(), "observer_scope")
     require(type(timeout_ns) is int and 0 < timeout_ns <= 5_000_000_000, "observer_timeout")
@@ -296,6 +361,7 @@ def _observe(scope: ObserverScope, sdk: SDKBindings, activation, *, timeout_ns=5
         deadline = monotonic_ns() + timeout_ns
         b = _Boundary(sdk, events, lease, config=scope, activation=activation, deadline_ns=deadline)
         try:
+            check_stop()
             b.invoke("startApi")
             # All acquired bytes, including a fragment racing local close, must be accounted for.
             handshake = next(r for r in b.trace.records if r.direction == "inbound")
@@ -307,6 +373,7 @@ def _observe(scope: ObserverScope, sdk: SDKBindings, activation, *, timeout_ns=5
                 "observer_early_handshake",
             )
             while not events.end:
+                check_stop()
                 require(monotonic_ns() < deadline, "observer_timeout")
                 require(not b.violated, "observer_transport_fault")
                 packet = b.queue.take()
@@ -320,6 +387,7 @@ def _observe(scope: ObserverScope, sdk: SDKBindings, activation, *, timeout_ns=5
                     sleep(0.001)
         finally:
             b.close()
+        check_stop()
         require(
             not b.violated
             and b.closed

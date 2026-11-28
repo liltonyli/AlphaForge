@@ -25,7 +25,9 @@ def account(value=ACCOUNT):
     return frame(215, "ManagedAccounts", accountsList=value)
 
 
-def order(*, oid=12, cid=17, perm=9001, qty="3", acct=ACCOUNT, state="Submitted", **extra):
+def order(
+    *, oid=12, cid=17, perm=9001, qty="3", acct=ACCOUNT, state="Submitted", details=None, **extra
+):
     return frame(
         205,
         "OpenOrder",
@@ -47,11 +49,11 @@ def order(*, oid=12, cid=17, perm=9001, qty="3", acct=ACCOUNT, state="Submitted"
             parentId=0,
             **extra,
         ),
-        orderState=dict(status=state),
+        orderState=dict(status=state, **(details or {})),
     )
 
 
-def status(*, oid=12, cid=17, perm=9001, qty="3", state="Submitted"):
+def status(*, oid=12, cid=17, perm=9001, qty="3", state="Submitted", filled="0", avg=0.0):
     return frame(
         203,
         "OrderStatus",
@@ -59,9 +61,9 @@ def status(*, oid=12, cid=17, perm=9001, qty="3", state="Submitted"):
         clientId=cid,
         permId=perm,
         status=state,
-        filled="0",
+        filled=filled,
         remaining=qty,
-        avgFillPrice=0.0,
+        avgFillPrice=avg,
         lastFillPrice=0.0,
         mktCapPrice=0.0,
         parentId=0,
@@ -361,3 +363,106 @@ def test_foreground_entry_with_fake_io(rig, monkeypatch, capsys, outcome):
         with pytest.raises(KeyboardInterrupt if outcome == "stop" else ValueError):
             cli.main(argv)
         assert rig.peer.endpoint is None
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"completedStatus": "Cancelled"},
+        {"completedTime": "synthetic"},
+        {"rejectReason": "synthetic"},
+    ],
+)
+def test_explicit_terminal_state_rejects_active_echo(rig, details):
+    rig.body = order(details=details) + status() + rig.end
+    with pytest.raises(ValueError, match="observer_terminal_or_rejected_order"):
+        rig.run()
+    assert rig.peer.closed
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_fill_correspondence(rig, reverse):
+    packets = [order(filledQuantity="2"), status(qty="2", filled="1")]
+    rig.body = b"".join(reversed(packets) if reverse else packets) + rig.end
+    with pytest.raises(ValueError, match="observer_order_status_conflict"):
+        rig.run()
+    assert rig.peer.closed
+
+
+def test_consistent_partial_fill(rig):
+    rig.body = status(qty="2", filled="1", avg=100.0) + order(filledQuantity="1") + rig.end
+    assert rig.run()["OBSERVED_ACTIVE_ORDERS"] == 1
+
+
+def test_fill_price_without_any_fill(rig):
+    rig.body = order() + status(avg=100.0) + rig.end
+    with pytest.raises(ValueError, match="observer_fill_price_conflict"):
+        rig.run()
+    assert rig.peer.closed
+
+
+@pytest.mark.parametrize("extra", [{"faMethod": "PctChange"}, {"faPercentage": "100"}])
+def test_ambiguous_allocation(rig, extra):
+    rig.body = order(**extra) + status() + rig.end
+    with pytest.raises(ValueError, match="observer_order_account_or_allocation"):
+        rig.run()
+
+
+def test_trace_exhaustion_during_close_cannot_publish_empty(rig, monkeypatch):
+    from threading import Event
+
+    # Six send markers and 2042 one-byte reads exactly exhaust the real trace.
+    rig.peer.fragment = 1
+    needed = 2042 - len(FakeSocket.framed(b"226\0Synthetic UTC\0")) - len(rig.boot) - len(rig.end)
+
+    def notice(width):
+        return frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=2104, errorMsg="x" * width)
+
+    rig.body = notice(needed - len(notice(256)) + 256) + rig.end
+    waiting, closing = Event(), Event()
+    recv, close, decode = rig.peer.recv, rig.peer.close, ao._Callbacks.decode
+
+    def late_recv(size):
+        if rig.peer.frames and rig.peer.frames[-1][0] == 216 and not rig.peer.inbound:
+            waiting.set()
+            assert closing.wait(0.6)
+            return b"tail"
+        return recv(size)
+
+    def begin_close():
+        closing.set()
+        close()
+
+    def before_close(events, packet):
+        decode(events, packet)
+        if events.end:
+            assert len(events.boundary.trace.records) == 2048
+            assert waiting.wait(0.5)
+
+    monkeypatch.setattr(rig.peer, "recv", late_recv)
+    monkeypatch.setattr(rig.peer, "close", begin_close)
+    monkeypatch.setattr(ao._Callbacks, "decode", before_close)
+    with pytest.raises(ValueError, match="observer_incomplete_close"):
+        rig.run()
+    assert rig.peer.closed
+
+
+def test_sigterm_at_cleanup_refuses_after_descriptor_and_reader_fence(rig, monkeypatch, capsys):
+    import signal
+
+    from alphaforge.ibkr.wire import _PacketQueue
+
+    cli = launcher()
+    wake = _PacketQueue.wake
+    seen = []
+
+    def interrupt(queue):
+        seen.append(queue.owner)
+        signal.raise_signal(signal.SIGTERM)
+        wake(queue)
+
+    monkeypatch.setattr(_PacketQueue, "wake", interrupt)
+    with pytest.raises(KeyboardInterrupt), cli._foreground() as stop:
+        ao._observe(rig.scope, rig.sdk, rig.activation, check_stop=stop.check)
+    assert rig.peer.closed and len(seen) == 1 and seen[0].reader_joined
+    assert seen[0].lease._fd is None and not capsys.readouterr().out

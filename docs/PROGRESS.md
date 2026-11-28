@@ -11922,3 +11922,18 @@ skips. All 20 legacy-deactivation cases passed under their dedicated verifier,
 including those 11. Ruff checks covered changed Python files. Real broker
 connection remains unauthorized. Paper execution and operational enrollment
 remain NO-GO.
+
+Independent Astra High review of `0bad355` ran all 53 focused cases and found
+three gaps. A nonempty read racing close could exceed the 2048-record trace
+budget without latching its failure. Explicit completion, rejection, fill
+and allocation fields could contradict the active order projection. A first
+SIGTERM during cleanup could interrupt descriptor closure and reader join.
+
+The observer now latches receive failures through shutdown, allows bounded
+in-flight reads to finish, and validates explicit order completion, rejection,
+allocation and fill evidence. The foreground signal handler records Stop during
+wire I/O and teardown. The observer checks Stop before physical operations,
+while waiting and after close. Terminal waits remain interruptible. Regressions
+cover the actual trace limit and a first SIGTERM inside local disconnect.
+Post-fix focused and selected boundary regressions passed 242 cases under
+the same offline verifier. The dedicated 20-case legacy suite passed separately.
