@@ -184,6 +184,13 @@ class _Connection(FramedConnection):
     def stop_reading(self) -> None:
         self._connected = False
 
+    def ingress_drained(self) -> bool:
+        return (
+            self.owner.events.last_packet is self.last_packet
+            and not self.has_buffered_bytes
+            and not self.owner.queue.pending()
+        )
+
     def disconnect(self) -> None:
         try:
             super().disconnect()
@@ -210,15 +217,7 @@ class _Connection(FramedConnection):
                         if stage == 0
                         else self._pending == (operation, expected)
                     )
-                    and (
-                        stage != 2
-                        or (
-                            b.events.ready
-                            and b.events.last_packet is self.last_packet
-                            and not self.has_buffered_bytes
-                            and not b.queue.pending()
-                        )
-                    ),
+                    and (stage != 2 or (b.events.ready and self.ingress_drained())),
                     "observer_wire_frame",
                 )
                 return super().sendMsg(packet)
@@ -569,6 +568,22 @@ class _Boundary(_WireBoundary):
         self.connection = _Connection(self, host, port)
         return self.connection
 
+    def invoke_query_if_idle(self, check_stop: Callable[[], None]) -> bool:
+        conn = self.connection
+        # The reader can acquire bytes between queue.take() and this handoff.
+        # Hold the same fence through dispatch so the send gate sees the same ingress.
+        with conn._ordered_io(writing=True):
+            check_stop()
+            require(self.clock() < self.deadline, "observer_timeout")
+            require(
+                not self.violated and not self.closing and conn.isConnected(),
+                "observer_transport_fault",
+            )
+            if not conn.ingress_drained():
+                return False
+            self.invoke(QUERY)
+            return True
+
     def invoke(self, operation, args=()):
         if (
             args != ()
@@ -630,10 +645,14 @@ def _observe(
                     events.decode(packet)
                     consumed += 4 + len(packet.data)
                     require(monotonic_ns() < deadline, "observer_timeout")
-                elif events.ready and QUERY not in b.connection.writes:
-                    b.invoke(QUERY)
-                else:
-                    sleep(0.001)
+                    continue
+                if (
+                    events.ready
+                    and QUERY not in b.connection.writes
+                    and b.invoke_query_if_idle(check_stop)
+                ):
+                    continue
+                sleep(0.001)
         except Exception as exc:
             runtime_failed = True
             # Preserve a known primary refusal even if physical cleanup also fails.

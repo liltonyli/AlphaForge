@@ -429,6 +429,18 @@ def test_primary_refusal_with_missing_close_callback(rig, monkeypatch):
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
 
 
+@pytest.fixture
+def force_native_query(monkeypatch):
+    """Exercise the independent SDK send and cleanup fences with known pending ingress."""
+
+    def invoke(boundary, check_stop):
+        check_stop()
+        boundary.invoke(ao.QUERY)
+        return True
+
+    monkeypatch.setattr(ao._Boundary, "invoke_query_if_idle", invoke)
+
+
 @pytest.mark.parametrize(
     ("fault", "branch", "reasons"),
     [
@@ -437,7 +449,9 @@ def test_primary_refusal_with_missing_close_callback(rig, monkeypatch):
         ("fence", "NOT_CONNECTED", "CLOSE_CALLBACK,SOCKET_FENCE"),
     ],
 )
-def test_query_branch_and_cleanup_facts(rig, monkeypatch, fault, branch, reasons):
+def test_query_branch_and_cleanup_facts(
+    rig, monkeypatch, force_native_query, fault, branch, reasons
+):
     from threading import Event
 
     eof = Event()
@@ -549,7 +563,7 @@ def expected_query_refusal(reasons):
     )
 
 
-def test_cleanup_repeated_socket_failure(rig, monkeypatch, refused_query):
+def test_cleanup_repeated_socket_failure(rig, monkeypatch, refused_query, force_native_query):
     eof = Event()
     recv, close = rig.peer.recv, rig.peer.close
     cleanup_closes = []
@@ -667,7 +681,7 @@ def test_cleanup_sdk_translates_socket_failure(rig, monkeypatch, refused_query):
     assert message == expected_query_refusal("CLOSE_CALLBACK,OTHER,SOCKET_FENCE")
 
 
-def test_cleanup_lease_reader_probe_fails(rig, monkeypatch, refused_query):
+def test_cleanup_lease_reader_probe_fails(rig, monkeypatch, refused_query, force_native_query):
     rig.peer.fragment = 4096
     rig.boot += b"\x00"
     close = ao._Boundary.close
@@ -799,7 +813,9 @@ def test_final_lease_fences_at_cli_exit(
     assert err == expected + "\n"
 
 
-def test_reader_and_residual_facts_survive_later_lease_failure(rig, monkeypatch):
+def test_reader_and_residual_facts_survive_later_lease_failure(
+    rig, monkeypatch, force_native_query
+):
     rig.peer.fragment = 4096
     rig.boot += b"\x00"
     close = ao._Boundary.close
@@ -1194,3 +1210,149 @@ def test_sigterm_at_cleanup_refuses_after_descriptor_and_reader_fence(rig, monke
         ao._observe(rig.scope, rig.sdk, rig.activation, check_stop=stop.check)
     assert rig.peer.closed and len(seen) == 1 and seen[0].reader_joined
     assert seen[0].lease._fd is None and not capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pause", ["partial_frame", "before_queue_publication"])
+@pytest.mark.parametrize(
+    ("message", "refusal"),
+    [
+        pytest.param("farm_connected", None, id="farm_connected"),
+        pytest.param("farm_disconnected", "observer_broker_error", id="farm_disconnected"),
+        pytest.param("open_orders_end", "observer_before_request", id="early_end"),
+    ],
+)
+def test_post_handshake_ingress_is_drained_before_query(rig, monkeypatch, pause, message, refusal):
+    from alphaforge.ibkr.wire import _PacketQueue
+
+    incoming = (
+        rig.end
+        if message == "open_orders_end"
+        else frame(
+            204,
+            "ErrorMessage",
+            id=-1,
+            errorTime=1,
+            errorCode=2106 if message == "farm_connected" else 2103,
+            errorMsg="synthetic",
+        )
+    )
+    split = 6
+    rig.peer.fragment = 4096
+    if pause == "partial_frame":
+        rig.boot += incoming[:split]
+
+    extracted, release = Event(), Event()
+    take, put = _PacketQueue.take, _PacketQueue.put
+    decode, native_query = ao._Callbacks.decode, rig.sdk.client.reqAllOpenOrders
+    empty_polls, queries, decoded, boundaries = [], [], [], []
+
+    def observe_decode(events, packet):
+        was_ready = events.ready
+        if packet.data == incoming[4:]:
+            decoded.append(packet)
+        decode(events, packet)
+        if not was_ready and events.ready:
+            boundaries.append(events.boundary)
+            if pause == "before_queue_publication":
+                rig.peer.push(incoming)
+                assert extracted.wait(1)
+
+    def delay_publication(queue, data):
+        if data == incoming[4:] and pause == "before_queue_publication":
+            extracted.set()
+            assert release.wait(1)
+        put(queue, data)
+
+    def observe_take(queue):
+        packet = take(queue)
+        if packet is None and queue.owner.events.ready and not release.is_set():
+            empty_polls.append(queue.owner.connection.has_buffered_bytes)
+            if len(empty_polls) == 2:
+                if pause == "partial_frame":
+                    rig.peer.push(incoming[split:])
+                release.set()
+        return packet
+
+    def query(self):
+        queries.append(self.wrapper.boundary.events.last_packet)
+        try:
+            return native_query(self)
+        finally:
+            release.set()
+
+    monkeypatch.setattr(ao._Callbacks, "decode", observe_decode)
+    monkeypatch.setattr(_PacketQueue, "put", delay_publication)
+    monkeypatch.setattr(_PacketQueue, "take", observe_take)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    try:
+        if refusal is None:
+            result = rig.run()
+            assert result["OBSERVED_ACTIVE_ORDERS"] == 0
+        else:
+            with pytest.raises(ao.ObserverRefusal, match=f"^{refusal}$"):
+                rig.run()
+    finally:
+        release.set()
+
+    assert empty_polls == [pause == "partial_frame"] * 2
+    (packet,) = decoded
+    (boundary,) = boundaries
+    writes = boundary.connection.writes
+    assert writes["startApi"].completed_record < packet.first_record
+    assert (packet.first_record < packet.last_record) == (pause == "partial_frame")
+    expected_frames = [("hello", ao.HELLO), (271, b"\x08\x13")]
+    if refusal is None:
+        (last_decoded,) = queries
+        assert last_decoded is packet
+        assert packet.last_record < writes[ao.QUERY].begin_record
+        expected_frames.append((216, b""))
+    else:
+        assert not queries and ao.QUERY not in writes
+    assert rig.peer.frames == expected_frames
+    assert rig.peer.closed and boundary.connection.fenced and boundary.reader_joined
+    assert not boundary.reader.is_alive() and boundary.lease._fd is None
+
+
+def test_truncated_post_handshake_frame_times_out_before_query(rig, monkeypatch):
+    from alphaforge.ibkr.wire import _PacketQueue
+
+    prefix = rig.end[:6]
+    rig.boot += prefix
+    rig.peer.fragment = 4096
+    now = 100
+    real_clock = ao.monotonic_ns
+    test_deadline = real_clock() + 1_000_000_000
+    take, native_query = _PacketQueue.take, rig.sdk.client.reqAllOpenOrders
+    polls, queries = [], []
+
+    def observe_take(queue):
+        packet = take(queue)
+        if packet is None and queue.owner.events.ready:
+            assert queue.owner.connection.has_buffered_bytes
+            polls.append(queue.owner)
+        return packet
+
+    def expire_after_defer():
+        nonlocal now
+        if len(polls) == 2:
+            now = polls[-1].deadline
+
+    def query(self):
+        queries.append(self.wrapper.boundary)
+        return native_query(self)
+
+    monkeypatch.setattr(
+        ao, "monotonic_ns", lambda: now if real_clock() < test_deadline else 6_000_000_000
+    )
+    monkeypatch.setattr(_PacketQueue, "take", observe_take)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    with pytest.raises(ao.ObserverRefusal, match="^observer_timeout$") as refused:
+        ao._observe(rig.scope, rig.sdk, rig.activation, check_stop=expire_after_defer)
+
+    boundary, repeated = polls
+    assert boundary is repeated
+    assert "RESIDUAL_INGRESS" in refused.value.cleanup_reasons
+    assert not queries and ao.QUERY not in boundary.connection.writes
+    assert rig.peer.frames == [("hello", ao.HELLO), (271, b"\x08\x13")]
+    assert rig.peer.closed and boundary.connection.fenced and boundary.reader_joined
+    assert not boundary.reader.is_alive() and boundary.lease._fd is None
