@@ -421,7 +421,6 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
         data = f"# Reviewed synthetic diagnostics: {name}\n".encode()
         (repo / name).write_bytes(data)
         pins[name] = ("100644", hashlib.sha256(data).hexdigest())
-    monkeypatch.setattr(guard, "REFUSAL_FILES", pins)
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Synthetic refusal diagnostics")
     if fault == "historical_pin":
@@ -431,7 +430,16 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
         return
     previous = guard.observer_inventory(repo, operational, historical_commit=checkpoint)
     if fault == "none":
-        assert guard.refusal_inventory(repo, previous) == guard.git_inventory(repo, "HEAD")
+        reviewed = guard.git_inventory(repo, "HEAD")
+        revision = git(repo, "rev-parse", "HEAD").decode().strip()
+        assert guard.refusal_inventory(repo, previous, pins) == reviewed
+        (repo / next(iter(pins))).write_text("Later synthetic revision")
+        git(repo, "commit", "-qam", "Synthetic later HEAD")
+        assert guard.refusal_inventory(repo, previous, pins, historical_commit=revision) == reviewed
+        with pytest.raises(ValueError, match="Refusal mismatch"):
+            guard.refusal_inventory(
+                repo, previous, guard.OBSERVER_FILES, historical_commit=revision
+            )
         return
     name = next(iter(pins))
     path = repo / name
@@ -451,4 +459,4 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
         else:
             git(repo, "commit", "-qm", "Unreviewed synthetic change")
     with pytest.raises(ValueError, match="mismatch|Unreviewed refusal"):
-        guard.refusal_inventory(repo, previous)
+        guard.refusal_inventory(repo, previous, pins)

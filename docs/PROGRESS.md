@@ -11980,3 +11980,19 @@ secondary cleanup failures. The protected source guard retains the original
 PR #93 file pins at merge a78ee53 and admits the reviewed replacement bytes
 and modes of the observer and launcher only. Broker access was not authorized.
 Paper execution and operational enrollment remain NO-GO.
+
+### T0 local SDK error branch and cleanup categories
+
+The refusal diagnostic uses the numeric code of a four-argument local SDK error
+to distinguish NOT_CONNECTED and FAIL_SEND_OORDER. Unknown or non-integer
+codes become OTHER. The SDK message and payload are never rendered. After a
+failed close, the diagnostic reports the distinct cleanup facts in a stable
+order while retaining the first refusal and its query write state.
+
+All 88 observer tests passed with pinned SDK 1052.1 and Synthetic Peer under
+macOS and Python network denial. With zero query writes, a connected peer with
+partial ingress produced FAIL_SEND_OORDER plus RESIDUAL_INGRESS. EOF with
+partial ingress produced NOT_CONNECTED plus RESIDUAL_INGRESS. Independently
+failing the socket fence produced NOT_CONNECTED plus CLOSE_CALLBACK and
+SOCKET_FENCE, and retained the client lease. These are synthetic results.
+The cause of the earlier Paper refusal remains unknown.

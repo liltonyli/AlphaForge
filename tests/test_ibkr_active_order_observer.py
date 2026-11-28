@@ -293,9 +293,15 @@ def test_public_refusal(
     with pytest.raises(ao.ObserverRefusal) as refused:
         rig.run()
     cleanup = "FAILED" if failure == "close" else "NO_FAILURE_REPORTED"
+    branch = {
+        "connect": " SDK_ERROR_BRANCH=OTHER",
+        "partial": " SDK_ERROR_BRANCH=FAIL_SEND_OORDER",
+    }.get(failure, "")
+    reason = " CLEANUP_REASON=CLOSE_CALLBACK,SOCKET_FENCE" if failure == "close" else ""
     assert launcher()._refusal_message(refused.value) == (
         f"Observation refused ({code}). phase={phase} query={query} origin={origin} "
-        f"decode={decode} actual={actual} expected={expected} error_shape={shape} cleanup={cleanup}"
+        f"decode={decode} actual={actual} expected={expected} error_shape={shape}{branch} "
+        f"cleanup={cleanup}{reason}"
     )
     assert capsys.readouterr() == ("", "")
     assert [code for code, _ in rig.peer.frames] == frames and rig.peer.closed
@@ -318,7 +324,8 @@ def test_cleanup_failure_preserves_first_callback_evidence(rig, monkeypatch, rai
     assert launcher()._refusal_message(exc.value) == (
         "Observation refused (observer_unexpected_callback). phase=AFTER_QUERY query=COMPLETE "
         "origin=WIRE_DISPATCH decode=ACTIVE actual=error expected=openOrdersEndProtoBuf "
-        "error_shape=FOUR cleanup=FAILED"
+        "error_shape=FOUR cleanup=FAILED "
+        f"CLEANUP_REASON={'OTHER' if raises else 'RESIDUAL_INGRESS'}"
     )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
 
@@ -328,7 +335,8 @@ def test_four_argument_error_in_expected_classic_slot_is_refused(rig, monkeypatc
 
     def wrong(decoder, payload):
         decoder.wrapper.errorProtoBuf(ErrorMessage.FromString(payload))
-        decoder.wrapper.error(-1, 1, 2104, ACCOUNT)
+        # A recognized numeric code inside controlled decoding is not a local SDK branch.
+        decoder.wrapper.error(-1, 1, 504, ACCOUNT)
 
     monkeypatch.setattr(rig.sdk.decoder, "processErrorMsgProtoBuf", wrong)
     rig.boot += frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=2104, errorMsg=ACCOUNT)
@@ -373,7 +381,10 @@ def test_secondary_cleanup_preserves_account_refusal(rig, monkeypatch, raises):
     with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
         rig.run()
     message = launcher()._refusal_message(exc.value)
-    assert "phase=BEFORE_QUERY query=NOT_STARTED" in message and message.endswith("cleanup=FAILED")
+    assert "phase=BEFORE_QUERY query=NOT_STARTED" in message
+    assert message.endswith(
+        "cleanup=FAILED CLEANUP_REASON=" + ("OTHER" if raises else "RESIDUAL_INGRESS")
+    )
     assert "origin=WIRE_DISPATCH decode=VERIFIED_PAIR actual=managedAccounts" in message
     assert ACCOUNT not in message and "DU999" not in message
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
@@ -399,7 +410,7 @@ def test_unknown_decoder_failure_with_residual_ingress_reports_cleanup(rig):
     assert launcher()._refusal_message(exc.value) == (
         "Observation refused (observer_incomplete_close). phase=CLEANUP query=COMPLETE "
         "origin=UNATTRIBUTED decode=OUTSIDE actual=NONE expected=orderStatus error_shape=NONE "
-        "cleanup=FAILED"
+        "cleanup=FAILED CLEANUP_REASON=RESIDUAL_INGRESS"
     )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
 
@@ -409,8 +420,113 @@ def test_primary_refusal_with_missing_close_callback(rig, monkeypatch):
     monkeypatch.setattr(ao._Callbacks, "connectionClosed", lambda self: None)
     with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
         rig.run()
-    assert launcher()._refusal_message(exc.value).endswith("cleanup=FAILED")
+    assert (
+        launcher()
+        ._refusal_message(exc.value)
+        .endswith("cleanup=FAILED CLEANUP_REASON=CLOSE_CALLBACK")
+    )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+@pytest.mark.parametrize(
+    ("fault", "branch", "reasons"),
+    [
+        ("buffered", "FAIL_SEND_OORDER", "RESIDUAL_INGRESS"),
+        ("eof", "NOT_CONNECTED", "RESIDUAL_INGRESS"),
+        ("fence", "NOT_CONNECTED", "CLOSE_CALLBACK,SOCKET_FENCE"),
+    ],
+)
+def test_query_branch_and_cleanup_facts(rig, monkeypatch, fault, branch, reasons):
+    from threading import Event
+
+    eof = Event()
+    recv = rig.peer.recv
+    native_query = rig.sdk.client.reqAllOpenOrders
+    rig.peer.fragment = 4096
+    if fault != "fence":
+        rig.boot += b"\x00"
+    rig.peer.fail_close = fault == "fence"
+    seen = []
+
+    def controlled_recv(size):
+        return b"" if eof.is_set() else recv(size)
+
+    def query(self):
+        b = self.wrapper.boundary
+        seen.append(b)
+        if fault == "eof":
+            eof.set()
+            b.reader.join(timeout=0.3)
+            assert not b.reader.is_alive()
+            assert self.connState == self.CONNECTED and not self.isConnected()
+        elif fault == "fence":
+            self.connState = self.DISCONNECTED
+        else:
+            assert self.isConnected() and b.connection.has_buffered_bytes
+        return native_query(self)
+
+    monkeypatch.setattr(rig.peer, "recv", controlled_recv)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    try:
+        with pytest.raises(ao.ObserverRefusal) as exc:
+            rig.run()
+        assert launcher()._refusal_message(exc.value) == (
+            "Observation refused (observer_unexpected_callback). phase=QUERY_SEND "
+            "query=NOT_STARTED "
+            "origin=SDK_LOCAL_ERROR decode=OUTSIDE actual=error expected=NONE error_shape=FOUR "
+            f"SDK_ERROR_BRANCH={branch} cleanup=FAILED CLEANUP_REASON={reasons}"
+        )
+        (b,) = seen
+        assert [code for code, _ in rig.peer.frames] == ["hello", 271]
+        assert ao.QUERY not in b.connection.writes and b.reader_joined
+        assert b.connection.fenced == (fault != "fence")
+        assert (b.lease._fd is None) == (fault != "fence")
+    finally:
+        if fault == "fence" and seen:
+            # Release only this synthetic fixture after verifying the retained lease.
+            rig.peer.fail_close = False
+            seen[0].connection.disconnect()
+            seen[0].lease.close()
+
+
+def test_reader_and_residual_facts_survive_later_lease_failure(rig, monkeypatch):
+    rig.peer.fragment = 4096
+    rig.boot += b"\x00"
+    close = ao._Boundary.close
+    release = runtime_lease.LocalClientLease.close
+
+    def failed_reader_join(boundary):
+        close(boundary)
+        boundary.reader_joined = False
+        boundary.fail("wire_reader_not_joined")
+
+    def failed_release(lease):
+        release(lease)
+        raise OSError(ACCOUNT)
+
+    monkeypatch.setattr(ao._Boundary, "close", failed_reader_join)
+    monkeypatch.setattr(runtime_lease.LocalClientLease, "close", failed_release)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    message = launcher()._refusal_message(exc.value)
+    assert message.endswith(
+        "SDK_ERROR_BRANCH=FAIL_SEND_OORDER cleanup=FAILED "
+        "CLEANUP_REASON=OTHER,READER,RESIDUAL_INGRESS"
+    )
+    assert ACCOUNT not in message and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+def test_local_branch_ignores_error_text_and_untyped_code(rig, monkeypatch):
+    def ambiguous(self):
+        self.wrapper.error(-1, 1, ["504"], "NOT_CONNECTED FAIL_SEND_OORDER " + ACCOUNT)
+
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", ambiguous)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    message = launcher()._refusal_message(exc.value)
+    assert message.endswith("SDK_ERROR_BRANCH=OTHER cleanup=NO_FAILURE_REPORTED")
+    assert ACCOUNT not in message and "504" not in message
+    assert [code for code, _ in rig.peer.frames] == ["hello", 271] and rig.peer.closed
 
 
 def test_reordered_exact_repeats_multiple_clients(rig):

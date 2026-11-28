@@ -32,6 +32,8 @@ def _refusal_message(exc):
     if type(exc) is ObserverRefusal:
         cleanup = "FAILED" if exc.cleanup_failed else "NO_FAILURE_REPORTED"
         message += f" {exc.detail} cleanup={cleanup}"
+        if exc.cleanup_failed:
+            message += f" CLEANUP_REASON={','.join(sorted(exc.cleanup_reasons)) or 'OTHER'}"
     return message
 
 

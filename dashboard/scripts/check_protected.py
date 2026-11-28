@@ -53,6 +53,17 @@ REFUSAL_FILES = {
         "41be99712fa6842c2403ed5209116a519ccb5bf955be9c7714f7bc705bbfe0c1",
     ),
 }
+CATEGORY_BASE = "e19849c3dba94f6646ffea4a80cedd09681aa7e8"
+CATEGORY_FILES = {
+    "src/alphaforge/ibkr/active_order_observer.py": (
+        "100644",
+        "4f0e3244ff9cf00a60545a54492947338a15c8ca7b0d42e61f63718a6341d46b",
+    ),
+    "tools/ibkr_active_orders_once.py": (
+        "100644",
+        "d890a2bd22fac12ac211832126d39fd58dde1be22a5d0bfe9f4883eadf03ce32",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -435,15 +446,25 @@ def observer_inventory(
     return expected
 
 
-def refusal_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+def refusal_inventory(
+    root: Path,
+    previous: Inventory,
+    pins: Inventory | None = None,
+    *,
+    historical_commit: str | None = None,
+) -> Inventory:
+    if pins is None:
+        pins = REFUSAL_FILES
+    head = git_inventory(root, historical_commit or "HEAD")
     if head.keys() != previous.keys():
         raise ValueError("Unreviewed refusal diagnostic inventory delta")
     changed = {path: entry for path, entry in head.items() if previous[path] != entry}
-    if changed.keys() != REFUSAL_FILES.keys():
+    if changed.keys() != pins.keys():
         raise ValueError("Unreviewed refusal diagnostic inventory delta")
-    hashes = validate_integration(root, previous | changed)
-    compare(REFUSAL_FILES, {p: (mode, hashes[p]) for p, (mode, _) in changed.items()}, "Refusal")
+    hashes = (
+        content_hashes(root, changed) if historical_commit else validate_integration(root, head)
+    )
+    compare(pins, {p: (mode, hashes[p]) for p, (mode, _) in changed.items()}, "Refusal")
     return head
 
 
@@ -470,7 +491,9 @@ def main() -> None:
     )
     git(ROOT, "merge-base", "--is-ancestor", REFUSAL_BASE, "HEAD")
     previous = observer_inventory(ROOT, operational, historical_commit=REFUSAL_BASE)
-    current = refusal_inventory(ROOT, previous)
+    git(ROOT, "merge-base", "--is-ancestor", CATEGORY_BASE, "HEAD")
+    previous = refusal_inventory(ROOT, previous, REFUSAL_FILES, historical_commit=CATEGORY_BASE)
+    current = refusal_inventory(ROOT, previous, CATEGORY_FILES)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
