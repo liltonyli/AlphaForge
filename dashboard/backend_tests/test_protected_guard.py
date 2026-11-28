@@ -1,5 +1,6 @@
 """Isolated Git fixtures for the protected-source guard. All file contents are synthetic."""
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -246,7 +247,6 @@ def test_reject_incomplete_repository_operation(synthetic_repo: Path) -> None:
 
 
 def test_sell_manifest_only_admits_reviewed_delta(synthetic_repo: Path, monkeypatch) -> None:
-    import hashlib
     import json
 
     baseline = guard.git_inventory(synthetic_repo, "synthetic-main")
@@ -304,3 +304,97 @@ def test_v11_requires_exact_source_digest_and_predecessor(tmp_path, monkeypatch)
     head["src/unreviewed.py"] = ("100644", "new")
     with pytest.raises(ValueError, match="inventory delta"):
         guard.sell_v11_inventory(tmp_path, previous)
+
+
+def test_operational_checkpoint_rejects_changed_digest(synthetic_repo, monkeypatch):
+    previous = guard.git_inventory(synthetic_repo, "HEAD")
+    for name in (
+        "src/alphaforge/ibkr/paper_buy_runtime.py",
+        "src/alphaforge/ibkr/paper_sell.py",
+        "src/alphaforge/ibkr/paper_sell_runtime.py",
+        "src/alphaforge/ibkr/paper_execution.py",
+        "src/alphaforge/ibkr/paper_execution_register.py",
+        "src/alphaforge/ibkr/paper_operational.py",
+        "src/alphaforge/ibkr/paper_operational_history.py",
+        "src/alphaforge/ibkr/wire_transport.py",
+        "tools/ibkr_paper_operational.py",
+        "tools/verify_ibkr_supervised_lifecycle.py",
+    ):
+        path = synthetic_repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# Synthetic checkpoint: {name}\n")
+    git(synthetic_repo, "add", ".")
+    git(synthetic_repo, "commit", "-qm", "Synthetic operational checkpoint")
+    monkeypatch.setattr(
+        guard, "OBSERVER_BASE", git(synthetic_repo, "rev-parse", "HEAD").decode().strip()
+    )
+    (synthetic_repo / "tools/later.py").touch()
+    git(synthetic_repo, "add", ".")
+    git(synthetic_repo, "commit", "-qm", "Synthetic later addition")
+    with pytest.raises(ValueError, match="Unreviewed operational Paper source digest"):
+        guard.operational_inventory(synthetic_repo, previous)
+
+
+@pytest.fixture
+def observer_repo(synthetic_repo, monkeypatch):
+    previous = guard.git_inventory(synthetic_repo, "HEAD")
+    pins = {}
+    for name in guard.OBSERVER_FILES:
+        path = synthetic_repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = f"# Synthetic observer fixture: {name}\n".encode()
+        path.write_bytes(data)
+        pins[name] = ("100644", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(guard, "OBSERVER_FILES", pins)
+    git(synthetic_repo, "add", ".")
+    git(synthetic_repo, "commit", "-qm", "Synthetic reviewed observer")
+    return synthetic_repo, previous
+
+
+@pytest.mark.parametrize("name", guard.OBSERVER_FILES)
+@pytest.mark.parametrize("change", ["content", "mode", "delete"])
+def test_observer_rejects_committed_delta(observer_repo, name, change):
+    repo, previous = observer_repo
+    path = repo / name
+    if change == "content":
+        path.write_text("# Synthetic replacement\n")
+    elif change == "mode":
+        path.chmod(0o755)
+        git(repo, "update-index", "--chmod=+x", name)
+    else:
+        path.unlink()
+    git(repo, "add", "-u")
+    git(repo, "commit", "-qm", "Synthetic unreviewed observer change")
+    with pytest.raises(ValueError, match="Observer mismatch|Unreviewed observer inventory delta"):
+        guard.observer_inventory(repo, previous)
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [
+        ("tools/unexpected.py", "Unreviewed observer inventory delta"),
+        ("src/core.py", "HEAD mismatch"),
+        (guard.BEFORE, "HEAD mismatch"),
+    ],
+)
+def test_observer_rejects_changes_outside_reviewed_additions(observer_repo, name, error):
+    repo, previous = observer_repo
+    (repo / name).write_text("# Synthetic unreviewed change\n")
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", "Synthetic unrelated change")
+    with pytest.raises(ValueError, match=error):
+        guard.observer_inventory(repo, previous)
+
+
+@pytest.mark.parametrize("layer", ["Index", "Worktree"])
+def test_observer_checks_uncommitted_layers(observer_repo, layer):
+    repo, previous = observer_repo
+    name = "tools/ibkr_active_orders_once.py"
+    path = repo / name
+    original = path.read_bytes()
+    path.write_text("# Synthetic revision\n")
+    if layer == "Index":
+        git(repo, "add", name)
+        path.write_bytes(original)
+    with pytest.raises(ValueError, match=rf"{layer} mismatch.*{name}"):
+        guard.observer_inventory(repo, previous)

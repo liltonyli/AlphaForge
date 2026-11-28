@@ -11944,3 +11944,20 @@ restored its signal handlers and observed publication despite Stop. The final
 normal-exit check now follows restoration of every handler. The new end-to-end
 case requires clean closure and no output. The updated focused and selected
 regression run passed 243 cases under OS and Python network denial.
+
+### PR #93 protected inventory verification
+
+CI #183's Dashboard failure reproduced at `473adf1`. The operational
+inventory now verifies the 177 protected files at PR #92 merge `c712224`
+against the existing operational changes, modes and SHA-256 digest.
+The observer layer admits exactly two additions, each pinned to its
+reviewed SHA-256 and mode `100644`, and checks the resulting 179 files
+and historical audit records against HEAD, the index and the worktree.
+
+The focused suite passed 55 cases, including the original CI failure
+and negative tests for content, mode, deletion, extra source, historical
+evidence and index-only or worktree-only changes. All 154 Dashboard backend
+tests passed with loopback enabled. Repository-wide Ruff lint and format,
+Git whitespace, protected inventory and Dashboard offline checks passed.
+Independent Astra High review returned GO after verifying historical digests
+and comparing the observer pins with the original audited Git blobs.
