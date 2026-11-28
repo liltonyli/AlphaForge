@@ -42,6 +42,17 @@ OBSERVER_FILES = {
         "59d3027ce25688a2ca917c2cf828421a881888fc226297209c62e3f0c5ab8485",
     ),
 }
+REFUSAL_BASE = "a78ee5347a722885457e0d7f07dcbecda7c4dbf2"
+REFUSAL_FILES = {
+    "src/alphaforge/ibkr/active_order_observer.py": (
+        "100644",
+        "deab74abe2311a88e3b327bbfb1d57eed0297becbdf633a07b60f97bde927317",
+    ),
+    "tools/ibkr_active_orders_once.py": (
+        "100644",
+        "d7b26687c1a3223ce173ad125680449b5f54f45b1e40dc295457b475731dec00",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -406,16 +417,34 @@ def operational_inventory(root: Path, previous: Inventory) -> Inventory:
     return head
 
 
-def observer_inventory(root: Path, previous: Inventory) -> Inventory:
-    head = git_inventory(root, "HEAD")
+def observer_inventory(
+    root: Path, previous: Inventory, *, historical_commit: str | None = None
+) -> Inventory:
+    head = git_inventory(root, historical_commit or "HEAD")
     additions = {p: entry for p, entry in head.items() if p not in previous}
     if additions.keys() != OBSERVER_FILES.keys():
         raise ValueError("Unreviewed observer inventory delta")
     expected = previous | additions
-    hashes = validate_integration(root, expected)
+    if historical_commit:
+        compare(expected, head, "Historical observer")
+        hashes = content_hashes(root, additions)
+    else:
+        hashes = validate_integration(root, expected)
     reviewed = {p: (mode, hashes[p]) for p, (mode, _) in additions.items()}
     compare(OBSERVER_FILES, reviewed, "Observer")
     return expected
+
+
+def refusal_inventory(root: Path, previous: Inventory) -> Inventory:
+    head = git_inventory(root, "HEAD")
+    if head.keys() != previous.keys():
+        raise ValueError("Unreviewed refusal diagnostic inventory delta")
+    changed = {path: entry for path, entry in head.items() if previous[path] != entry}
+    if changed.keys() != REFUSAL_FILES.keys():
+        raise ValueError("Unreviewed refusal diagnostic inventory delta")
+    hashes = validate_integration(root, previous | changed)
+    compare(REFUSAL_FILES, {p: (mode, hashes[p]) for p, (mode, _) in changed.items()}, "Refusal")
+    return head
 
 
 def main() -> None:
@@ -439,7 +468,9 @@ def main() -> None:
     operational = operational_inventory(
         ROOT, reusable_inventory(ROOT, callback_inventory(ROOT, previous))
     )
-    current = observer_inventory(ROOT, operational)
+    git(ROOT, "merge-base", "--is-ancestor", REFUSAL_BASE, "HEAD")
+    previous = observer_inventory(ROOT, operational, historical_commit=REFUSAL_BASE)
+    current = refusal_inventory(ROOT, previous)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

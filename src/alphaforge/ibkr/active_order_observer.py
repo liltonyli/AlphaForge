@@ -10,7 +10,7 @@ from time import monotonic_ns, sleep
 from alphaforge.backtesting.models import decimal_math
 from alphaforge.ibkr.bootstrap import PAIRS, ProtobufEvidence, bootstrap_fields, bootstrap_types
 from alphaforge.ibkr.live_quote_probe import Endpoint
-from alphaforge.ibkr.observations import integer, number, require
+from alphaforge.ibkr.observations import ObservationError, integer, number, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
 from alphaforge.ibkr.wire import SDKBindings, _WireBoundary
 from alphaforge.ibkr.wire_transport import FramedConnection, Packet
@@ -36,6 +36,56 @@ _ALLOWED = {
     )
 }
 _ACTIVE = {"ApiPending", "PendingSubmit", "PreSubmitted", "Submitted", "PendingCancel"}
+_CALLBACK_NAMES = {name: name for proto in _ALLOWED.values() for name in (proto, PAIRS[proto][1])}
+_CALLBACK_NAMES.update(connectAck="connectAck", connectionClosed="connectionClosed")
+
+
+class ObserverRefusal(ObservationError):
+    """A fixed code and a snapshot of categories taken before SDK or cleanup unwinding."""
+
+    def __init__(self, code, events, *, actual, arity, wire_pair, cleanup):
+        super().__init__(code)
+        b = events.boundary
+        receipt = b.connection.writes.get(QUERY) if b and b.connection else None
+        if receipt and receipt.completed_record is not None:
+            query = "COMPLETE"
+        elif receipt or (
+            b
+            and any(r.direction == "write_begin" and r.operation == QUERY for r in b.trace.records)
+        ):
+            query = "UNCERTAIN"
+        else:
+            query = "NOT_STARTED"
+        if cleanup or (b and b.closing):
+            phase = "CLEANUP"
+        elif not events.ack or b.connecting:
+            phase = "HANDSHAKE"
+        elif query == "COMPLETE":
+            phase = "AFTER_QUERY"
+        elif b._active == QUERY or query == "UNCERTAIN":
+            phase = "QUERY_SEND"
+        else:
+            phase = "BEFORE_QUERY"
+        decoding = bool(b and b._decoding)
+        expected = _CALLBACK_NAMES.get(events.expected[0], "OTHER") if events.expected else "NONE"
+        name = _CALLBACK_NAMES.get(actual, "OTHER") if actual is not None else "NONE"
+        shape = "NONE"
+        if name == "error":
+            shape = {4: "FOUR", 5: "FIVE"}.get(arity, "OTHER")
+        if decoding or wire_pair:
+            origin = "WIRE_DISPATCH"
+        elif name == "error" and shape == "FOUR":
+            origin = "SDK_LOCAL_ERROR"
+        elif name in {"connectAck", "connectionClosed"}:
+            origin = "LIFECYCLE"
+        else:
+            origin = "UNATTRIBUTED"
+        self.detail = (
+            f"phase={phase} query={query} origin={origin} "
+            f"decode={'ACTIVE' if decoding else 'OUTSIDE'} actual={name} "
+            f"expected={expected} error_shape={shape}"
+        )
+        self.cleanup_failed = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,22 +186,36 @@ class _Callbacks:
         self.orders = {}
         self.statuses = {}
         self.identities = {}
+        self.first_refusal = None
+
+    def refusal(self, code, *, actual=None, arity=None, wire_pair=False, cleanup=False):
+        b = self.boundary
+        if self.first_refusal is None:
+            self.first_refusal = ObserverRefusal(
+                code, self, actual=actual, arity=arity, wire_pair=wire_pair, cleanup=cleanup
+            )
+        if cleanup or (b and b.closing):
+            self.first_refusal.cleanup_failed = True
+        return self.first_refusal
 
     @property
     def ready(self):
         return self.ack and self.accounts and self.next_id is not None
 
     def connectAck(self):
-        require(self.boundary.connecting and not self.ack, "observer_connect_ack")
+        if not self.boundary.connecting or self.ack:
+            raise self.refusal("observer_connect_ack", actual="connectAck")
         self.ack = True
 
     def connectionClosed(self):
-        require(self.boundary.closing and not self.closed, "observer_unexpected_close")
+        if not self.boundary.closing or self.closed:
+            raise self.refusal("observer_unexpected_close", actual="connectionClosed")
         self.closed = True
 
     def __getattr__(self, name):
         def receive(*args):
             if not self.expected or self.expected[0] != name or not self.boundary._decoding:
+                self.refusal("observer_unexpected_callback", actual=name, arity=len(args))
                 self.boundary._deny("observer_unexpected_callback")
             self.expected = self.expected[1:]
             self.calls.append(args)
@@ -203,10 +267,10 @@ class _Callbacks:
             require(self.next_id in {None, value}, "observer_next_id_conflict")
             self.next_id = value
         elif code == 204:
-            require(
-                args[0] == -1 and args[2] in {2104, 2106, 2158} and not args[4],
-                "observer_broker_error",
-            )
+            if not (args[0] == -1 and args[2] in {2104, 2106, 2158} and not args[4]):
+                raise self.refusal(
+                    "observer_broker_error", actual="error", arity=len(args), wire_pair=True
+                )
         elif code == 253:
             require(self.orders.keys() == self.statuses.keys(), "observer_unpaired_order")
             self.end = True
@@ -386,22 +450,37 @@ def _observe(
                 else:
                     sleep(0.001)
         finally:
-            b.close()
+            previous_faults = b.problems.copy() if events.first_refusal is not None else None
+            try:
+                b.close()
+            except Exception:
+                raise events.refusal("observer_incomplete_close", cleanup=True) from None
+            if previous_faults is not None and (
+                b.problems - previous_faults or not b.closed or (b.reader and not b.reader_joined)
+            ):
+                events.first_refusal.cleanup_failed = True
+        if events.first_refusal is not None:
+            raise events.first_refusal
         check_stop()
-        require(
+        if not (
             not b.violated
             and b.closed
             and b.reader_joined
             and events.closed
             and tuple(b.connection.writes) == ("api_hello", "startApi", QUERY)
-            and consumed == sum(len(r.data) for r in b.trace.records if r.direction == "inbound"),
-            "observer_incomplete_close",
-        )
+            and consumed == sum(len(r.data) for r in b.trace.records if r.direction == "inbound")
+        ):
+            raise events.refusal("observer_incomplete_close", cleanup=True)
         return {
             "OBSERVED_ACTIVE_ORDERS": len(events.orders),
             "ACCOUNT_WIDE_ORDER_COVERAGE": "UNVERIFIED",
             "coverage_limits": LIMITATIONS,
         }
+    except Exception:
+        # SDK handlers can translate or swallow a callback's exception.
+        if events.first_refusal is not None:
+            raise events.first_refusal from None
+        raise
     finally:
         # Keep the process-local lease on an unconfirmed descriptor/worker fence.
         # The one-shot process exits on this fault. There is no reuse or reconnect.
@@ -409,4 +488,7 @@ def _observe(
             (b.connection is None or b.connection.fenced)
             and (b.reader is None or not b.reader.is_alive())
         ):
-            lease.close()
+            try:
+                lease.close()
+            except Exception:
+                raise events.refusal("observer_incomplete_close", cleanup=True) from None
