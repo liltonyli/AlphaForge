@@ -12084,3 +12084,15 @@ Paper V1 acceptance still needs a supervised Paper observation and independent
 coverage of account activity and retained historical obligations. The existing
 operational register, per-order consent, funds and position checks, Stop and
 uncertain-write recovery remain the execution path for subsequent acceptance.
+
+### 2026-11-28 — Paper V1.0 acceptance after PR #96
+
+The supervised T0 observer subsequently completed on a real Paper session.
+The Owner attested to the external clients' outstanding order status. Historical
+journals, both broker confirmations, daily audit records and period statements
+corroborated the known executions. All four current digests matched the prior
+local baseline. Independent account-wide working orders, historical byte custody
+and a real cycle on the reusable operational profile remain unverified.
+Enrollment and execution remain NO-GO. The [V1 acceptance record](IBKR_PAPER_V1_ACCEPTANCE.md)
+contains the capability matrix, independent verification results, custody
+alternatives and the remaining release conditions.
