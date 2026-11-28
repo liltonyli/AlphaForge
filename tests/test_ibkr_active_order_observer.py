@@ -5,6 +5,7 @@ import importlib.util
 import socket
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -293,9 +294,15 @@ def test_public_refusal(
     with pytest.raises(ao.ObserverRefusal) as refused:
         rig.run()
     cleanup = "FAILED" if failure == "close" else "NO_FAILURE_REPORTED"
+    branch = {
+        "connect": " SDK_ERROR_BRANCH=OTHER",
+        "partial": " SDK_ERROR_BRANCH=FAIL_SEND_OORDER",
+    }.get(failure, "")
+    reason = " CLEANUP_REASON=CLOSE_CALLBACK,SOCKET_FENCE" if failure == "close" else ""
     assert launcher()._refusal_message(refused.value) == (
         f"Observation refused ({code}). phase={phase} query={query} origin={origin} "
-        f"decode={decode} actual={actual} expected={expected} error_shape={shape} cleanup={cleanup}"
+        f"decode={decode} actual={actual} expected={expected} error_shape={shape}{branch} "
+        f"cleanup={cleanup}{reason}"
     )
     assert capsys.readouterr() == ("", "")
     assert [code for code, _ in rig.peer.frames] == frames and rig.peer.closed
@@ -318,7 +325,8 @@ def test_cleanup_failure_preserves_first_callback_evidence(rig, monkeypatch, rai
     assert launcher()._refusal_message(exc.value) == (
         "Observation refused (observer_unexpected_callback). phase=AFTER_QUERY query=COMPLETE "
         "origin=WIRE_DISPATCH decode=ACTIVE actual=error expected=openOrdersEndProtoBuf "
-        "error_shape=FOUR cleanup=FAILED"
+        "error_shape=FOUR cleanup=FAILED "
+        f"CLEANUP_REASON={'OTHER' if raises else 'RESIDUAL_INGRESS'}"
     )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
 
@@ -328,7 +336,8 @@ def test_four_argument_error_in_expected_classic_slot_is_refused(rig, monkeypatc
 
     def wrong(decoder, payload):
         decoder.wrapper.errorProtoBuf(ErrorMessage.FromString(payload))
-        decoder.wrapper.error(-1, 1, 2104, ACCOUNT)
+        # A recognized numeric code inside controlled decoding is not a local SDK branch.
+        decoder.wrapper.error(-1, 1, 504, ACCOUNT)
 
     monkeypatch.setattr(rig.sdk.decoder, "processErrorMsgProtoBuf", wrong)
     rig.boot += frame(204, "ErrorMessage", id=-1, errorTime=1, errorCode=2104, errorMsg=ACCOUNT)
@@ -373,7 +382,10 @@ def test_secondary_cleanup_preserves_account_refusal(rig, monkeypatch, raises):
     with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
         rig.run()
     message = launcher()._refusal_message(exc.value)
-    assert "phase=BEFORE_QUERY query=NOT_STARTED" in message and message.endswith("cleanup=FAILED")
+    assert "phase=BEFORE_QUERY query=NOT_STARTED" in message
+    assert message.endswith(
+        "cleanup=FAILED CLEANUP_REASON=" + ("OTHER" if raises else "RESIDUAL_INGRESS")
+    )
     assert "origin=WIRE_DISPATCH decode=VERIFIED_PAIR actual=managedAccounts" in message
     assert ACCOUNT not in message and "DU999" not in message
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
@@ -399,7 +411,7 @@ def test_unknown_decoder_failure_with_residual_ingress_reports_cleanup(rig):
     assert launcher()._refusal_message(exc.value) == (
         "Observation refused (observer_incomplete_close). phase=CLEANUP query=COMPLETE "
         "origin=UNATTRIBUTED decode=OUTSIDE actual=NONE expected=orderStatus error_shape=NONE "
-        "cleanup=FAILED"
+        "cleanup=FAILED CLEANUP_REASON=RESIDUAL_INGRESS"
     )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271, 216]
 
@@ -409,8 +421,422 @@ def test_primary_refusal_with_missing_close_callback(rig, monkeypatch):
     monkeypatch.setattr(ao._Callbacks, "connectionClosed", lambda self: None)
     with pytest.raises(ao.ObserverRefusal, match="observer_account_mismatch") as exc:
         rig.run()
-    assert launcher()._refusal_message(exc.value).endswith("cleanup=FAILED")
+    assert (
+        launcher()
+        ._refusal_message(exc.value)
+        .endswith("cleanup=FAILED CLEANUP_REASON=CLOSE_CALLBACK")
+    )
     assert rig.peer.closed and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+@pytest.mark.parametrize(
+    ("fault", "branch", "reasons"),
+    [
+        ("buffered", "FAIL_SEND_OORDER", "RESIDUAL_INGRESS"),
+        ("eof", "NOT_CONNECTED", "RESIDUAL_INGRESS"),
+        ("fence", "NOT_CONNECTED", "CLOSE_CALLBACK,SOCKET_FENCE"),
+    ],
+)
+def test_query_branch_and_cleanup_facts(rig, monkeypatch, fault, branch, reasons):
+    from threading import Event
+
+    eof = Event()
+    recv = rig.peer.recv
+    native_query = rig.sdk.client.reqAllOpenOrders
+    rig.peer.fragment = 4096
+    if fault != "fence":
+        rig.boot += b"\x00"
+    rig.peer.fail_close = fault == "fence"
+    seen = []
+
+    def controlled_recv(size):
+        return b"" if eof.is_set() else recv(size)
+
+    def query(self):
+        b = self.wrapper.boundary
+        seen.append(b)
+        if fault == "eof":
+            eof.set()
+            b.reader.join(timeout=0.3)
+            assert not b.reader.is_alive()
+            assert self.connState == self.CONNECTED and not self.isConnected()
+        elif fault == "fence":
+            self.connState = self.DISCONNECTED
+        else:
+            assert self.isConnected() and b.connection.has_buffered_bytes
+        return native_query(self)
+
+    monkeypatch.setattr(rig.peer, "recv", controlled_recv)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    try:
+        with pytest.raises(ao.ObserverRefusal) as exc:
+            rig.run()
+        assert launcher()._refusal_message(exc.value) == (
+            "Observation refused (observer_unexpected_callback). phase=QUERY_SEND "
+            "query=NOT_STARTED "
+            "origin=SDK_LOCAL_ERROR decode=OUTSIDE actual=error expected=NONE error_shape=FOUR "
+            f"SDK_ERROR_BRANCH={branch} cleanup=FAILED CLEANUP_REASON={reasons}"
+        )
+        (b,) = seen
+        assert [code for code, _ in rig.peer.frames] == ["hello", 271]
+        assert ao.QUERY not in b.connection.writes and b.reader_joined
+        assert b.connection.fenced == (fault != "fence")
+        assert (b.lease._fd is None) == (fault != "fence")
+    finally:
+        if fault == "fence" and seen:
+            # Release only this synthetic fixture after verifying the retained lease.
+            rig.peer.fail_close = False
+            seen[0].connection.disconnect()
+            seen[0].lease.close()
+
+
+@pytest.fixture
+def refused_query(rig, monkeypatch, capsys):
+    """Exercise the native NOT_CONNECTED branch and capture its first refusal."""
+    native_query = rig.sdk.client.reqAllOpenOrders
+    invoke = ao._Boundary.invoke
+    operations, first = [], []
+
+    def counted_invoke(boundary, operation, args=()):
+        operations.append(operation)
+        return invoke(boundary, operation, args)
+
+    monkeypatch.setattr(ao._Boundary, "invoke", counted_invoke)
+
+    def observe(before_query=None):
+        native_disconnect = rig.sdk.client.disconnect
+        disconnect_calls = 0
+
+        def disconnect(self):
+            nonlocal disconnect_calls
+            disconnect_calls += 1
+            return native_disconnect(self)
+
+        def query(self):
+            b = self.wrapper.boundary
+            if before_query is None:
+                self.connState = self.DISCONNECTED
+            else:
+                before_query(b)
+            try:
+                return native_query(self)
+            except ao.ObserverRefusal as exc:
+                first.append((b, exc))
+                raise
+
+        monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+        monkeypatch.setattr(rig.sdk.client, "disconnect", disconnect)
+        with pytest.raises(ao.ObserverRefusal) as exc:
+            rig.run()
+        ((b, initial),) = first
+        assert exc.value is initial is b.events.first_refusal
+        assert operations == ["startApi", ao.QUERY] and disconnect_calls == 1
+        assert tuple(b.connection.writes) == ("api_hello", "startApi")
+        assert [code for code, _ in rig.peer.frames] == ["hello", 271]
+        assert rig.peer.closed and b.connection.fenced
+        assert capsys.readouterr() == ("", "")
+        return b, launcher()._refusal_message(exc.value)
+
+    return observe
+
+
+def expected_query_refusal(reasons):
+    cleanup = f"FAILED CLEANUP_REASON={reasons}" if reasons else "NO_FAILURE_REPORTED"
+    return (
+        "Observation refused (observer_unexpected_callback). phase=QUERY_SEND query=NOT_STARTED "
+        "origin=SDK_LOCAL_ERROR decode=OUTSIDE actual=error expected=NONE error_shape=FOUR "
+        f"SDK_ERROR_BRANCH=NOT_CONNECTED cleanup={cleanup}"
+    )
+
+
+def test_cleanup_repeated_socket_failure(rig, monkeypatch, refused_query):
+    eof = Event()
+    recv, close = rig.peer.recv, rig.peer.close
+    cleanup_closes = []
+    seen = []
+    rig.peer.fragment = 4096
+    rig.boot += b"\x00"
+
+    def physical_close():
+        during_cleanup = seen[0].closing
+        cleanup_closes.append(during_cleanup)
+        if not during_cleanup or cleanup_closes.count(True) == 1:
+            raise OSError(ACCOUNT)
+        close()
+
+    def disconnect_before_query(boundary):
+        seen.append(boundary)
+        eof.set()
+        boundary.reader.join(timeout=0.4)
+        assert not boundary.reader.is_alive() and not boundary.connection.fenced
+        assert "wire_socket_close_failed" in boundary.problems
+
+    monkeypatch.setattr(rig.peer, "recv", lambda size: b"" if eof.is_set() else recv(size))
+    monkeypatch.setattr(rig.peer, "close", physical_close)
+    b, message = refused_query(disconnect_before_query)
+    assert False in cleanup_closes and cleanup_closes.count(True) == 2
+    assert b.reader_joined and not b.reader.is_alive() and b.lease._fd is None
+    assert message == expected_query_refusal("CLOSE_CALLBACK,RESIDUAL_INGRESS,SOCKET_FENCE")
+
+
+@pytest.fixture
+def held_reader(rig, monkeypatch):
+    release = Event()
+    run = rig.sdk.reader.run
+
+    def hold_reader(reader):
+        run(reader)
+        release.wait(timeout=3)
+
+    monkeypatch.setattr(rig.sdk.reader, "run", hold_reader)
+    try:
+        yield release
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("raises", [True, False], ids=["exception", "timeout"])
+def test_cleanup_first_join_failure_then_reader_exits(
+    rig, monkeypatch, refused_query, held_reader, raises
+):
+    join = rig.sdk.reader.join
+    joins = []
+
+    def fail_first_join(reader, timeout=None):
+        joins.append(timeout)
+        if len(joins) == 1:
+            if raises:
+                raise RuntimeError(ACCOUNT)
+            join(reader, timeout=timeout)
+            assert reader.is_alive()
+            return
+        held_reader.set()
+        return join(reader, timeout=timeout)
+
+    monkeypatch.setattr(rig.sdk.reader, "join", fail_first_join)
+    b, message = refused_query()
+    assert len(joins) == 2
+    assert b.reader_joined and not b.reader.is_alive() and b.lease._fd is None
+    assert message == expected_query_refusal("READER")
+
+
+def test_cleanup_sdk_exception_and_reader_timeout(rig, monkeypatch, refused_query, held_reader):
+    disconnect = rig.sdk.client.disconnect
+    seen = []
+
+    def fail_after_disconnect(self):
+        seen.append(self.wrapper.boundary)
+        disconnect(self)
+        raise RuntimeError(ACCOUNT)
+
+    monkeypatch.setattr(rig.sdk.client, "disconnect", fail_after_disconnect)
+    try:
+        b, message = refused_query()
+        assert seen == [b] and b.events.closed
+        assert not b.reader_joined and b.reader.is_alive() and b.lease._fd is not None
+        assert message == expected_query_refusal("OTHER,READER")
+    finally:
+        held_reader.set()
+        if seen:
+            seen[0].reader.join(timeout=1)
+            assert not seen[0].reader.is_alive()
+            seen[0].lease.close()
+
+
+def test_cleanup_sdk_translates_socket_failure(rig, monkeypatch, refused_query):
+    disconnect, close = rig.sdk.client.disconnect, rig.peer.close
+    attempts = []
+
+    def fail_first_close():
+        attempts.append("close")
+        if len(attempts) == 1:
+            raise OSError(ACCOUNT)
+        close()
+
+    def translate_disconnect(self):
+        try:
+            disconnect(self)
+        except OSError:
+            raise RuntimeError(ACCOUNT) from None
+
+    monkeypatch.setattr(rig.peer, "close", fail_first_close)
+    monkeypatch.setattr(rig.sdk.client, "disconnect", translate_disconnect)
+    b, message = refused_query()
+    assert attempts == ["close", "close"]
+    assert b.reader_joined and not b.reader.is_alive() and b.lease._fd is None
+    assert message == expected_query_refusal("CLOSE_CALLBACK,OTHER,SOCKET_FENCE")
+
+
+def test_cleanup_lease_reader_probe_fails(rig, monkeypatch, refused_query):
+    rig.peer.fragment = 4096
+    rig.boot += b"\x00"
+    close = ao._Boundary.close
+    probes = []
+
+    def close_then_fail_probe(boundary):
+        close(boundary)
+        assert boundary.reader_joined and not boundary.reader.is_alive()
+
+        def fail_probe():
+            probes.append(boundary)
+            raise RuntimeError(ACCOUNT)
+
+        monkeypatch.setattr(boundary.reader, "is_alive", fail_probe)
+
+    monkeypatch.setattr(ao._Boundary, "close", close_then_fail_probe)
+    try:
+        b, message = refused_query()
+        assert probes == [b] and b.lease._fd is not None
+        assert message == expected_query_refusal("READER,RESIDUAL_INGRESS")
+    finally:
+        if probes:
+            probes[0].lease.close()
+
+
+@pytest.mark.parametrize("prior_refusal", [False, True], ids=["completed-query", "sdk-refusal"])
+@pytest.mark.parametrize(
+    "socket_fenced,reader_alive,reasons",
+    [
+        (True, False, ""),
+        (True, True, "READER"),
+        (False, False, "SOCKET_FENCE"),
+        (False, True, "READER,SOCKET_FENCE"),
+    ],
+    ids=["clean", "reader", "socket", "both"],
+)
+def test_final_lease_fences_at_cli_exit(
+    rig, monkeypatch, capfd, prior_refusal, socket_fenced, reader_alive, reasons
+):
+    import json
+    import multiprocessing
+    import runpy
+    import sys
+
+    from alphaforge.ibkr import activation_io, sdk_source
+
+    cli = launcher()
+    rig.body = order() + status() + rig.end
+    native_query = rig.sdk.client.reqAllOpenOrders
+    check_fences = ao._Boundary.can_release_lease
+    queries, first, probes = [], [], []
+
+    class Terminal:
+        def read(self, prompt, **kwargs):
+            return ACCOUNT if prompt.startswith("Enter ") else prompt.split("Type ")[1].strip()
+
+        def close(self):
+            pass
+
+    def query(self):
+        queries.append(self.wrapper.boundary)
+        if prior_refusal:
+            self.connState = self.DISCONNECTED
+        try:
+            return native_query(self)
+        except ao.ObserverRefusal as exc:
+            first.append(exc)
+            raise
+
+    def final_probe(b):
+        # Change only the final lease check, after normal close and both joins.
+        assert b.connection.fenced and b.reader_joined and not b.reader.is_alive()
+        probes.append(b)
+        b.connection.fenced = socket_fenced
+        monkeypatch.setattr(b.reader, "is_alive", lambda: reader_alive)
+        return check_fences(b)
+
+    monkeypatch.setattr(ao._Boundary, "can_release_lease", final_probe)
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", query)
+    monkeypatch.setattr(activation_io, "OperatorTerminal", Terminal)
+    monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(rig.sdk))
+    monkeypatch.setattr(cli._ProbeActivation, "open_socket", lambda act: rig.peer)
+    args = ["--observe-once", "--approved-source-sha256", cli.source_digest(cli.ROOT)]
+    monkeypatch.setattr(sys, "argv", [cli.__file__, *args, "--client-id", "19"])
+
+    def run_cli():
+        try:
+            runpy.run_path(cli.__file__, run_name="__main__")
+        except SystemExit as exit_status:
+            (b,) = probes
+            try:
+                assert (b.lease._fd is not None) == bool(reasons)
+                assert queries == [b] and rig.peer.closed
+                assert [code for code, _ in rig.peer.frames] == (
+                    ["hello", 271] if prior_refusal else ["hello", 271, 216]
+                )
+                if prior_refusal:
+                    (original,) = first
+                    assert exit_status.__context__ is original is b.events.first_refusal
+                else:
+                    assert b.events.end and len(b.events.orders) == 1
+            finally:
+                b.lease.close()
+            raise
+
+    # The child inherits both network denials and the synthetic SDK fixtures.
+    # Running __main__ gives a process exit status for sys.exit(message).
+    child = multiprocessing.get_context("fork").Process(target=run_cli)
+    child.start()
+    child.join(timeout=8)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("Synthetic observer CLI did not exit")
+    out, err = capfd.readouterr()
+    if not prior_refusal and not reasons:
+        assert child.exitcode == 0 and err == ""
+        assert json.loads(out)["OBSERVED_ACTIVE_ORDERS"] == 1
+        return
+    assert child.exitcode == 1 and out == ""
+    if prior_refusal:
+        expected = expected_query_refusal(reasons)
+    else:
+        expected = (
+            "Observation refused (observer_incomplete_close). phase=CLEANUP query=COMPLETE "
+            "origin=UNATTRIBUTED decode=OUTSIDE actual=NONE expected=NONE error_shape=NONE "
+            f"cleanup=FAILED CLEANUP_REASON={reasons}"
+        )
+    assert err == expected + "\n"
+
+
+def test_reader_and_residual_facts_survive_later_lease_failure(rig, monkeypatch):
+    rig.peer.fragment = 4096
+    rig.boot += b"\x00"
+    close = ao._Boundary.close
+    release = runtime_lease.LocalClientLease.close
+
+    def failed_reader_join(boundary):
+        close(boundary)
+        boundary.reader_joined = False
+        boundary.fail("wire_reader_not_joined")
+
+    def failed_release(lease):
+        release(lease)
+        raise OSError(ACCOUNT)
+
+    monkeypatch.setattr(ao._Boundary, "close", failed_reader_join)
+    monkeypatch.setattr(runtime_lease.LocalClientLease, "close", failed_release)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    message = launcher()._refusal_message(exc.value)
+    assert message.endswith(
+        "SDK_ERROR_BRANCH=FAIL_SEND_OORDER cleanup=FAILED "
+        "CLEANUP_REASON=OTHER,READER,RESIDUAL_INGRESS"
+    )
+    assert ACCOUNT not in message and [code for code, _ in rig.peer.frames] == ["hello", 271]
+
+
+def test_local_branch_ignores_error_text_and_untyped_code(rig, monkeypatch):
+    def ambiguous(self):
+        self.wrapper.error(-1, 1, ["504"], "NOT_CONNECTED FAIL_SEND_OORDER " + ACCOUNT)
+
+    monkeypatch.setattr(rig.sdk.client, "reqAllOpenOrders", ambiguous)
+    with pytest.raises(ao.ObserverRefusal) as exc:
+        rig.run()
+    message = launcher()._refusal_message(exc.value)
+    assert message.endswith("SDK_ERROR_BRANCH=OTHER cleanup=NO_FAILURE_REPORTED")
+    assert ACCOUNT not in message and "504" not in message
+    assert [code for code, _ in rig.peer.frames] == ["hello", 271] and rig.peer.closed
 
 
 def test_reordered_exact_repeats_multiple_clients(rig):

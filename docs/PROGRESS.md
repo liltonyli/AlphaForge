@@ -11980,3 +11980,64 @@ secondary cleanup failures. The protected source guard retains the original
 PR #93 file pins at merge a78ee53 and admits the reviewed replacement bytes
 and modes of the observer and launcher only. Broker access was not authorized.
 Paper execution and operational enrollment remain NO-GO.
+
+### T0 local SDK error branch and cleanup categories
+
+The refusal diagnostic uses the numeric code of a four-argument local SDK error
+to distinguish NOT_CONNECTED and FAIL_SEND_OORDER. Unknown or non-integer
+codes become OTHER. The SDK message and payload are never rendered. After a
+failed close, the diagnostic reports the distinct cleanup facts in a stable
+order while retaining the first refusal and its query write state.
+
+All 88 observer tests passed with pinned SDK 1052.1 and Synthetic Peer under
+macOS and Python network denial. With zero query writes, a connected peer with
+partial ingress produced FAIL_SEND_OORDER plus RESIDUAL_INGRESS. EOF with
+partial ingress produced NOT_CONNECTED plus RESIDUAL_INGRESS. Independently
+failing the socket fence produced NOT_CONNECTED plus CLOSE_CALLBACK and
+SOCKET_FENCE, and retained the client lease. These are synthetic results.
+The cause of the earlier Paper refusal remains unknown.
+
+### T0 observer cleanup attribution
+
+Five synthetic cases failed at `5263a85`. A repeated physical close failure
+lost SOCKET_FENCE after the independent fence succeeded. A raised first reader
+join became OTHER, and a timed-out first join disappeared after the final join.
+An independent SDK disconnect exception lost OTHER alongside a reader timeout
+or when the SDK translated a physical close exception.
+
+The observer now records each failed stage as it happens. Final socket,
+reader, callback and ingress checks supplement those facts. An exception that
+propagates from a classified operation keeps its original type. The three
+required cases retain the first NOT_CONNECTED refusal, with zero query writes
+and no published count. Their complete cleanup categories are respectively
+CLOSE_CALLBACK,RESIDUAL_INGRESS,SOCKET_FENCE, then READER, then OTHER,READER.
+The stuck reader retains its lease. The two confirmed fences release theirs.
+A separate case checks that failure to confirm reader exit at lease release
+also retains the lease and the existing refusal and cleanup categories.
+
+With SDK 1052.1, Synthetic Peer and macOS and Python network denial, all
+94 observer cases, four prior independent counterexamples and 131 bootstrap,
+lease, wire and I/O ordering regressions passed. All 62 protected guard tests
+passed. The new inventory layer pins only the observer after checking the
+original category pins at `5263a85`.
+Real broker connection remains unauthorized. Paper execution and operational
+enrollment remain NO-GO.
+
+Independent Astra High re-review of `c45ba83` confirmed the three original
+counterexamples and returned AUDIT NO-GO. When the final lease probe reported
+a live reader after a successful join, the CLI retained the lease and still
+published the count. With an earlier SDK refusal it omitted READER.
+
+The observer now makes its final socket and reader checks before selecting the
+refusal or constructing the count. Either unconfirmed fence retains the lease
+and blocks publication. If both checks fail, both categories are attached to
+the first refusal. The protected inventory verifies the `c45ba83` pins before
+checking this observer revision.
+
+Under the same two network denials, 102 observer cases, eight independent
+cases and 131 affected regressions passed. Eight CLI cases cover both query
+outcomes against all four final fence combinations. Only a completed query
+with both fences confirmed exited zero and published the synthetic count.
+Every final fence failure exited one with empty stdout and retained the lease.
+The run emitted nine Python fork deprecation warnings. All 63 protected
+guard cases passed, as did repository-wide Ruff lint and formatting.
