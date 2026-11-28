@@ -12041,3 +12041,46 @@ with both fences confirmed exited zero and published the synthetic count.
 Every final fence failure exited one with empty stdout and retained the lease.
 The run emitted nine Python fork deprecation warnings. All 63 protected
 guard cases passed, as did repository-wide Ruff lint and formatting.
+
+### 2026-11-28 — T0 observer query admission during inbound processing
+
+On the PR #95 baseline (`7be8fe2`), the foreground could find the packet queue
+empty after `managedAccounts` and `nextValidId` while the reader held part of a
+subsequent frame, or had extracted it and had yet to publish it to the queue.
+Both schedules reproduced a premature SDK query invocation with an admissible
+synthetic farm notice. The physical gate refused the request before its write
+began. In SDK 1052.1 the protobuf method maps exceptions during serialization
+or sending to local error 516. The split 2106 notice reproduced `QUERY_SEND`,
+`NOT_STARTED`, `SDK_LOCAL_ERROR`, `FAIL_SEND_OORDER` and failed cleanup with
+`RESIDUAL_INGRESS`. The cleanup category records ingress retained at teardown.
+The bytes, scheduling and order count of the earlier Paper session remain unknown.
+
+The foreground now holds the transport's existing I/O fence from the final
+ingress check through the single SDK invocation. When the reader has acquired
+bytes that have yet to be decoded, the foreground releases the fence and
+continues processing within the original deadline. The physical gate repeats
+the check at send time. End-of-orders still requires a completed query write
+before the first byte of its frame. Socket fencing, reader join and lease
+checks still precede publication.
+
+Reproduce with the pinned SDK and the in-memory peer on macOS from this checkout.
+Use the project Python 3.12.16 interpreter for `python`.
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+  python -IB tools/verify_ibkr_supervised_lifecycle.py \
+  --sdk-source "$HOME/Applications/TWS API 1052.01/source/pythonclient" \
+  tests/test_ibkr_active_order_observer.py tests/test_ibkr_bootstrap.py \
+  tests/test_ibkr_runtime_lease.py tests/test_ibkr_wire.py tests/test_ibkr_io_ordering.py
+```
+
+All seven new timing cases failed on the baseline and passed after the change.
+The five focused suites passed 240 cases under macOS and Python network denial,
+with nine fork deprecation warnings. The 63 protected-inventory guard cases,
+repository Ruff lint and formatting, and 585 existing synthetic identity,
+execution admission and crash-recovery cases also passed.
+
+Paper V1 acceptance still needs a supervised Paper observation and independent
+coverage of account activity and retained historical obligations. The existing
+operational register, per-order consent, funds and position checks, Stop and
+uncertain-write recovery remain the execution path for subsequent acceptance.
