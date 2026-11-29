@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from test_ibkr_paper_buy_financial import sample
 
-from alphaforge.ibkr import activation_io
+from alphaforge.ibkr import activation_io, paper_operational
 from alphaforge.ibkr import paper_buy_runtime as runtime
 from alphaforge.ibkr.paper_buy_diagnostics import BuyStage, BuyStopped, failure_stage
 
@@ -26,6 +26,7 @@ def entry():
 @pytest.mark.parametrize("stage", [BuyStage.CONNECTION_CONSENT, BuyStage.PREMISES_CONSENT])
 @pytest.mark.parametrize("failure", ["timeout", "mismatch", "missing", "interrupt"])
 def test_preconnection_consent_stops_before_lease_and_slot(monkeypatch, tmp_path, stage, failure):
+    monkeypatch.setattr(paper_operational, "canonical_root", lambda: tmp_path / "PaperBuyV1")
     proposal = sample()[0]
     terminal = activation_io.OperatorTerminal.__new__(activation_io.OperatorTerminal)
     calls = []
@@ -85,9 +86,16 @@ def test_real_terminal_reader_uses_sixty_second_deadline(monkeypatch, elapsed, a
     data = iter(b"ACCEPT PAPER PREMISES\n")
     flags = [0, 0, 0, activation_io.termios.ECHO, 0, 0, []]
     restored = []
+    displayed = bytearray()
+
+    def write(fd, chunk):
+        count = min(4, len(chunk))
+        displayed.extend(chunk[:count])
+        return count
+
     monkeypatch.setattr(activation_io.termios, "tcgetattr", lambda fd: flags)
     monkeypatch.setattr(activation_io.termios, "tcsetattr", lambda *a: restored.append(a[2]))
-    monkeypatch.setattr(activation_io.os, "write", lambda *a: None)
+    monkeypatch.setattr(activation_io.os, "write", write)
     monkeypatch.setattr(activation_io.os, "read", lambda *a: bytes([next(data)]))
     monkeypatch.setattr(activation_io, "monotonic_ns", lambda: now[0])
 
@@ -106,6 +114,7 @@ def test_real_terminal_reader_uses_sixty_second_deadline(monkeypatch, elapsed, a
         with pytest.raises(ValueError, match="operator_approval_expired"):
             terminal.read("synthetic prompt", secret=False, deadline_ns=60_000_000_000)
     assert restored[-1] == flags
+    assert displayed == b"synthetic prompt\n"
 
 
 @pytest.mark.parametrize(
