@@ -142,12 +142,14 @@ the shared acceptance record sanitized.
 
 ### Release integration
 
-The proposed release denies `--enroll-history` and `--execute-paper-once` with
+The current release denies `--enroll-history` and `--execute-paper-once` with
 exit status 2 and `Stopped. Operational release requires independent evidence.`
 This happens before opening custody, loading the SDK or requesting terminal
 consent. The operational core and socket boundary also enforce the closed release gate.
-Both guarded actions need a future, independently reviewed eligibility path
-for account-wide coverage and custody before they can run. There is no user or
+The strict release path requires an independently verified cutoff and custody.
+The [prospective BUY proposal](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md)
+sets out a separate, limited functional decision when global coverage remains
+unverified. Both modes stay closed pending a reviewed implementation. There is no user or
 CLI enable override for this release. The guard changes the source fingerprint.
 The no-argument launchers remain available for offline fingerprint checks.
 The separately consented T0 observer is limited to its scoped read-only query.
@@ -164,18 +166,16 @@ correlation tool serves its original detached review.
   through its completed query. The recorded cutoff uses the local clock.
 - [x] Record the accepted prospective custody disposition. See
   [evidence custody](#evidence-custody).
-- [ ] Resolve independent account-wide working-order coverage for the intended
-  Paper account. Record the broker source, observation timestamp and timezone,
-  observed count or complete rows, inclusion of TWS manual, Mobile and other API
-  clients, filters and any timing gap. Establish which cutoff and interval each
-  source covers. The earlier cutoff view and interval evidence remain inadequate.
-  A fresh T0 can provide another scoped observation if separately authorized.
-  Its zero count still leaves account-wide coverage unverified.
-- [ ] Review the pending broker support outcomes. The account-wide coverage
-  inquiry is pending. The Owner reports a second pending inquiry whose scope is
-  absent from the sanitized record. Record authenticated outcomes and their
-  proven scope. A pending response leaves its evidence question open. Any support
-  contact or broker evidence collection needs its own one-time Owner authorization.
+- [ ] Establish a new prospective cutoff for the intended Paper account. Record
+  scope, account, times and clock sources, complete rows/counts, filters, known
+  channels and the supervised interval. A fully evidenced zero supports the
+  strict point-in-time finding. For a limited-evidence trial apply the separate
+  [proposal and stop conditions](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md).
+  Historical gaps keep their prior grades. A new API-visible zero alone is insufficient.
+- [x] End outreach for account-wide proof per the Owner's decision. Preserve
+  existing replies, receipts and their scope. A support response is not a
+  prerequisite for the prospective review. This decision establishes no new
+  broker fact and makes no finding on any other inquiry.
 - [ ] Obtain separate one-time Owner authorization for offline enrollment at the
   fixed operational paths. Require effective release eligibility and independent
   source and evidence pins before using `--enroll-history`. The locked replay
@@ -189,11 +189,15 @@ correlation tool serves its original detached review.
 
 ### One authorized Paper order
 
+The general guarded design below covers two sides. The proposed prospective
+trial is limited to the first one-share BUY. Its first claim must exhaust the
+entire trial, including after successful archive or interruption.
+
 - [ ] Verify the intended personal Paper TWS login, exact enrolled account and
   client ID, loopback `127.0.0.1:7497`, API write setting, synchronized clock,
   exclusive custody and regular XNYS hours. Obtain fresh independent working-order
   evidence at a known cutoff, account for any gap through the order review and
-  stop if coverage or external activity is uncertain. Historical observations
+  stop if a required source or intervening activity is unaccounted for. Historical observations
   and Owner attestations retain their own cutoffs and provenance.
 - [ ] Obtain one-time Owner authority for this specific proposed session and
   separate foreground `CONNECT REAL IBKR PAPER` consent for its single connection.
@@ -210,8 +214,8 @@ correlation tool serves its original detached review.
   the one-share SPY LMT/DAY terms, side, limit, fee allowance and expiry. The
   Owner's separate, unexpired `APPROVE PAPER BUY` or `APPROVE PAPER SELL`
   confirmation binds the exact encoded order and permits a single physical
-  submission. A later SELL or any other order requires its own fresh session,
-  checks and approvals.
+  submission. The proposed trial ends at the first claim. Any later order is
+  outside its authority.
 - [ ] Close the session and inspect its result. The candidate success is
   `ARCHIVED` with `FILLED_OBSERVED`, one complete approved frame, consistent
   terminal status and executions, associated fees and `retry_authorized=false`.
@@ -227,8 +231,9 @@ correlation tool serves its original detached review.
 
 - [ ] After the one order, obtain separate one-time Owner authorization for
   read-only broker evidence collection. Preserve the original trade-level Flex
-  confirmation, available broker order/audit history, and account-wide working-order
-  and position evidence at a stated post-order cutoff. Record the exact Paper
+  confirmation, available broker order/audit history, and working-order and
+  position evidence at a stated post-order cutoff. Use the scope required for
+  the selected decision and retain any global coverage limitation. Record the exact Paper
   account, date/timezone, filters, complete pages or rows, all-client/manual
   coverage, corrections and any timing gap. Trade confirmations establish
   executions for their covered terms and interval. Working orders and positions
@@ -247,7 +252,8 @@ correlation tool serves its original detached review.
   correspondence leaves reconciliation open and holds in place.
 - [ ] Record the terminal result, independent matching finding, evidence cutoffs,
   remaining financial limitations, and explicit Owner and independent review
-  disposition before marking real V1.0 accepted. Until every applicable gate is
+  disposition for the exact claim. A limited functional pass retains account-wide
+  coverage as `UNVERIFIED` and keeps strict release at NO-GO. Until every applicable gate is
   evidenced, keep enrollment, execution and final acceptance **NO-GO** as applicable.
   A successful local archive alone is insufficient for acceptance. Settlement,
   financing and strict financial validation remain unverified under Paper

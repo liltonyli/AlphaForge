@@ -12146,3 +12146,16 @@ conflict, separate Owner approvals and independent one-order reconciliation.
 The earlier API-visible count of zero has its original scope. Independent
 account-wide working-order coverage remains unverified. Operational enrollment,
 Paper execution and final real acceptance remain **NO-GO**.
+
+### 2026-11-28 — Prospective Paper acceptance review
+
+The Owner ended outreach for historical account-wide order proof. The
+[prospective cutoff decision](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md) describes
+how an independently reviewed current observation can support a single Paper
+BUY, with an explicitly limited claim if provider-wide completeness remains
+unverified. Known blind channels and unbounded intervening activity still block
+the trial. The design requires a pilot-wide durable attempt limit in addition
+to the existing per-order approval. A synthetic rehearsal rejects reuse of the
+archived BUY approval for an otherwise eligible SELL, with no second order
+write and the cash, fee and share claims retained. Operational enrollment,
+execution and real acceptance remain blocked on this revision.
