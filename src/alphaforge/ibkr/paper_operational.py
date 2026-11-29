@@ -8,11 +8,11 @@ import sys
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from time import monotonic_ns
 
-from alphaforge.backtesting.models import decimal_math
+from alphaforge.backtesting.models import CENT, decimal_math
 from alphaforge.ibkr.activation_io import OperatorTerminal, _private_directory
 from alphaforge.ibkr.live_quote_probe import source_digest
 from alphaforge.ibkr.observations import require
@@ -44,17 +44,90 @@ SOURCE_ROOT = Path(__file__).resolve().parents[3]
 REGISTER = "PaperOperationalV11"
 ENROLLMENT = "PaperOperationalV11Enrollment"
 CUSTODY = (
-    "I have inspected all Paper orders, executions, fees and activity across clients and manual "
-    "trading since the pinned history. The first round trip and this register account for all "
-    "activity and holds. There are no unknown orders, other obligations or pending corrections.",
-    "I control this Mac and Paper TWS exclusively. Other launchers and clients are stopped. "
-    "The clock is synchronized. Restoring all local history or external trades can hide an order.",
+    "I reviewed the signed prospective cutoff, all known working-order sources, positions, funds, "
+    "intervening activity and carried obligations. No known source, obligation or discrepancy "
+    "is unresolved. The historical SELL remains locally CONFLICT and all original holds remain.",
+    "I control all known writers through close. External activity, a custody gap or changed "
+    "evidence stops the trial. The clock is synchronized. Restoring all local copies can hide "
+    "a claim. Earlier account-wide history and historical trade-date bytes remain unverified.",
 )
 
 
-def require_operational_release():
-    """No intake currently verifies the independent evidence required for release."""
-    raise ValueError("operational_release_blocked_pending_independent_evidence")
+def require_cutoff_packet(packet):
+    """Reject a legacy grant before touching custody, the SDK or a terminal."""
+    require(
+        isinstance(packet, Path) and packet.is_absolute(),
+        "operational_release_blocked_pending_independent_evidence",
+    )
+
+
+def _pilot_binding(base, history, deployment):
+    history_sha256 = digest(history)
+    return dict(
+        history_sha256=history_sha256,
+        register_sha256=digest(
+            (
+                "prospective-pilot-pristine-register-v1",
+                str(base / REGISTER),
+                history_sha256,
+                deployment,
+            )
+        ),
+    )
+
+
+def _pilot_terms(evidence):
+    return dict(
+        pilot_id=evidence.pilot_id,
+        reviewed_paper_login=evidence.login,
+        limit=evidence.limit,
+        fee_budget=evidence.fee_budget,
+        ceiling=evidence.ceiling,
+    )
+
+
+def _cutoff_review(evidence):
+    return _pilot_terms(evidence) | dict(
+        receipt_sha256=evidence.receipt_sha256,
+        earliest_observation=evidence.earliest,
+        latest_observation=evidence.latest,
+        current_account_wide_scope=evidence.grade,
+        account_wide_verified_at=evidence.verified_at,
+        residual_disposition=(
+            "I explicitly accept the residual possibility of working orders outside the reviewed "
+            "known sources for this one BUY. Account-wide coverage remains UNVERIFIED."
+            if evidence.grade == "UNVERIFIED"
+            else "Account-wide scope was verified only at the reviewed cutoff."
+        ),
+        available_funds=evidence.available_funds,
+        total_cash_value=evidence.total_cash_value,
+        expires_at=evidence.expires_at,
+    )
+
+
+@decimal_math
+def _read_cutoff(packet, base, history, deployment, source):
+    from alphaforge.ibkr.paper_pilot_evidence import read_pilot_evidence
+
+    require_cutoff_packet(packet)
+    evidence = read_pilot_evidence(
+        packet,
+        account=history["account"],
+        client_id=history["client_id"],
+        source_sha256=source,
+        deployment_sha256=deployment,
+        **_pilot_binding(base, history, deployment),
+    )
+    capacity = min(evidence.available_funds, evidence.total_cash_value, CAP).quantize(
+        CENT, rounding=ROUND_FLOOR
+    )
+    retained = history["opening_cash_holds"].quantize(CENT, rounding=ROUND_CEILING)
+    debit = evidence.limit + evidence.fee_budget
+    require(
+        debit <= evidence.ceiling and debit + retained <= capacity,
+        "pilot_reviewed_cash_insufficient",
+    )
+    return evidence
 
 
 @dataclass(frozen=True)
@@ -300,9 +373,16 @@ def _inode(path):
     return info.st_dev, info.st_ino
 
 
-def enroll_operational(sdk, terminal: OperatorTerminal, pins: HistoryPins, *, source_sha256: str):
+def enroll_operational(
+    sdk,
+    terminal: OperatorTerminal,
+    pins: HistoryPins,
+    *,
+    source_sha256: str,
+    packet: Path | None = None,
+):
     """One offline enrollment at the OS user's fixed path, independent of account/client inputs."""
-    require_operational_release()
+    require_cutoff_packet(packet)
     base = _base()
     root, anchor = base / REGISTER, base / ENROLLMENT
     witness = _witness(base)
@@ -311,12 +391,22 @@ def enroll_operational(sdk, terminal: OperatorTerminal, pins: HistoryPins, *, so
     )
     deployment = _deployment(source_sha256)
     with _history(base, sdk, pins) as (history, check):
+        cutoff = _read_cutoff(packet, base, history, deployment, source_sha256)
         review = history | dict(
-            source_sha256=source_sha256, deployment_sha256=deployment, custody=CUSTODY
+            source_sha256=source_sha256,
+            deployment_sha256=deployment,
+            custody=CUSTODY,
+            pilot=_pilot_terms(cutoff),
+            enrollment_cutoff=_cutoff_review(cutoff),
         )
         _confirm(terminal, review, "ENROLL PAPER HISTORY", monotonic_ns() + 60_000_000_000)
         check()
         require(_deployment(source_sha256) == deployment, "deployment_changed")
+        require(
+            _read_cutoff(packet, base, history, deployment, source_sha256) == cutoff,
+            "pilot_enrollment_cutoff_changed",
+        )
+        cutoff.check_fresh()
         witness.mkdir(mode=0o700)
         parent_fd = os.open(witness.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -334,6 +424,76 @@ def enroll_operational(sdk, terminal: OperatorTerminal, pins: HistoryPins, *, so
 
 class _OperationalRegister(_Register):
     profile = OPERATIONAL
+
+    def check_cutoff(self):
+        require(getattr(self, "packet", None) is not None, "pilot_signed_cutoff_required")
+        evidence = self.read_cutoff(self.packet)
+        require(
+            evidence == self.cutoff and _pilot_terms(evidence) == self.header["pilot"],
+            "pilot_cutoff_changed",
+        )
+        active = self.state["active"]
+        if active is not None:
+            require(
+                active["cutoff_sha256"] == evidence.receipt_sha256, "pilot_claim_cutoff_changed"
+            )
+        evidence.check_fresh()
+        return evidence
+
+    def claim(self, side, limit, fee_budget):
+        require(not self.state["pilot_consumed"], "pilot_already_consumed")
+        self.check_custody()
+        evidence = self.check_cutoff()
+        result = super().claim(side, limit, fee_budget, cutoff_sha256=evidence.receipt_sha256)
+        # Only the process that made this irreversible claim may request connection consent.
+        self.fresh_claim = self.state["active"]["session"]
+        self.claim_head = self.store._head
+        return result
+
+    def check_review_head(self, review):
+        active = self.state["active"]
+        require(
+            active["session"] == review["proposal"]["session"]
+            and self.claim_head == review["register_head"],
+            "pilot_claim_head_changed",
+        )
+        if active["phase"] == "CLAIMED":
+            # START and BROKER are the only transitions before order declaration.
+            require(
+                self.sequence == 2 and self.store._head == self.claim_head,
+                "pilot_claim_head_changed",
+            )
+            return
+        # At the physical write the only permissible successor to the reviewed head
+        # is the exact PREPARED declaration. check_custody verifies both external copies.
+        declaration = dict(
+            session=active["session"], order_id=review["order_id"], review_sha256=digest(review)
+        )
+        require(
+            self.sequence == 3
+            and active["phase"] == "POTENTIALLY_SENT"
+            and all(active[key] == value for key, value in declaration.items())
+            and self.store._head
+            == _digest(self.claim_head, self.sequence, "PREPARED", dumps(declaration)),
+            "pilot_declaration_changed",
+        )
+
+    def confirm_connection(self, slot, terminal, consent):
+        active = self.state["active"]
+        require(
+            self.fresh_claim is not None
+            and self.fresh_claim == active["session"]
+            and consent["current_claim"] == active,
+            "pilot_fresh_claim_required",
+        )
+        self.fresh_claim = None
+        self.check_custody()
+        require(consent["cutoff"] == _cutoff_review(self.check_cutoff()), "pilot_cutoff_changed")
+        _confirm(terminal, consent, "CONNECT REAL IBKR PAPER", monotonic_ns() + 60_000_000_000)
+        accepted_at = slot.now()
+        slot.commit("START", {"consent": consent, "at": accepted_at})
+        self.connection_consent = slot
+        return accepted_at
 
     def check_files(self, *, native_stage):
         root = self.root
@@ -421,7 +581,7 @@ def _private_db(root):
 
 
 @contextmanager
-def _open_operational(sdk, source_sha256):
+def _open_operational(sdk, source_sha256, *, packet=None):
     base = _base()
     root = base / REGISTER
     os.close(_private_directory(root))
@@ -441,6 +601,8 @@ def _open_operational(sdk, source_sha256):
                 source_sha256=source_sha256,
                 deployment_sha256=deployment,
                 custody=CUSTODY,
+                pilot=header["pilot"],
+                enrollment_cutoff=header["enrollment_cutoff"],
                 anchor_inode=_inode(base / ENROLLMENT),
                 witness_inode=_inode(_witness(base)),
             )
@@ -449,6 +611,18 @@ def _open_operational(sdk, source_sha256):
             book = _OperationalRegister(root, store, header["account"], header["client_id"])
             book.check_history, book.sequence = check, len(entries)
             book.check_custody(native_stage="inspection")
+            book.packet = packet
+            book.fresh_claim = book.connection_consent = None
+            if packet is not None:
+                require(not book.state["pilot_consumed"], "pilot_already_consumed")
+
+                def read_cutoff(path):
+                    require(_deployment(source_sha256) == deployment, "deployment_changed")
+                    return _read_cutoff(path, base, history, deployment, source_sha256)
+
+                book.read_cutoff = read_cutoff
+                book.cutoff = read_cutoff(packet)
+                require(_pilot_terms(book.cutoff) == book.header["pilot"], "pilot_enrollment_terms")
             yield book
 
 
@@ -461,6 +635,9 @@ def inspect_operational(sdk, source_sha256):
             retained=book.state["retained"],
             active=book.state["active"],
             history=book.state["history"],
+            pilot_consumed=book.state["pilot_consumed"],
+            functional_signoff=False,
+            independent_reconciliation="PENDING",
             retry_authorized=False,
             trading_authorized=False,
         )

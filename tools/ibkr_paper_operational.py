@@ -35,6 +35,7 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--enroll-history", action="store_true")
     modes.add_argument("--execute-paper-once", action="store_true")
+    parser.add_argument("--cutoff-packet", type=Path)
     parser.add_argument("--approved-source-sha256")
     for name in ("buy-journal", "sell-journal", "buy-confirmation", "sell-confirmation"):
         parser.add_argument("--" + name + "-sha256")
@@ -50,10 +51,10 @@ def main(argv=None):
         print(json.dumps({"transport": "DISABLED", "source_sha256": source_digest(ROOT)}))
         return 0
 
-    from alphaforge.ibkr.paper_operational import require_operational_release
+    from alphaforge.ibkr.paper_operational import require_cutoff_packet
 
     try:
-        require_operational_release()
+        require_cutoff_packet(args.cutoff_packet)
     except ValueError:
         print("Stopped. Operational release requires independent evidence.", file=sys.stderr)
         return 2
@@ -85,11 +86,15 @@ def main(argv=None):
 
         sys.addaudithook(deny_network)
         with stage_sdk(default_sdk_source()) as sdk, closing(OperatorTerminal()) as tty:
-            enroll_operational(sdk, tty, pins, source_sha256=args.approved_source_sha256)
+            enroll_operational(
+                sdk, tty, pins, source_sha256=args.approved_source_sha256, packet=args.cutoff_packet
+            )
         print("History enrolled. Paper transport disabled.")
     else:
         if any(v is not None for v in vars(pins).values()) or any(v is None for v in terms):
-            parser.error("one order requires fresh side, limit and fee budget only")
+            parser.error("one pilot BUY requires the signed cutoff, side, limit and fee budget")
+        if args.side != "buy":
+            parser.error("this pilot admits one BUY only")
         with closing(OperatorTerminal()) as tty, foreground_stop(SessionStop()) as stop:
             result = run_operational_order(
                 tty,
@@ -98,8 +103,23 @@ def main(argv=None):
                 fee_budget=args.fee_budget,
                 source_sha256=args.approved_source_sha256,
                 stop=stop,
+                packet=args.cutoff_packet,
             )
-        print(json.dumps({k: result[k] for k in ("phase", "status", "retry_authorized")}))
+        print(
+            json.dumps(
+                {
+                    k: result[k]
+                    for k in (
+                        "phase",
+                        "status",
+                        "pilot_consumed",
+                        "retry_authorized",
+                        "independent_reconciliation",
+                        "functional_signoff",
+                    )
+                }
+            )
+        )
     return 0
 
 

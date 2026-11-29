@@ -12189,3 +12189,33 @@ to the existing per-order approval. A synthetic rehearsal rejects reuse of the
 archived BUY approval for an otherwise eligible SELL, with no second order
 write and the cash, fee and share claims retained. Operational enrollment,
 execution and real acceptance remain blocked on this revision.
+
+### 2026-11-28 — Supervised Paper BUY pilot implementation
+
+The Owner authorized engineering for one one-share SPY LMT/DAY BUY in regular
+hours on the existing Paper account. The operational entry authenticates the
+reviewer's signed, scoped cutoff against an OS-administered public key,
+the retained originals and the locked account history. A limited review keeps
+account-wide coverage UNVERIFIED. A complete-scope receipt specifies its
+verified instant. The offline preparation helper produces private binding
+values and can check a completed packet against the same admission rules.
+The [runbook and blank template](IBKR_PAPER_OPERATIONAL_V11.md#preparing-the-private-review-packet)
+describe the reviewer and operator steps.
+
+The durable first START spends the account's pilot before connection consent.
+Both independent watermarks advance before the database commit. New receipts,
+references, restarts and a completed archive cannot create a second attempt.
+The physical write rechecks receipt bytes and originals, both clocks, current
+native evidence, exact approved payload, lease, Stop, declared register head,
+shorter pre-existing deadlines and risk. The local archive records independent
+reconciliation PENDING and functional signoff false.
+
+Synthetic review found that an inventory could omit the known pilot client,
+and that insufficient signed funds could survive until the native cash check.
+The intake now requires the known client and accounts for all retained cash
+before enrollment or claim. The native check remains at execution. Development
+verified the authenticated receipt, both grades, signed limits, the two TTY
+decisions, crash and concurrency boundaries, changed originals and balances,
+and post-archive refusal using synthetic inputs. No real reviewer key was
+provisioned, no private broker evidence was collected, and enrollment,
+execution and final real acceptance remain NO-GO.

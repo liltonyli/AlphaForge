@@ -762,3 +762,29 @@ def test_real_controlling_tty_one_order(book, run):
             os.waitpid(pid, 0)
         os.close(fd)
     assert inspect(book)["history"][0]["phase"] == "ARCHIVED"
+
+
+def test_archived_buy_approval_cannot_authorize_new_synthetic_sell(book, run, tty, monkeypatch):
+    order, peers = run
+    read = OperatorTerminal.read
+    approved = {}
+
+    def replay_old_approval(self, prompt, **kwargs):
+        phrase = read(self, prompt, **kwargs)
+        verb, digest = phrase.rsplit(" ", 1)
+        if verb == "APPROVE PAPER BUY":
+            approved["buy"] = digest
+        if verb == "APPROVE PAPER SELL":
+            assert digest != approved["buy"]
+            return f"{verb} {approved['buy']}"
+        return phrase
+
+    monkeypatch.setattr(OperatorTerminal, "read", replay_old_approval)
+    assert order()["phase"] == "ARCHIVED"
+    with pytest.raises(ValueError, match="owner_denied_or_expired"):
+        order(Side.SELL, 301)
+    assert not any(code == 203 for code, _ in peers[-1].frames)
+    result = inspect(book)
+    assert len(result["history"]) == 1
+    assert result["active"]["phase"] == "CLAIMED"
+    assert result["active"]["session"] != result["history"][0]["session"]

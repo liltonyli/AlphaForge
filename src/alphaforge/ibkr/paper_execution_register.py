@@ -21,7 +21,7 @@ from alphaforge.paper.models import amount
 from alphaforge.paper.storage import StateStore
 
 PROFILE = "reusable-ibkr-paper-v1-synthetic"
-OPERATIONAL = "reusable-ibkr-paper-operational-v1.1"
+OPERATIONAL = "prospective-single-spy-paper-buy-v1"
 DB = "register.sqlite3"
 ATTEMPT = "attempt.sqlite3"
 MARKER = "declaration"
@@ -58,6 +58,7 @@ def _initial(header, profile=PROFILE):
         "inventory": 0,
         "retained": header["opening_cash_holds"],
         "last_order_id": floor,
+        **({"pilot_consumed": False} if profile == OPERATIONAL else {}),
     }
 
 
@@ -124,12 +125,26 @@ def _transition(header, state, kind, event):
         "RECOVERY": {"session", "artifacts", "review_sha256"},
         "DONE": {"session", "perm_id", "exec_ids", "artifacts"},
     }
+    if header["profile"] == OPERATIONAL:
+        shapes["START"].add("cutoff_sha256")
     require(kind in shapes and set(event) == shapes[kind], "register_event_shape")
     if "review_sha256" in event:
         require(re.fullmatch(r"[0-9a-f]{64}", event["review_sha256"]), "register_approval_digest")
     active = state["active"]
     history = state["history"]
     if kind == "START":
+        if header["profile"] == OPERATIONAL:
+            require(
+                not state["pilot_consumed"] and not history and active is None,
+                "pilot_already_consumed",
+            )
+            pilot = header["pilot"]
+            require(
+                event["side"] == Side.BUY.value
+                and (event["limit"], event["fee_budget"]) == (pilot["limit"], pilot["fee_budget"])
+                and re.fullmatch(r"[0-9a-f]{64}", event["cutoff_sha256"]),
+                "pilot_exact_buy_required",
+            )
         require(active is None, "previous_session_frozen")
         session, ref = event["session"], event["key"]
         prior = {x[k] for x in history for k in ("session", "key")}
@@ -155,18 +170,16 @@ def _transition(header, state, kind, event):
         p.validate()
         amount(p.limit, positive=True, tick="cent")
         cash = p.fee_budget + (p.limit if side is Side.BUY else Decimal(0))
+        if header["profile"] == OPERATIONAL:
+            require(cash <= pilot["ceiling"], "pilot_order_ceiling")
         require(state["retained"] + cash <= CAP, "register_budget")
         require(state["inventory"] == int(side is Side.SELL), "register_inventory")
         if side is Side.SELL:
             require(header["opening_share_holds"] == 0, "share_already_reserved")
-        if header["profile"] == OPERATIONAL and side is Side.SELL:
-            # The sole current share must descend from a completed *new* BUY.
-            latest = history[-1]
-            require(latest["phase"] == "ARCHIVED" and latest["side"] == "buy", "missing_new_lot")
-            event = event | {"source_buy_session": latest["session"]}
         return state | {
+            **({"pilot_consumed": True} if header["profile"] == OPERATIONAL else {}),
             "active": event
-            | {"phase": "ALLOCATED", "cash_hold": cash, "share_hold": int(side is Side.SELL)}
+            | {"phase": "ALLOCATED", "cash_hold": cash, "share_hold": int(side is Side.SELL)},
         }
     require(active is not None and event["session"] == active["session"], "wrong_active_session")
     if kind == "BROKER":
@@ -220,6 +233,8 @@ def _transition(header, state, kind, event):
             "native_identity_reused",
         )
     record = active | event | {"phase": "ARCHIVED", "status": "FILLED_OBSERVED"}
+    if header["profile"] == OPERATIONAL:
+        record.update(functional_signoff=False, independent_reconciliation="PENDING")
     return state | {
         "active": None,
         "history": (*history, record),
@@ -275,7 +290,7 @@ class _Register:
         self.store.append(kind, event, updated)
         self.state = updated
 
-    def claim(self, side, limit, fee_budget):
+    def claim(self, side, limit, fee_budget, *, cutoff_sha256=None):
         require(type(side) is Side, "order_side")
         event = dict(
             session=uuid.uuid4().hex,
@@ -284,6 +299,8 @@ class _Register:
             limit=limit,
             fee_budget=fee_budget,
         )
+        if cutoff_sha256 is not None:
+            event["cutoff_sha256"] = cutoff_sha256
         self.append("START", event)
         folder = self.root / event["session"]
         folder.mkdir(mode=0o700)
