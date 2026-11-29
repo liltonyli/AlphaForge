@@ -398,6 +398,64 @@ def test_operational_cycle_pty(issue, enrolled, sdk, cli):
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_archived_approval_cannot_authorize_a_later_session(issue, enrolled, sdk, monkeypatch):
+    _, _, source, _ = enrolled
+    order, peers = issue
+    opening = op.inspect_operational(sdk, source)
+    holds = opening["historical_holds"]
+    assert (holds["old_sell_shares"], holds["successor_sell_shares"]) == (0, 1)
+    assert holds["reserved_lot_buy_ref"] == LINK.order_ref
+    assert holds["reserved_lot_buy_ref"] != holds["reserved_lot_sell_ref"]
+    assert opening["retained"] == sum(
+        holds[field] for field in ("buy_cash", "buy_fees", "old_sell_fees", "successor_sell_fees")
+    )
+
+    confirmation = {}
+    connect = []
+
+    def read(self, prompt, **kwargs):
+        phrase = prompt.rsplit("Type exactly: ", 1)[1].strip()
+        verb, digest = phrase.rsplit(" ", 1)
+        if verb == "CONNECT REAL IBKR PAPER":
+            connect.append(digest)
+            return phrase
+        confirmation[verb] = digest
+        if verb == "APPROVE PAPER SELL":
+            return f"{verb} {confirmation['APPROVE PAPER BUY']}"
+        assert verb == "APPROVE PAPER BUY"
+        return phrase
+
+    monkeypatch.setattr(OperatorTerminal, "read", read)
+    first = order()
+    assert (first["phase"], first["status"]) == ("ARCHIVED", "FILLED_OBSERVED")
+    assert first["retry_authorized"] is first["trading_authorized"] is False
+    assert sum(code == 203 for code, _ in peers[0].frames) == 1
+
+    with pytest.raises(ValueError, match="owner_denied_or_expired"):
+        order(Side.SELL, 351)
+    assert len(connect) == 2 and connect[0] != connect[1]
+    assert confirmation["APPROVE PAPER BUY"] != confirmation["APPROVE PAPER SELL"]
+    assert not any(code == 203 for code, _ in peers[1].frames)
+
+    result = op.inspect_operational(sdk, source)
+    assert result["retry_authorized"] is result["trading_authorized"] is False
+    assert result["historical_holds"] == holds
+    assert result["retained"] == opening["retained"] + D(105)
+    (archive,) = result["history"]
+    assert archive["session"] == first["session"]
+    assert (archive["phase"], archive["status"]) == ("ARCHIVED", "FILLED_OBSERVED")
+    active = result["active"]
+    assert active["session"] != first["session"]
+    assert active["source_buy_session"] == first["session"]
+    assert (active["phase"], active["cash_hold"], active["share_hold"]) == ("CLAIMED", D(5), 1)
+
+    with pytest.raises(ValueError, match="previous_session_frozen"):
+        order(Side.SELL, 352)
+    assert not peers[2].frames
+    assert op.inspect_operational(sdk, source) == result
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
 @pytest.mark.parametrize(
     "mode",
     [

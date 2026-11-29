@@ -5,7 +5,8 @@
 There is no user or CLI enable override. The guard changes the source
 fingerprint. The enrollment and execution designs below require a future,
 independently reviewed evidence intake and separate one-time Owner authorization.
-See the [release checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist).
+See the [release checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist) and
+the [one-BUY cutoff proposal](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md).
 
 The foreground design is scoped to one SPY share, conId 756733, LMT/DAY in XNYS regular hours. The supported installation is one reviewed checkout and Python installation, one macOS user and one personal Paper TWS login on IPv4 loopback port 7497. The enrolled account and client ID come from the canonical historical journals. A monitored, broker-connected acceptance has yet to take place.
 
