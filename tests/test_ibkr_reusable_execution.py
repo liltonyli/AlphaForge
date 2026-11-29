@@ -118,7 +118,11 @@ def make_peer(sdk, side, oid, mode, stop):
     from ibapi.protobuf.Position_pb2 import Position
 
     tags = ("AvailableFunds", "TotalCashValue") if side is Side.BUY else ("AvailableFunds",)
-    funds = "110" if mode == "funds" else "1900"
+    funds = {
+        "funds": "110",
+        "funds_underscore": "1_900",
+        "funds_whitespace": " 1900 ",
+    }.get(mode, "1900")
     peer = full_peer(sdk, FakeSocket, P, summary_tags=tags, cash_values=dict.fromkeys(tags, funds))
     peer.short, peer.fragment = 65536, 4096
     previous = peer.reply
@@ -156,7 +160,18 @@ def make_peer(sdk, side, oid, mode, stop):
                     return prefix + sdk.comm.make_msg_proto(target, payload) + tail
                 prefix += peer.framed(frame)
             pytest.fail("synthetic target frame missing")
-        if code == 261 and (side is Side.SELL or mode == "unexpected_position"):
+        if code == 209 and mode in ("tick_whitespace", "tick_rounded"):
+            from ibapi.protobuf.ContractData_pb2 import ContractData
+
+            _, frame, tail = sdk.comm.read_msg(previous(peer, code))
+            details = ContractData.FromString(frame[4:])
+            details.contractDetails.minTick = (
+                " 0.01 " if mode == "tick_whitespace" else "1.000000000000000001"
+            )
+            return proto(210, details) + tail
+        if code == 261 and (
+            side is Side.SELL or mode in ("unexpected_position", "position_lexeme")
+        ):
             row = Position(
                 account=P.account,
                 position="1",
@@ -170,6 +185,8 @@ def make_peer(sdk, side, oid, mode, stop):
                     primaryExch="ARCA",
                 ),
             )
+            if mode == "position_lexeme":
+                row.position, row.avgCost = ("1_", 99) if side is Side.SELL else ("0_", 0)
             return proto(261, row) + previous(peer, code)
         if code != 203:
             return previous(peer, code)
@@ -227,6 +244,10 @@ def make_peer(sdk, side, oid, mode, stop):
         if mode == "late":
             Timer(0.04, peer.push, args=(fee,)).start()
             return fill + status
+        if mode == "status_lexeme":
+            message = OrderStatus.FromString(status[8:])
+            message.filled = "1_"
+            return fill + proto(203, message) + fee
         if mode in ("status_collapsed", "status_reordered"):
             complete = OrderStatus.FromString(status[8:])
             complete.ClearField("status")
@@ -423,6 +444,7 @@ def test_buy_sell_buy_with_restart(book, run, tty):
         "status_reordered",
         "status_collapsed",
         "fee_collapsed",
+        "status_lexeme",
     ),
 )
 def test_open_order_echo_bound_to_approved_terms(book, run, side, mode):
@@ -521,6 +543,21 @@ def test_presend_risk_denials_require_controlled_retirement(book, run, tty, mode
     assert inspect(book)["active"]["phase"] == "CLAIMED"
     reg.retire_presend(book, P.account, P.client_id, tty[0])
     assert order(oid=302)["phase"] == "ARCHIVED"
+
+
+@pytest.mark.parametrize("side", (Side.BUY, Side.SELL))
+@pytest.mark.parametrize(
+    "mode",
+    ("funds_underscore", "funds_whitespace", "position_lexeme", "tick_whitespace", "tick_rounded"),
+)
+def test_invalid_native_financial_inputs_block_before_a_write(book, run, side, mode):
+    order, peers = run
+    if side is Side.SELL:
+        assert order()["phase"] == "ARCHIVED"
+    with pytest.raises(ValueError):
+        order(side, 301, mode)
+    assert not any(code == 203 for code, _ in peers[-1].frames)
+    assert inspect(book)["active"]["phase"] == "CLAIMED"
 
 
 def test_stop_during_owner_review(book, run, monkeypatch, tty):

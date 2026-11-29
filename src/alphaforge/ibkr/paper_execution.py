@@ -59,6 +59,13 @@ from alphaforge.paper.storage import StateStore
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 OBSERVE_NS = 10_000_000_000
+_NATIVE_DECIMALS = {
+    "orderStatusProtoBuf": ("filled", "remaining"),
+    "positionProtoBuf": ("position",),
+    "openOrderProtoBuf": ("order.totalQuantity", "order.filledQuantity"),
+    "executionDetailsProtoBuf": ("execution.shares", "execution.cumQty"),
+    "contractDataProtoBuf": ("contractDetails.minTick",),
+}
 PREMISES = (
     "Synthetic Paper Functional Acceptance; settlement and financing NOT_VERIFIED.",
     "I reviewed all retained cash, fees and share claims. All other obligations are accounted for.",
@@ -131,7 +138,22 @@ class _HistoryFence:
                 "ambiguous_native_packet",
             )
             self.pending_proto_size = None
+            self._check_native_decimals(name, args[0])
         super().receive(name, args, kwargs)
+
+    @decimal_math
+    def _check_native_decimals(self, name, message):
+        # The pinned decoder can normalize malformed decimal strings (and
+        # converts minTick to a float). Validate the original financial fields.
+        for path in _NATIVE_DECIMALS.get(name, ()):
+            parent, _, key = path.rpartition(".")
+            container = getattr(message, parent) if parent else message
+            if container.HasField(key):
+                raw = getattr(container, key)
+                require(raw.isascii(), "invalid_native_decimal")
+                value = observations.number(raw, signed=True)
+                if key == "minTick":
+                    require(value > 0 and self.proposal.limit % value == 0, "buy_limit_tick")
 
     def _order_status(self, args, *, sell):
         _SellCapture._order_status(self, args, sell=sell)
@@ -150,6 +172,10 @@ class _HistoryFence:
         super()._native_identity(order_id, client_id, perm_id)
 
     def _project(self, name, args):
+        if name == "accountSummary":
+            # The SDK preserves summary strings for both classic and protobuf replies.
+            require(args[3].isascii(), "invalid_native_decimal")
+            observations.number(args[3])
         if name == "openOrder" and self.sent:
             self._check_order_echo()
         if name == "execDetails":

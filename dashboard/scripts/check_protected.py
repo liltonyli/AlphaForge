@@ -89,7 +89,7 @@ PAPER_READINESS_BASE = "224202fd7606c7b93396fdfafdc93fb69bc7d5c4"
 PAPER_READINESS_FILES = {
     "src/alphaforge/ibkr/paper_execution.py": (
         "100644",
-        "9fe97a77aec24578f4ac0a8677dea6847a3727bd1d65b9aac94e92f6105e8587",
+        "abf8acdd171f3b620f2520a966031f3f1ec6fcd2e3ba1a1f3ef4dd1d60ea858c",
     ),
     "src/alphaforge/ibkr/paper_operational.py": (
         "100644",

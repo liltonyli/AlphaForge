@@ -12118,7 +12118,9 @@ fields that the SDK collapsed while decoding account, funds, quote and terminal
 status messages. The reusable boundary now compares each physical protobuf
 payload's length with the decoded message size before using its evidence.
 Reordered fields remain supported. Unsupported echo fields, uncorroborated
-cumulative quantities and missing commissions keep the order frozen.
+cumulative quantities and missing commissions keep the order frozen. Raw native cash and
+quantity strings must pass decimal validation before SDK normalization. The
+limit must also be divisible by the original decimal minimum tick.
 
 The development run passed 212 lifecycle, crash-recovery, native reconciliation
 and client lease cases with SDK 1052.1 under macOS and Python network denial.
