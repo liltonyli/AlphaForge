@@ -30,6 +30,7 @@ from alphaforge.ibkr.paper_buy_runtime import (
     _sdk_limit_order,
     _wait,
 )
+from alphaforge.ibkr.paper_execution_classic import check_classic_packet
 from alphaforge.ibkr.paper_execution_register import (
     ATTEMPT,
     CAP,
@@ -312,6 +313,14 @@ class _RegisteredBoundary(_SellBoundary):
         try:
             super().decode(packet)
             require(self.capture.pending_proto_size is None, "missing_native_projection")
+            if code <= 200:
+                check_classic_packet(
+                    code,
+                    self.sdk.comm.read_fields(payload),
+                    self._client.decoder.msgId2handleInfo[code],
+                    self.negotiated_version,
+                    self.capture.proposal.limit,
+                )
         finally:
             self.capture.pending_proto_size = None
 

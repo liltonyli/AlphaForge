@@ -89,7 +89,11 @@ PAPER_READINESS_BASE = "224202fd7606c7b93396fdfafdc93fb69bc7d5c4"
 PAPER_READINESS_FILES = {
     "src/alphaforge/ibkr/paper_execution.py": (
         "100644",
-        "abf8acdd171f3b620f2520a966031f3f1ec6fcd2e3ba1a1f3ef4dd1d60ea858c",
+        "c487f5c178b65c966045251685cebc3cc80410a78390a3498d1791b9233b64cb",
+    ),
+    "src/alphaforge/ibkr/paper_execution_classic.py": (
+        "100644",
+        "9ba9370558b47f1c9507895d34c66dc999f788ef533e4225a1654eed227ea985",
     ),
     "src/alphaforge/ibkr/paper_operational.py": (
         "100644",
@@ -487,12 +491,13 @@ def revision_inventory(
     previous: Inventory,
     pins: Inventory,
     *,
+    additions: frozenset[str] = frozenset(),
     historical_commit: str | None = None,
 ) -> Inventory:
     head = git_inventory(root, historical_commit or "HEAD")
-    if head.keys() != previous.keys():
+    if additions.intersection(previous) or head.keys() != previous.keys() | additions:
         raise ValueError("Unreviewed protected revision delta")
-    changed = {path: entry for path, entry in head.items() if previous[path] != entry}
+    changed = {path: entry for path, entry in head.items() if previous.get(path) != entry}
     if changed.keys() != pins.keys():
         raise ValueError("Unreviewed protected revision delta")
     hashes = (
@@ -541,7 +546,12 @@ def main() -> None:
     previous = revision_inventory(
         ROOT, previous, INGRESS_HANDOFF_FILES, historical_commit=PAPER_READINESS_BASE
     )
-    current = revision_inventory(ROOT, previous, PAPER_READINESS_FILES)
+    current = revision_inventory(
+        ROOT,
+        previous,
+        PAPER_READINESS_FILES,
+        additions=frozenset({"src/alphaforge/ibkr/paper_execution_classic.py"}),
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

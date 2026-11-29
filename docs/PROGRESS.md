@@ -12120,7 +12120,12 @@ payload's length with the decoded message size before using its evidence.
 Reordered fields remain supported. Unsupported echo fields, uncorroborated
 cumulative quantities and missing commissions keep the order frozen. Raw native cash and
 quantity strings must pass decimal validation before SDK normalization. The
-limit must also be divisible by the original decimal minimum tick.
+limit must also be divisible by the original decimal minimum tick. Classic
+messages have their own token checks. Independent synthetic cases reproduced
+malformed Classic account, order ID and position values being admitted, and
+prices or fees outside the allowed bounds rounding back inside. Validation now
+uses the original tokens before accepting the SDK projection. Supported
+Classic position layouts v1, v2 and v3 have positive controls.
 
 The development run passed 212 lifecycle, crash-recovery, native reconciliation
 and client lease cases with SDK 1052.1 under macOS and Python network denial.
@@ -12131,7 +12136,8 @@ new cases with the same isolated SDK verifier:
 sandbox-exec -p '(version 1)(allow default)(deny network*)' \
   .venv/bin/python -B -I tools/verify_ibkr_supervised_lifecycle.py \
   --sdk-source "$HOME/Applications/TWS API 1052.01/source/pythonclient" \
-  tests/test_ibkr_reusable_execution.py tests/test_ibkr_paper_operational.py
+  tests/test_ibkr_reusable_execution.py tests/test_ibkr_reusable_classic.py \
+  tests/test_ibkr_paper_operational.py
 ```
 
 The [final acceptance checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist)

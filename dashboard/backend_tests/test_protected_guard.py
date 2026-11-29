@@ -400,6 +400,19 @@ def test_observer_checks_uncommitted_layers(observer_repo, layer):
         guard.observer_inventory(repo, previous)
 
 
+def test_revision_requires_declared_additions_and_exact_pins(observer_repo):
+    repo, previous = observer_repo
+    additions = frozenset(guard.OBSERVER_FILES)
+    with pytest.raises(ValueError, match="Unreviewed protected revision delta"):
+        guard.revision_inventory(repo, previous, guard.OBSERVER_FILES)
+    head = guard.revision_inventory(repo, previous, guard.OBSERVER_FILES, additions=additions)
+    assert head == guard.git_inventory(repo, "HEAD")
+    with pytest.raises(ValueError, match="Unreviewed protected revision delta"):
+        guard.revision_inventory(repo, head, guard.OBSERVER_FILES, additions=additions)
+    with pytest.raises(ValueError, match="Revision mismatch"):
+        guard.revision_inventory(repo, previous, guard.REFUSAL_FILES, additions=additions)
+
+
 @pytest.mark.parametrize(
     "fault",
     [
