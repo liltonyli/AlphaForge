@@ -1,14 +1,17 @@
 """Offline operational entry point, using consumed synthetic journals and the pinned SDK."""
 
+import errno
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
 import select
+import shutil
 import signal
 import stat
-from contextlib import nullcontext
+from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
@@ -37,8 +40,13 @@ from alphaforge.ibkr.activation_io import OperatorTerminal
 from alphaforge.ibkr.paper_buy_diagnostics import BuyStopped
 from alphaforge.ibkr.paper_buy_runtime import _CaptureSession
 from alphaforge.ibkr.paper_sell_presend import ORIGINAL_SOURCE
-from alphaforge.paper.codec import loads
 from alphaforge.paper.storage import StorageError
+
+TTY_FOREGROUND = OperatorTerminal.require_foreground
+ENROLL = "OWNER_REVIEWED ENROLL PAPER HISTORY"
+REFRESH = "OWNER_REVIEWED REPLACE CUTOFF"
+CONNECT = "CONNECT REAL IBKR PAPER"
+APPROVE = "OWNER_APPROVED PAPER BUY"
 
 
 def sha(raw):
@@ -170,10 +178,11 @@ def legacy(sdk, buy_materials, harness, tmp_path, monkeypatch):
     root.rename(base / "PaperSellV1")
     buy_path.parent.rename(base / "PaperBuyV1")
     monkeypatch.setattr(op, "canonical_root", lambda: base / "PaperBuyV1")
-    # Each test owns freshly generated fictional custody. Only issue() supplies a fake peer.
+    # Each test owns fresh fictional custody and connects only through synthetic_transport.
     monkeypatch.setattr(rt, "socket", SimpleNamespace(socket=lambda *_: pytest.fail("real socket")))
     monkeypatch.setattr(paper_sell_postfill, "rth_close", lambda t: t + timedelta(hours=1))
     source_pin = rt.source_digest(rt.SOURCE_ROOT)
+    monkeypatch.setattr(OperatorTerminal, "require_foreground", lambda *_: None)
     tty = OperatorTerminal.__new__(OperatorTerminal)
     return base, op.HistoryPins(sha(buy), sha(xml), sell_pin, sha(sell_xml)), source_pin, tty
 
@@ -220,8 +229,8 @@ def enrolled(legacy, sdk, packet):
 
 
 @pytest.fixture
-def issue(enrolled, sdk, monkeypatch, packet):
-    base, pins, source, tty = enrolled
+def synthetic_transport(legacy, sdk, monkeypatch, packet):
+    base, pins, source, tty = legacy
     monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(sdk))
     monkeypatch.setattr(rt, "OBSERVE_NS", 150_000_000)
     monkeypatch.setattr(rt, "require_rth", lambda _: None)
@@ -332,6 +341,11 @@ def issue(enrolled, sdk, monkeypatch, packet):
     return order, peers
 
 
+@pytest.fixture
+def issue(enrolled, synthetic_transport):
+    return synthetic_transport
+
+
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
 def test_enrollment_duplicate_and_rollback(enrolled, sdk, packet, issue):
     base, pins, source, tty = enrolled
@@ -388,54 +402,98 @@ def test_historical_evidence_required(legacy, sdk, packet):
     assert not (base / op.ENROLLMENT).exists()
 
 
-@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_operational_single_buy_pty(issue, enrolled, sdk, cli):
-    base, _, source, _ = enrolled
-    with op._open_operational(sdk, source) as book:
-        opening = book.state["retained"]
-    order, peers = issue
+def pty_session(run, steps):
+    """Run the launcher in a fresh process with its own controlling terminal."""
     pid, fd = os.forkpty()
     if pid == 0:
+        OperatorTerminal.require_foreground = TTY_FOREGROUND
         OperatorTerminal.read = TTY_READ
         try:
-            assert order(Side.BUY, 350, cli=cli) == 0
-            assert len(peers) == len(peers[0].order_writes) == 1
+            run()
             os._exit(0)
         except BaseException as exc:
             os.write(2, repr(exc).encode())
             os._exit(3)
-    transcript = b""
+
+    output = b""
+    reviews = []
     try:
-        for verb in (b"CONNECT REAL IBKR PAPER", b"APPROVE PAPER BUY"):
+        for verb, respond in steps:
+            pattern = rb"Type exactly: (" + re.escape(verb.encode()) + rb" ([0-9a-f]{64}))"
             end = monotonic() + 15
-            while not (
-                match := re.search(rb"Type exactly: (" + verb + rb" [0-9a-f]{64})", transcript)
-            ):
-                assert (
-                    monotonic() < end and select.select([fd], [], [], max(end - monotonic(), 0))[0]
-                ), transcript[-500:]
+            while not (match := re.search(pattern, output)):
+                assert monotonic() < end and select.select([fd], [], [], end - monotonic())[0], (
+                    output[-500:]
+                )
                 data = os.read(fd, 65536)
-                assert data, transcript[-500:]
-                transcript += data
-            os.write(fd, match[1] + b"\n")
-            transcript = transcript[match.end() :]
-        end = monotonic() + 12
+                assert data, output[-500:]
+                output += data
+            reviews.append(output[: match.start()].decode().replace("\r\n", "\n"))
+            phrase = match[1].decode("ascii")
+            answer = respond(phrase) if respond is not None else phrase
+            os.write(fd, answer.encode("ascii") + b"\n")
+            output = output[match.end() :]
+        end = monotonic() + 15
         while not (finished := os.waitpid(pid, os.WNOHANG))[0]:
-            assert monotonic() < end
+            assert monotonic() < end, output[-500:]
             if select.select([fd], [], [], 0.05)[0]:
-                transcript += os.read(fd, 65536)
+                output += os.read(fd, 65536)
         pid = None
-        assert os.waitstatus_to_exitcode(finished[1]) == 0, transcript[-500:]
+        assert os.waitstatus_to_exitcode(finished[1]) == 0, output[-500:]
     finally:
         if pid is not None:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
         os.close(fd)
+    return reviews
+
+
+def enroll_cli(cli, source, pins, packet):
+    args = ["--enroll-history", "--approved-source-sha256", source, "--cutoff-packet", str(packet)]
+    for key, value in vars(pins).items():
+        args.extend(["--" + key.replace("_", "-") + "-sha256", value])
+    return cli.main(args)
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packet):
+    base, pins, source, _ = legacy
+    order, peers = synthetic_transport
+    (display,) = pty_session(lambda: enroll_cli(cli, source, pins, packet), [(ENROLL, None)])
+    manifest = json.loads((packet / "receipt.json").read_bytes())
+    assert json.dumps(manifest, sort_keys=True, indent=2) in display
+    assert "UNVERIFIED" in display and source in display
+    with op._open_operational(sdk, source) as book:
+        opening = book.state["retained"]
+
+    def first_order():
+        with redirect_stdout(io.StringIO()) as out:
+            assert order(Side.BUY, 350, cli=cli) == 0
+        public = json.loads(out.getvalue())
+        assert public["owner_review"]["status"] == "OWNER_REVIEWED"
+        assert public["order_decision"] == "OWNER_APPROVED"
+        assert re.fullmatch("[0-9a-f]{64}", public["order_review_sha256"])
+        assert D(public["cash_holds_usd"]["total"]) == opening + D(105)
+        for private in (str(packet), manifest["account"], manifest["login"]):
+            assert private not in out.getvalue()
+        assert len(peers) == len(peers[0].order_writes) == 1
+
+    connection, approval = pty_session(first_order, [(CONNECT, None), (APPROVE, None)])
+    receipt_hash = sha((packet / "receipt.json").read_bytes())
+    assert receipt_hash in connection and receipt_hash in approval
+    assert "order_payload_hex" in approval and "native_summary" in approval
     with op._open_operational(sdk, source) as book:
         (archive,) = book.state["history"]
         assert (archive["side"], archive["phase"]) == ("buy", "ARCHIVED")
         assert book.state["retained"] == opening + D(105)
         assert book.header["historical_holds"]["successor_sell_shares"] == 1
+
+    def restart():
+        with pytest.raises(ValueError):
+            order(Side.BUY, 351, cli=cli)
+        assert len(peers) == 1 and peers[0].endpoint is None and not peers[0].order_writes
+
+    pty_session(restart, [])
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
@@ -446,6 +504,9 @@ def test_both_cutoff_grades_buy_once_and_preserve_holds(
     _, _, source, _ = enrolled
     order, peers = issue
     opening = op.inspect_operational(sdk, source)
+    assert opening["owner_review"]["bound_at"] == "ENROLLMENT"
+    assert opening["order_decision"] == "NO_REGISTERED_ORDER_APPROVAL"
+    assert opening["order_review_sha256"] is None
     holds = opening["historical_holds"]
     assert (holds["old_sell_shares"], holds["successor_sell_shares"]) == (0, 1)
     assert tuple(
@@ -463,19 +524,26 @@ def test_both_cutoff_grades_buy_once_and_preserve_holds(
     assert renewed_id != enrollment_id
     prompts = []
     read = OperatorTerminal.read
+    confirm = reg._confirm
 
     def inspect_prompt(self, text, **kwargs):
-        review_text, phrase = text.rsplit("\nType exactly: ", 1)
-        review = loads(review_text)
-        verb, fingerprint = phrase.strip().rsplit(" ", 1)
-        assert fingerprint == rt.digest(review)
-        prompts.append((verb, review))
+        verb, fingerprint = text.rsplit("\nType exactly: ", 1)[1].strip().rsplit(" ", 1)
+        expected_verb, review = prompts[-1]
+        assert verb == expected_verb and fingerprint == rt.digest(review)
+        displayed = text.split("\nType exactly: ", 1)[0].split("\nOwner decision\n")[-1]
+        assert json.loads(displayed) == json.loads(json.dumps(review, default=str))
         return read(self, text, **kwargs)
 
+    def capture_review(terminal, review, verb, deadline, **kwargs):
+        prompts.append((verb, review))
+        return confirm(terminal, review, verb, deadline, **kwargs)
+
     monkeypatch.setattr(OperatorTerminal, "read", inspect_prompt)
+    monkeypatch.setattr(op, "_confirm", capture_review)
+    monkeypatch.setattr(rt, "_confirm", capture_review)
     first = order(receipt=renewed)
-    assert [verb for verb, _ in prompts] == ["CONNECT REAL IBKR PAPER", "APPROVE PAPER BUY"]
-    consent, terms = (entry for _, entry in prompts)
+    assert [verb for verb, _ in prompts] == [REFRESH, CONNECT, APPROVE]
+    _, consent, terms = (entry for _, entry in prompts)
     assert consent["cutoff"] == terms["cutoff"]
     assert terms["cutoff"]["current_account_wide_scope"] == manifest["account_wide"]["grade"]
     assert terms["cutoff"]["receipt_sha256"] == renewed_id
@@ -490,12 +558,23 @@ def test_both_cutoff_grades_buy_once_and_preserve_holds(
     assert (first["phase"], first["status"]) == ("ARCHIVED", "FILLED_OBSERVED")
     assert first["retry_authorized"] is first["trading_authorized"] is False
     assert len(peers[0].order_writes) == 1
+    assert consent["current_claim"]["owner_review"]["status"] == "OWNER_REVIEWED"
+    assert consent["current_claim"]["owner_review"]["receipt_sha256"] == renewed_id
 
     result = op.inspect_operational(sdk, source)
+    assert result["owner_review"]["bound_at"] == "START"
+    assert result["owner_review"]["status"] == "OWNER_REVIEWED"
+    assert result["owner_review"]["receipt_sha256"] == renewed_id
+    assert result["owner_review"]["review_sha256"] == rt.digest(prompts[0][1])
+    assert result["owner_review"]["current_account_wide_scope"] == manifest["account_wide"]["grade"]
+    assert result["order_decision"] == first["order_decision"] == "OWNER_APPROVED"
+    assert result["order_review_sha256"] == first["order_review_sha256"] == rt.digest(terms)
     assert result["pilot_consumed"] and not result["functional_signoff"]
     assert result["independent_reconciliation"] == "PENDING"
     assert result["historical_holds"] == holds and result["active"] is None
     assert result["retained"] == opening["retained"] + D(105)
+    assert D(result["cash_holds_usd"]["active"]) == 0
+    assert D(result["cash_holds_usd"]["total"]) == result["retained"]
     (archive,) = result["history"]
     assert archive["session"] == first["session"] and archive["cutoff_sha256"] == renewed_id
     assert (
@@ -504,6 +583,7 @@ def test_both_cutoff_grades_buy_once_and_preserve_holds(
     )
     with op._open_operational(sdk, source) as book:
         assert book.header["enrollment_cutoff"]["receipt_sha256"] == enrollment_id
+        assert book.header["enrollment_cutoff"]["owner_review"]["status"] == "OWNER_REVIEWED"
 
     for side, receipt in ((Side.BUY, packet), (Side.SELL, packet), (Side.BUY, cutoff())):
         with pytest.raises(ValueError):
@@ -596,7 +676,7 @@ def test_operational_release_blocks_before_any_side_effect(monkeypatch, cli, cap
         ["--execute-paper-once", "--side", "buy", "--limit", "100", "--fee-budget", "5"],
     ):
         assert cli.main([*args, "--approved-source-sha256", source]) == 2
-        assert "requires independent evidence" in capsys.readouterr().err
+        assert "cutoff" in capsys.readouterr().err
 
     with pytest.raises(ValueError, match="operational_release_blocked"):
         op.enroll_operational(None, None, pins, source_sha256=source)
@@ -661,18 +741,32 @@ def test_declaration_rechecked_at_physical_write(issue, enrolled, sdk, monkeypat
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_statement_never_approves_order(issue, enrolled, monkeypatch):
-    prior = OperatorTerminal.read
+@pytest.mark.parametrize("reply", ["MATCHED", "connection_consent"])
+def test_statement_or_connection_consent_never_approves_order(issue, enrolled, sdk, cli, reply):
+    order, peers = issue
+    accepted = []
 
-    def read(self, prompt, **kwargs):
-        if "APPROVE PAPER BUY" in prompt:
-            return "MATCHED"
-        return prior(self, prompt, **kwargs)
+    def connect(phrase):
+        accepted.append(phrase)
+        return phrase
 
-    monkeypatch.setattr(OperatorTerminal, "read", read)
-    with pytest.raises(ValueError, match="owner_denied"):
-        issue[0]()
-    assert not any(n == 203 for n, _ in issue[1][0].frames)
+    def refuse():
+        with pytest.raises(ValueError, match="owner_denied"):
+            order(cli=cli)
+        assert peers[0].endpoint is not None and peers[0].order_writes == []
+
+    pty_session(
+        refuse,
+        [
+            (CONNECT, connect),
+            (APPROVE, lambda _: accepted[0] if reply == "connection_consent" else reply),
+        ],
+    )
+    state = op.inspect_operational(sdk, enrolled[2])
+    assert state["pilot_consumed"] and state["order_decision"] == "NO_REGISTERED_ORDER_APPROVAL"
+    with pytest.raises(ValueError):
+        order()
+    assert peers[0].endpoint is None
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
@@ -778,7 +872,7 @@ def test_cutoff_expires_during_admission(issue, monkeypatch, at):
         nonlocal expired
         answer = read(self, text, **kwargs)
         if (at == "connect" and "CONNECT REAL IBKR PAPER" in text) or (
-            at == "approval" and "APPROVE PAPER BUY" in text
+            at == "approval" and "OWNER_APPROVED" in text
         ):
             expired = True
         return answer
@@ -812,7 +906,7 @@ def test_external_activity_during_approval_freezes_before_physical_send(issue, s
     injected = []
 
     def read_with_activity(self, prompt, **kwargs):
-        if "APPROVE PAPER BUY" in prompt:
+        if "OWNER_APPROVED" in prompt:
             position = Position(account=peers[-1].account, position="1", avgCost=100)
             peers[-1].push(sdk.comm.make_msg_proto(261, position.SerializeToString()))
             injected.append(True)
@@ -922,7 +1016,7 @@ def preparation():
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
 def test_offline_preparation_matches_history_without_enrollment(
-    legacy, sdk, packet, tmp_path, preparation
+    legacy, sdk, packet, tmp_path, preparation, monkeypatch
 ):
     base, pins, source, _ = legacy
     review = tmp_path / "private-review"
@@ -949,6 +1043,31 @@ def test_offline_preparation_matches_history_without_enrollment(
         item.relative_to(review): item.read_bytes() for item in review.rglob("*") if item.is_file()
     }
     assert preparation.prepare_bindings(sdk, pins_file, source, check_packet=packet) == "UNVERIFIED"
+
+    def check_cli():
+        monkeypatch.setattr(sdk_source, "stage_sdk", lambda _: nullcontext(sdk))
+        monkeypatch.setattr(OperatorTerminal, "__init__", lambda *_: pytest.fail("unexpected TTY"))
+        with redirect_stdout(io.StringIO()) as out:
+            assert (
+                preparation.main(
+                    [
+                        "--review-bindings",
+                        str(pins_file),
+                        "--approved-source-sha256",
+                        source,
+                        "--check-packet",
+                        str(packet),
+                    ]
+                )
+                == 0
+            )
+        assert out.getvalue().strip() == (
+            "Draft checked. Proposed account-wide coverage=UNVERIFIED. "
+            "Owner review=PENDING. Transport DISABLED."
+        )
+
+    # The command installs a permanent offline audit hook. Isolate it in its own process.
+    pty_session(check_cli, [])
     assert {
         item.relative_to(review): item.read_bytes() for item in review.rglob("*") if item.is_file()
     } == originals
@@ -1004,7 +1123,7 @@ def test_changed_broker_original_after_declaration_blocks_physical_write(
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
 @pytest.mark.parametrize("field", ["available_funds", "total_cash_value"])
-def test_signed_balance_after_holds_refuses_enrollment_and_replacement(
+def test_balance_after_holds_refuses_enrollment_and_replacement(
     legacy, sdk, cutoff, tmp_path, preparation, request, field
 ):
     base, pins, source, tty = legacy
@@ -1027,7 +1146,7 @@ def test_signed_balance_after_holds_refuses_enrollment_and_replacement(
         path.exists() for path in (base / op.REGISTER, base / op.ENROLLMENT, op._witness(base))
     )
 
-    # Enroll a separately signed, affordable cutoff for the same pilot, then replace it.
+    # Enroll an affordable cutoff for the same pilot, then replace it.
     order, peers = request.getfixturevalue("issue")
     before = op.inspect_operational(sdk, source)
     assert not before["pilot_consumed"] and before["active"] is None
@@ -1038,7 +1157,7 @@ def test_signed_balance_after_holds_refuses_enrollment_and_replacement(
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_signed_review_alone_cannot_enroll_or_connect(legacy, sdk, packet, monkeypatch):
+def test_packet_alone_cannot_enroll_or_connect(legacy, sdk, packet, monkeypatch):
     base, pins, source, tty = legacy
     with monkeypatch.context() as denied:
         denied.setattr(OperatorTerminal, "read", lambda *_args, **_kwargs: "MATCHED")
@@ -1055,7 +1174,7 @@ def test_signed_review_alone_cannot_enroll_or_connect(legacy, sdk, packet, monke
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_denied_supervised_connection_consumes_signed_pilot(issue, enrolled, sdk, monkeypatch):
+def test_denied_supervised_connection_consumes_pilot(issue, enrolled, sdk, monkeypatch):
     order, peers = issue
     prompts = []
 
@@ -1068,7 +1187,173 @@ def test_denied_supervised_connection_consumes_signed_pilot(issue, enrolled, sdk
         order()
     assert len(prompts) == 1 and prompts[0].startswith("CONNECT REAL IBKR PAPER")
     assert peers[0].endpoint is None and peers[0].order_writes == []
-    assert op.inspect_operational(sdk, enrolled[2])["pilot_consumed"]
+    state = op.inspect_operational(sdk, enrolled[2])
+    assert state["pilot_consumed"] and state["owner_review"]["status"] == "OWNER_REVIEWED"
+    assert state["order_decision"] == "NO_REGISTERED_ORDER_APPROVAL"
+    assert state["order_review_sha256"] is None
+    assert D(state["cash_holds_usd"]["active"]) == 105
+    assert D(state["cash_holds_usd"]["total"]) == state["retained"] + D(105)
     with pytest.raises(ValueError):
         order()
     assert len(prompts) == 1 and peers[-1].endpoint is None
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_owner_review_rejects_blank_and_previous_terminal_reply(
+    legacy, sdk, packet, cli, synthetic_transport
+):
+    base, pins, source, _ = legacy
+    phrases = []
+
+    def decline(phrase):
+        phrases.append(phrase)
+        return ""
+
+    def replay(phrase):
+        assert phrase != phrases[0]
+        return phrases[0]
+
+    def attempt():
+        with pytest.raises(ValueError, match="owner_denied_or_expired"):
+            enroll_cli(cli, source, pins, packet)
+
+    def overridden_reader():
+        with closing(OperatorTerminal()) as tty:
+            tty.read = lambda prompt, **_: prompt.split("Type exactly: ")[-1].strip()
+            with pytest.raises(ValueError, match="owner_denied_or_expired"):
+                op.enroll_operational(sdk, tty, pins, source_sha256=source, packet=packet)
+
+    for run, response in (
+        (attempt, decline),
+        (attempt, replay),
+        (overridden_reader, lambda _: "NO"),
+    ):
+        pty_session(run, [(ENROLL, response)])
+        assert not any(
+            path.exists() for path in (base / op.REGISTER, base / op.ENROLLMENT, op._witness(base))
+        )
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_file_stdin_environment_and_overridden_read_cannot_supply_owner_decision(
+    legacy, sdk, packet, cli, synthetic_transport, monkeypatch, tmp_path
+):
+    base, pins, source, tty = legacy
+    fake = tmp_path / "forged-owner-response"
+    fake.write_text("OWNER_REVIEWED " + sha((packet / "receipt.json").read_bytes()) + "\n")
+    monkeypatch.setenv("OWNER_REVIEWED", fake.read_text().strip())
+    monkeypatch.setenv("OWNER_APPROVED", str(fake))
+    monkeypatch.setattr(OperatorTerminal, "require_foreground", TTY_FOREGROUND)
+    monkeypatch.setattr(OperatorTerminal, "read", TTY_READ)
+    tty.read = lambda prompt, **_: prompt.split("Type exactly: ")[-1].strip()
+    with fake.open() as response:
+        tty._fd = response.fileno()
+        with pytest.raises(ValueError, match="tty_required"):
+            op.enroll_operational(sdk, tty, pins, source_sha256=source, packet=packet)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.setsid()
+                os.dup2(response.fileno(), 0)
+                try:
+                    enroll_cli(cli, source, pins, packet)
+                except OSError as exc:
+                    if exc.errno == errno.ENXIO:
+                        os._exit(0)
+            finally:
+                os._exit(2)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert not any(
+        path.exists() for path in (base / op.REGISTER, base / op.ENROLLMENT, op._witness(base))
+    )
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("stage", ["enrollment", "refresh"])
+def test_valid_cutoff_substituted_after_owner_input_never_enters_custody(
+    legacy, sdk, cutoff, packet, synthetic_transport, monkeypatch, stage
+):
+    base, pins, source, tty = legacy
+    order, peers = synthetic_transport
+    new_packet = cutoff()
+    if stage == "refresh":
+        op.enroll_operational(sdk, tty, pins, source_sha256=source, packet=packet)
+        opening = op.inspect_operational(sdk, source)
+    swapped = cutoff()
+    read = OperatorTerminal.read
+    prompts = []
+
+    def substitute(self, text, **kwargs):
+        answer = read(self, text, **kwargs)
+        prompts.append(answer.rsplit(" ", 1)[0])
+        new_packet.rename(new_packet.with_name("reviewed-" + new_packet.name))
+        swapped.rename(new_packet)
+        return answer
+
+    monkeypatch.setattr(OperatorTerminal, "read", substitute)
+    with pytest.raises(ValueError):
+        if stage == "enrollment":
+            op.enroll_operational(sdk, tty, pins, source_sha256=source, packet=new_packet)
+        else:
+            order(receipt=new_packet)
+    if stage == "enrollment":
+        assert prompts == [ENROLL]
+        assert not any(
+            path.exists() for path in (base / op.REGISTER, base / op.ENROLLMENT, op._witness(base))
+        )
+    else:
+        assert prompts == [REFRESH]
+        assert op.inspect_operational(sdk, source) == opening
+        assert peers[0].endpoint is None and peers[0].order_writes == []
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_relocated_identical_packet_needs_new_owner_review(issue, enrolled, sdk, cli, packet):
+    dup = packet.with_name(packet.name + "-copy")
+    shutil.copytree(packet, dup)
+    order, peers = issue
+    before = op.inspect_operational(sdk, enrolled[2])
+
+    def refuse():
+        with pytest.raises(ValueError, match="owner_denied_or_expired"):
+            order(receipt=dup, cli=cli)
+        assert peers[0].endpoint is None and peers[0].order_writes == []
+
+    (display,) = pty_session(refuse, [(REFRESH, lambda _: "DECLINE")])
+    assert (
+        json.dumps(json.loads((dup / "receipt.json").read_bytes()), sort_keys=True, indent=2)
+        in display
+    )
+    assert op.inspect_operational(sdk, enrolled[2]) == before
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("drift", ["holdings", "funds", "account", "order_identity"])
+def test_physical_write_rechecks_native_state_after_owner_approval(
+    issue, enrolled, sdk, monkeypatch, drift
+):
+    declare = rt._Attempt.declare
+    disturbed = []
+
+    def change(slot, review):
+        declare(slot, review)
+        disturbed.append(review["order_id"])
+        capture = slot.capture
+        if drift == "holdings":
+            capture.positions.append(("unexpected position",))
+        elif drift == "funds":
+            capture.summaries["TotalCashValue"] -= D("0.01")
+        elif drift == "account":
+            capture.accounts = "DU90909"
+        else:
+            capture.next_id += 1
+
+    monkeypatch.setattr(rt._Attempt, "declare", change)
+    order, peers = issue
+    with pytest.raises(ValueError):
+        order()
+    assert disturbed == [350] and peers[0].order_writes == []
+    assert op.inspect_operational(sdk, enrolled[2])["pilot_consumed"]
+    with pytest.raises(ValueError):
+        order(oid=351)
+    assert peers[1].endpoint is None

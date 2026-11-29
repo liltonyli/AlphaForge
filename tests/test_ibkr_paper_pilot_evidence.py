@@ -1,8 +1,7 @@
-"""Synthetic only. Each temporary test reviewer signs inert files in a private pytest directory."""
+"""Synthetic prospective evidence drafts. No TTY consent or broker endpoint is used."""
 
 import hashlib
 import json
-import subprocess
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -24,14 +23,6 @@ BINDING = dict(
 @pytest.fixture
 def pilot_packet(monkeypatch, tmp_path):
     root = tmp_path.resolve()
-    keyfile = root / "synthetic-reviewer"
-    subprocess.run(
-        ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keyfile)],
-        check=True,
-        stdin=subprocess.DEVNULL,
-    )
-    pub = pe._public_key(keyfile.with_suffix(".pub").read_bytes())
-    monkeypatch.setattr(pe, "_trusted_key", lambda: pub)
     boot = str(uuid.uuid4())
     monkeypatch.setattr(pe, "_boot_id", lambda: boot)
 
@@ -98,7 +89,6 @@ def pilot_packet(monkeypatch, tmp_path):
             )
         receipt = dict(
             policy=pe.POLICY,
-            reviewer_key_sha256=utf(pub),
             pilot_id=pilot_id or uuid.uuid4().hex,
             account=account,
             client_id=client_id,
@@ -128,12 +118,6 @@ def pilot_packet(monkeypatch, tmp_path):
                     "original": "owner.txt",
                 },
                 custody="EXCLUSIVE_FROM_FIRST_OBSERVATION_THROUGH_SESSION_CLOSE",
-                coverage_disposition=pe.OWNER_VERIFIED if grade == "VERIFIED" else pe.OWNER_LIMITED,
-            ),
-            review=dict(
-                independent_risk_review="APPROVE_ONE_BUY",
-                known_source_coverage="EACH_KNOWN_SOURCE_ACCOUNTED_FOR",
-                financial_reconciliation="NO_UNEXPLAINED_OBLIGATION_OR_ACTIVITY",
             ),
             working_views=[
                 dict(
@@ -187,36 +171,22 @@ def pilot_packet(monkeypatch, tmp_path):
         manifest = packet / "receipt.json"
         manifest.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
         manifest.chmod(0o400)
-        subprocess.run(
-            [
-                "/usr/bin/ssh-keygen",
-                "-Y",
-                "sign",
-                "-f",
-                str(keyfile),
-                "-n",
-                pe.POLICY,
-                str(manifest),
-            ],
-            check=True,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-        )
-        signature = manifest.with_suffix(".json.sig")
-        signature.rename(packet / "receipt.sig")
-        (packet / "receipt.sig").chmod(0o400)
         return packet
 
     return make
 
 
 @pytest.mark.parametrize("grade", ["VERIFIED", "UNVERIFIED"])
-def test_signed_packet_and_snapshot(pilot_packet, grade):
+def test_inert_draft_review_and_snapshot(pilot_packet, grade):
     packet = pilot_packet(**BINDING, grade=grade)
     evidence = pe.read_pilot_evidence(packet, **BINDING)
     assert evidence.grade == grade and evidence.login == "test-login"
     assert evidence.verified_at == (evidence.earliest if grade == "VERIFIED" else None)
     assert evidence == pe.read_pilot_evidence(packet, **BINDING)
+    raw = (packet / "receipt.json").read_bytes()
+    assert evidence.receipt_sha256 == hashlib.sha256(raw).hexdigest()
+    assert json.loads(evidence.review_text) == json.loads(raw)
+    assert evidence.review_text.isascii()
     args = dict(AvailableFunds=Decimal("2000"), TotalCashValue=Decimal("2000"))
     evidence.check_snapshot(args, 0, 0)
     with pytest.raises(ValueError):
@@ -241,21 +211,28 @@ def test_wrong_trusted_binding(pilot_packet, name, value):
         pe.read_pilot_evidence(packet, **(BINDING | {name: value}))
 
 
-def test_reviewer_signature_and_every_original_rechecked(pilot_packet):
+def test_replacing_multiple_originals_requires_new_draft_for_review(pilot_packet):
     packet = pilot_packet(**BINDING)
-    pe.read_pilot_evidence(packet, **BINDING)
+    previous = pe.read_pilot_evidence(packet, **BINDING)
     manifest = packet / "receipt.json"
+    draft = json.loads(manifest.read_bytes())
+    for name in ("funds.txt", "activity.txt"):
+        path = packet / name
+        raw = b"SYNTHETIC replacement " + name.encode()
+        replacement = packet / "replacement"
+        replacement.write_bytes(raw)
+        replacement.chmod(0o400)
+        replacement.replace(path)
+        draft["originals"][name] = hashlib.sha256(raw).hexdigest()
+        with pytest.raises(ValueError, match="original_changed"):
+            pe.read_pilot_evidence(packet, **BINDING)
+
     manifest.chmod(0o600)
-    original = manifest.read_bytes()
-    manifest.write_bytes(original.replace(b"500.00", b"400.00"))
-    with pytest.raises(ValueError, match="signature"):
-        pe.read_pilot_evidence(packet, **BINDING)
-    manifest.write_bytes(original)
-    retained = packet / "funds.txt"
-    retained.chmod(0o600)
-    retained.write_bytes(b"SYNTHETIC edited after review")
-    with pytest.raises(ValueError, match="original_changed"):
-        pe.read_pilot_evidence(packet, **BINDING)
+    manifest.write_text(json.dumps(draft))
+    current = pe.read_pilot_evidence(packet, **BINDING)
+    assert current.receipt_sha256 != previous.receipt_sha256
+    assert json.loads(current.review_text)["originals"] == draft["originals"]
+    assert previous.review_text != current.review_text
 
 
 @pytest.mark.parametrize(
@@ -279,7 +256,7 @@ def test_reviewer_signature_and_every_original_rechecked(pilot_packet):
         lambda r: r["snapshot"].update(available_funds="0"),
         lambda r: r["owner"].update(coverage_disposition="ACCEPT"),
         lambda r: r["owner"].update(custody="AT_OBSERVATION_ONLY"),
-        lambda r: r["review"].update(independent_risk_review="OWNER_SELF_ASSESSED"),
+        lambda r: r.update(review={"independent_risk_review": "APPROVE_ONE_BUY"}),
         lambda r: r["snapshot"].update(funds_original="absent.txt"),
         lambda r: r["account_wide"].update(grade="VERIFIED"),
         lambda r: r["times"]["first"].update(boot_id="another boot"),
@@ -288,9 +265,15 @@ def test_reviewer_signature_and_every_original_rechecked(pilot_packet):
         lambda r: r.update(terms=["BUY", "QQQ", 1]),
         lambda r: r.update(ceiling="499.99"),
         lambda r: r.update(reviewer_key_sha256="f" * 64),
+        lambda r: r.update(owner_approved=True),
+        lambda r: r["owner"].update(tty_review="ACCEPT_ONE_BUY"),
+        lambda r: r.update(policy="alphaforge-paper-pilot-cutoff-v1"),
+        lambda r: r["working_views"][0].update(source_time="clock\x1b[2J"),
+        lambda r: r["working_views"][0].update(source_time="clock\u202e"),
+        lambda r: r["account_wide"].update(grade="UNKNOWN"),
     ],
 )
-def test_even_validly_signed_contradictions_fail(pilot_packet, edit):
+def test_draft_contradictions_and_forged_approval_fields_fail(pilot_packet, edit):
     packet = pilot_packet(**BINDING, edit=edit)
     with pytest.raises(ValueError):
         pe.read_pilot_evidence(packet, **BINDING)
@@ -373,80 +356,46 @@ def test_scoped_views_cannot_claim_account_wide(pilot_packet):
         pe.read_pilot_evidence(packet, **BINDING)
 
 
-def test_signing_namespace_and_wrong_independent_key(pilot_packet, monkeypatch):
+def test_signed_legacy_packet_and_detached_files_are_rejected(pilot_packet):
     packet = pilot_packet(**BINDING)
-    signature = packet / "receipt.sig"
-    signature.chmod(0o600)
-    args = [
-        "/usr/bin/ssh-keygen",
-        "-Y",
-        "sign",
-        "-f",
-        str(packet.parent / "synthetic-reviewer"),
-        "-n",
-        "different-review-purpose",
-    ]
-    foreign = subprocess.run(
-        args, check=True, capture_output=True, input=(packet / "receipt.json").read_bytes()
-    )
-    signature.write_bytes(foreign.stdout)
-    with pytest.raises(ValueError, match="signature"):
+    manifest = packet / "receipt.json"
+    v2 = json.loads(manifest.read_bytes())
+    legacy = v2 | {
+        "policy": "alphaforge-paper-pilot-cutoff-v1",
+        "reviewer_key_sha256": "f" * 64,
+        "review": {
+            "independent_risk_review": "APPROVE_ONE_BUY",
+            "known_source_coverage": "EACH_KNOWN_SOURCE_ACCOUNTED_FOR",
+            "financial_reconciliation": "NO_UNEXPLAINED_OBLIGATION_OR_ACTIVITY",
+        },
+    }
+    legacy["owner"] = v2["owner"] | {
+        "coverage_disposition": "ACCEPT_ONE_BUY_WITH_ACCOUNT_WIDE_WORKING_ORDER_COVERAGE_UNVERIFIED"
+    }
+    sig = packet / "receipt.sig"
+    sig.write_bytes(b"SYNTHETIC legacy detached signature")
+    sig.chmod(0o400)
+    manifest.chmod(0o600)
+    manifest.write_text(json.dumps(legacy))
+    with pytest.raises(ValueError, match="shape"):
+        pe.read_pilot_evidence(packet, **BINDING)
+    sig.unlink()
+    with pytest.raises(ValueError, match="shape"):
+        pe.read_pilot_evidence(packet, **BINDING)
+    manifest.write_text(json.dumps(v2))
+    sig.write_bytes(b"SYNTHETIC detached approval")
+    with pytest.raises(ValueError, match="original_inventory"):
         pe.read_pilot_evidence(packet, **BINDING)
 
-    packet = pilot_packet(**BINDING)
-    other = packet.parent / "synthetic-other"
-    subprocess.run(
-        ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)],
-        check=True,
-        stdin=subprocess.DEVNULL,
-    )
-    key = pe._public_key(other.with_suffix(".pub").read_bytes())
-    monkeypatch.setattr(pe, "_trusted_key", lambda: key)
-    with pytest.raises(ValueError, match="signature"):
+
+def test_unreviewable_draft_is_rejected_in_full(pilot_packet):
+    def expand(draft):
+        view = draft["working_views"][0]
+        draft["working_views"] = [view | {"id": f"scoped view {i}"} for i in range(64)]
+
+    packet = pilot_packet(**BINDING, edit=expand)
+    with pytest.raises(ValueError, match="review_too_large"):
         pe.read_pilot_evidence(packet, **BINDING)
-
-
-@pytest.mark.parametrize(
-    ("uid", "mode", "access", "acl", "accepted"),
-    [
-        (0, 0o100444, False, b"", True),
-        (0, 0o100444, False, b" 0: user:test allow read,readattr,readsecurity\n", True),
-        (0, 0o100444, False, b" 0: user:test allow read,writeattr\n", False),
-        (0, 0o100444, False, b" 0: user:test allow delete_child\n", False),
-        (0, 0o100444, True, b"", False),
-        (0, 0o100664, False, b"", False),
-        (501, 0o100444, False, b"", False),
-        (0, 0o120777, False, b"", False),
-    ],
-)
-def test_os_anchor_policy_without_installation(
-    tmp_path, monkeypatch, uid, mode, access, acl, accepted
-):
-    import base64
-    from types import SimpleNamespace
-
-    key = b"ssh-ed25519 " + base64.b64encode(
-        b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(32)
-    )
-    anchor = tmp_path / "synthetic-test.pub"
-    anchor.write_bytes(key)
-    monkeypatch.setattr(pe, "ANCHOR", anchor)
-    monkeypatch.setattr(pe.os, "getuid", lambda: 501)
-    monkeypatch.setattr(pe.os, "geteuid", lambda: 501)
-    monkeypatch.setattr(
-        pe.Path,
-        "lstat",
-        lambda p: SimpleNamespace(
-            st_uid=uid if p == anchor else 0, st_mode=mode if p == anchor else 0o40755
-        ),
-    )
-    monkeypatch.setattr(pe.os, "access", lambda p, flag: p == anchor and access)
-    monkeypatch.setattr(pe, "_command", lambda args: SimpleNamespace(stdout=acl))
-    if accepted:
-        assert pe._trusted_key() == key
-    else:
-        with pytest.raises(ValueError):
-            pe._trusted_key()
 
 
 def test_trial_pennies_under_hostile_decimal_context(pilot_packet):

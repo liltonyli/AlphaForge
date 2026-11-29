@@ -1,5 +1,6 @@
 """Owner-reviewed reusable SPY sessions with separate Paper and synthetic transports."""
 
+import secrets
 import socket
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -450,6 +451,7 @@ def run_operational_order(
 
     require_cutoff_packet(packet)
     require(side is Side.BUY, "pilot_exact_buy_required")
+    OperatorTerminal.require_foreground(terminal)
     with (
         stage_sdk(default_sdk_source()) as sdk,
         _open_operational(sdk, source_sha256, packet=packet) as book,
@@ -518,7 +520,10 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
     check_source()
     account, client_id = book.header["account"], book.header["client_id"]
     with LocalClientLease(client_id) as lease:
-        folder, p = book.claim(side, limit, fee_budget)
+        if operational:
+            folder, p = book.claim(side, limit, fee_budget, terminal)
+        else:
+            folder, p = book.claim(side, limit, fee_budget)
         binding = RuntimeBinding(
             account,
             client_id,
@@ -581,6 +586,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             def check():
                 lease.check()
                 if operational:
+                    OperatorTerminal.require_foreground(terminal)
                     require_rth(datetime.now(UTC))
                 require(
                     not stop.interrupted
@@ -688,7 +694,16 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     "open_order_count": 0,
                     "terms": (side.name, "SPY", 1, "LMT", "DAY", "RTH"),
                 }
-                _confirm(terminal, review, "APPROVE PAPER " + side.name, deadline)
+                if operational:
+                    review["decision_requested"] = "OWNER_APPROVED PAPER BUY"
+                    review["owner_challenge"] = secrets.token_hex(16)
+                    _confirm(
+                        terminal, review, "OWNER_APPROVED PAPER BUY", deadline, foreground=True
+                    )
+                    book.check_custody()
+                    book.check_cutoff()
+                else:
+                    _confirm(terminal, review, "APPROVE PAPER " + side.name, deadline)
                 now = slot.now()
                 slot.approve(
                     review,
@@ -800,6 +815,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         pilot_consumed=True,
                         functional_signoff=False,
                         independent_reconciliation="PENDING",
+                        **book.decision_report(),
                     )
                     if operational
                     else {}

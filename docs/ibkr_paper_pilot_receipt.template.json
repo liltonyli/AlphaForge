@@ -1,6 +1,5 @@
 {
-  "policy": "alphaforge-paper-pilot-cutoff-v1",
-  "reviewer_key_sha256": null,
+  "policy": "alphaforge-paper-pilot-owner-review-v2",
   "pilot_id": null,
   "account": null,
   "login": null,
@@ -104,13 +103,7 @@
       "finding": null,
       "original": "owner-attestation.txt"
     },
-    "custody": null,
-    "coverage_disposition": null
-  },
-  "review": {
-    "independent_risk_review": null,
-    "known_source_coverage": null,
-    "financial_reconciliation": null
+    "custody": null
   },
   "working_views": [
     {
@@ -157,6 +150,6 @@
     "total_cash_value": null
   },
   "account_wide": {
-    "grade": "UNVERIFIED"
+    "grade": null
   }
 }

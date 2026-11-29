@@ -138,6 +138,37 @@ PILOT_FILES = {
         "56a585a228f0403769cdd5c8e52b4808d2e4be7730f1a9b1456319432fe4d6ec",
     ),
 }
+OWNER_REVIEW_BASE = "8865721ac9741e64fb899685619446e87c3d1480"
+OWNER_REVIEW_FILES = {
+    "src/alphaforge/ibkr/activation_io.py": (
+        "100644",
+        "dfedb45c1ab456cfb2de60fe1fa85f30373cbd17fe9ffeb4572e149fdfb5522b",
+    ),
+    "src/alphaforge/ibkr/paper_execution.py": (
+        "100644",
+        "8f6bcb06b8c6e2058b11f90f6c3523111e204f4864e87bea3f8b4e3e3e0ee0e6",
+    ),
+    "src/alphaforge/ibkr/paper_execution_register.py": (
+        "100644",
+        "4cb0ed62661a92c4f7c8d3c7bc0726c298dc1aaba142689e5e03e69b799e5f84",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "e0150680609a626a7908461749ed7c7a22fca4f4b445c5e99e4ca1fa42f1d863",
+    ),
+    "src/alphaforge/ibkr/paper_pilot_evidence.py": (
+        "100644",
+        "91f71203f6992960f584da2e43aa2d8bf014e8dc0bee0cac05d3c123aebc516f",
+    ),
+    "tools/ibkr_paper_operational.py": (
+        "100644",
+        "ab2316eb4f641b7592c6acec2fea528dd634c04a55927445cee429fd3c70b544",
+    ),
+    "tools/ibkr_paper_pilot_review.py": (
+        "100644",
+        "44b7b4c11496237073afb540e89924f4679e5cdce9a44df37b5cbbf3cbb3672e",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -592,14 +623,17 @@ def main() -> None:
     previous = revision_inventory(
         ROOT, previous, RESEARCH_LINEAGE_FILES, historical_commit=PILOT_BASE
     )
-    current = revision_inventory(
+    git(ROOT, "merge-base", "--is-ancestor", OWNER_REVIEW_BASE, "HEAD")
+    previous = revision_inventory(
         ROOT,
         previous,
         PILOT_FILES,
         additions=frozenset(
             {"src/alphaforge/ibkr/paper_pilot_evidence.py", "tools/ibkr_paper_pilot_review.py"}
         ),
+        historical_commit=OWNER_REVIEW_BASE,
     )
+    current = revision_inventory(ROOT, previous, OWNER_REVIEW_FILES)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

@@ -14,17 +14,18 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "ibkr_paper_pilot_revie
 TEMPLATE = SCRIPT.parents[1] / "docs" / "ibkr_paper_pilot_receipt.template.json"
 
 
-def test_reviewer_template_matches_limited_packet_without_a_preapproved_finding(pilot_packet):
+def test_template_matches_limited_packet_without_a_preapproved_finding(pilot_packet):
     packet = pilot_packet(**BINDING)
-    signed = json.loads((packet / "receipt.json").read_bytes())
+    receipt = json.loads((packet / "receipt.json").read_bytes())
     draft = json.loads(TEMPLATE.read_bytes())
-    assert draft.keys() == signed.keys()
-    for section in ("times", "owner", "review", "snapshot", "activity", "account_wide"):
-        assert draft[section].keys() == signed[section].keys()
-    assert draft["working_views"][0].keys() == signed["working_views"][0].keys()
-    assert draft["owner"]["inventory"][0].keys() == signed["owner"]["inventory"][0].keys()
-    assert all(value is None for value in draft["review"].values())
-    assert draft["account_wide"] == {"grade": "UNVERIFIED"}
+    assert draft.keys() == receipt.keys()
+    for section in ("times", "owner", "snapshot", "activity", "account_wide"):
+        assert draft[section].keys() == receipt[section].keys()
+    assert draft["working_views"][0].keys() == receipt["working_views"][0].keys()
+    assert draft["owner"]["inventory"][0].keys() == receipt["owner"]["inventory"][0].keys()
+    assert {"review", "reviewer_key_sha256", "approval"}.isdisjoint(draft)
+    assert "coverage_disposition" not in draft["owner"]
+    assert draft["account_wide"] == {"grade": None}
 
 
 def test_review_helper_without_arguments_opens_no_custody(monkeypatch, capsys):

@@ -1,13 +1,11 @@
-"""Authenticate a privately retained prospective Paper cutoff under a separate reviewer's key."""
+"""Validate the private evidence draft presented for a prospective Owner TTY review."""
 
-import base64
 import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,12 +17,9 @@ from alphaforge.ibkr.activation_io import _private_directory
 from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_execution_register import _binding
 
-POLICY = "alphaforge-paper-pilot-cutoff-v1"
-ANCHOR = Path("/private/etc/alphaforge-paper-pilot/reviewer.pub")
+POLICY = "alphaforge-paper-pilot-owner-review-v2"
 CHANNELS = {"MANUAL_TWS", "MANUAL_WEB", "MOBILE", "API", "SCHEDULED", "LOCAL_UNTRANSMITTED"}
 TERMS = ["BUY", "SPY", 756733, "STK", "SMART", "USD", 1, "LMT", "DAY", "RTH", "NO_REPLACE"]
-OWNER_LIMITED = "ACCEPT_ONE_BUY_WITH_ACCOUNT_WIDE_WORKING_ORDER_COVERAGE_UNVERIFIED"
-OWNER_VERIFIED = "ACCEPT_ONE_BUY_AT_VERIFIED_INSTANT"
 SCOPE = {
     "users": "ALL",
     "clients": "ALL",
@@ -32,6 +27,7 @@ SCOPE = {
     "order_states": "ALL_WORKING_HELD_CONDITIONAL_ATTACHED",
 }
 MAX_BYTES = 32 * 1024 * 1024
+MAX_REVIEW_BYTES = 32 * 1024
 
 
 def _sha(data):
@@ -81,92 +77,16 @@ def _money(value, *, cents=False):
     return number
 
 
-def _command(args, **kwargs):
-    return subprocess.run(
-        args, env={"LC_ALL": "C"}, cwd="/", capture_output=True, timeout=3, check=True, **kwargs
-    )
-
-
-def _trusted_key():
-    # The operational user cannot select or modify either the key or a path component.
-    require(os.getuid() != 0 and os.geteuid() == os.getuid(), "pilot_unprivileged_user_required")
-    paths = (*reversed(ANCHOR.parents), ANCHOR)
-    for path in paths:
-        info = path.lstat()
-        require(
-            info.st_uid == 0
-            and not info.st_mode & 0o022
-            and not os.access(path, os.W_OK)
-            and (stat.S_ISREG(info.st_mode) if path == ANCHOR else stat.S_ISDIR(info.st_mode)),
-            "pilot_untrusted_reviewer_anchor",
-        )
-    # macOS ACL grants can override POSIX mode bits, including directory delete_child.
-    listing = _command(["/bin/ls", "-lde", *map(str, paths)]).stdout
-    read_only = {
-        b"read",
-        b"list",
-        b"execute",
-        b"search",
-        b"readattr",
-        b"readextattr",
-        b"readsecurity",
-        b"synchronize",
-    }
-    for permissions in re.findall(rb"(?m)^\s*\d+:.*?\ballow\s+([^\r\n]+)$", listing):
-        require(set(permissions.strip().split(b",")) <= read_only, "pilot_anchor_acl")
-    with ANCHOR.open("rb") as stream:
-        info = os.fstat(stream.fileno())
-        require(info.st_nlink == 1 and 0 < info.st_size <= 1024, "pilot_reviewer_key")
-        raw = stream.read(1025)
-    return _public_key(raw)
-
-
-def _public_key(raw):
-    line = re.fullmatch(rb"ssh-ed25519 ([A-Za-z0-9+/=]+)(?: [^\r\n]+)?\n?", raw)
-    require(line is not None, "pilot_reviewer_key")
-    blob = base64.b64decode(line[1], validate=True)
-    prefix = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
-    require(blob.startswith(prefix) and len(blob) == len(prefix) + 32, "pilot_reviewer_key")
-    return b"ssh-ed25519 " + base64.b64encode(blob)
-
-
-@contextmanager
-def _sealed_input(data):
-    # Hand OpenSSH a read-only pipe with no surviving writer or mutable file in TMPDIR.
-    reader, writer = os.pipe()
-    with os.fdopen(reader, "rb") as stream:
-        with os.fdopen(writer, "wb") as out:
-            out.write(data)
-        yield stream.fileno()
-
-
-def _verify_signature(key, message, signature):
-    with (
-        _sealed_input(b"independent-reviewer " + key + b"\n") as signer,
-        _sealed_input(signature) as sig,
-    ):
-        fds = (signer, sig)
-        args = [
-            "/usr/bin/ssh-keygen",
-            "-Y",
-            "verify",
-            "-f",
-            f"/dev/fd/{fds[0]}",
-            "-I",
-            "independent-reviewer",
-            "-n",
-            POLICY,
-            "-s",
-            f"/dev/fd/{fds[1]}",
-        ]
-        try:
-            _command(args, input=message, pass_fds=fds)
-        except subprocess.CalledProcessError:
-            raise ValueError("pilot_independent_signature_required") from None
-
-
 def _boot_id():
-    value = _command(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]).stdout.decode().strip()
+    value = subprocess.run(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+        env={"LC_ALL": "C"},
+        cwd="/",
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=True,
+    ).stdout.strip()
     require(
         re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", value),
         "pilot_boot_clock",
@@ -202,6 +122,7 @@ class PilotEvidence:
     earliest_ns: int
     latest_ns: int
     expires_at: datetime
+    review_text: str
 
     def check_fresh(self) -> None:
         now, ns = _clock()
@@ -256,7 +177,7 @@ def _unique(items):
 def _originals(directory, artifacts):
     require(type(artifacts) is dict and 1 <= len(artifacts) <= 96, "pilot_original_inventory")
     require(
-        set(os.listdir(directory)) == set(artifacts) | {"receipt.json", "receipt.sig"},
+        set(os.listdir(directory)) == set(artifacts) | {"receipt.json"},
         "pilot_original_inventory",
     )
     remaining = MAX_BYTES
@@ -304,23 +225,13 @@ def _scope(m, first, last):
         require(originals[name] != originals[owner["original"]], "pilot_owner_only_evidence")
 
     account, login = m["account"], _text(m["login"])
-    owner, review = m["owner"], m["review"]
-    _shape(owner, "attestation original inventory custody coverage_disposition handoff")
+    owner = m["owner"]
+    _shape(owner, "attestation original inventory custody handoff")
     original(owner["original"])
     require(
         owner["attestation"] == "ALL_KNOWN_ISSUERS_INVENTORIED_NO_UNEXPLAINED_ACTIVITY"
         and owner["custody"] == "EXCLUSIVE_FROM_FIRST_OBSERVATION_THROUGH_SESSION_CLOSE",
         "pilot_owner_custody",
-    )
-    _shape(review, "independent_risk_review known_source_coverage financial_reconciliation")
-    require(
-        review
-        == {
-            "independent_risk_review": "APPROVE_ONE_BUY",
-            "known_source_coverage": "EACH_KNOWN_SOURCE_ACCOUNTED_FOR",
-            "financial_reconciliation": "NO_UNEXPLAINED_OBLIGATION_OR_ACTIVITY",
-        },
-        "pilot_independent_review",
     )
     inventory = {}
     for source in _rows(owner["inventory"], 64):
@@ -480,16 +391,12 @@ def _scope(m, first, last):
         independent_original(coverage["broker_scope_original"])
         require(
             coverage["view"] in views
-            and views[coverage["view"]] == (_timestamp(coverage["instant"]), True)
-            and owner["coverage_disposition"] == OWNER_VERIFIED,
+            and views[coverage["view"]] == (_timestamp(coverage["instant"]), True),
             "pilot_account_wide_instant",
         )
     else:
         _shape(coverage, "grade")
-        require(
-            grade == "UNVERIFIED" and owner["coverage_disposition"] == OWNER_LIMITED,
-            "pilot_limited_risk_disposition",
-        )
+        require(grade == "UNVERIFIED", "pilot_account_wide_grade")
     require(referenced == set(originals), "pilot_unscoped_original")
     return grade, _money(snapshot["available_funds"]), _money(snapshot["total_cash_value"])
 
@@ -505,26 +412,24 @@ def read_pilot_evidence(
     history_sha256: str,
     register_sha256: str,
 ) -> PilotEvidence:
-    """Verify all signed fields and actual originals anew. This read grants no issuer authority."""
+    """Validate the complete draft and rehash the originals on every read, before TTY consent."""
+    require(os.getuid() != 0 and os.geteuid() == os.getuid(), "pilot_unprivileged_user_required")
     require(packet == packet.resolve(strict=True), "pilot_packet_redirected")
-    key = _trusted_key()
     directory = _private_directory(packet)
     try:
         raw = _read_at(directory, "receipt.json", 128 * 1024)
-        _verify_signature(key, raw, _read_at(directory, "receipt.sig", 4096))
         m = json.loads(raw, object_pairs_hook=_unique)
         _shape(
             m,
-            "policy reviewer_key_sha256 pilot_id account login client_id source_sha256 "
+            "policy pilot_id account login client_id source_sha256 "
             "deployment_sha256 history_sha256 register_sha256 terms limit fee_budget ceiling "
-            "times originals owner review working_views source_exclusions activity snapshot "
+            "times originals owner working_views source_exclusions activity snapshot "
             "account_wide",
         )
         _binding(account, client_id)
         _binding(m["account"], m["client_id"])
         require(
-            (m["policy"], m["account"], m["client_id"], m["reviewer_key_sha256"])
-            == (POLICY, account, client_id, _sha(key)),
+            (m["policy"], m["account"], m["client_id"]) == (POLICY, account, client_id),
             "pilot_identity",
         )
         for name, expected in (
@@ -545,6 +450,11 @@ def read_pilot_evidence(
         _originals(directory, m["originals"])
         grade, funds, cash = _scope(m, *interval[:2])
         verified_at = _timestamp(m["account_wide"]["instant"]) if grade == "VERIFIED" else None
+        # The schema includes each original reference (role) and the digest of each file.
+        # JSON escaping keeps terminal control sequences out of the display. Fail closed
+        # on oversized presentations so the Owner always receives the complete draft.
+        review_text = json.dumps(m, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False)
+        require(len(review_text) <= MAX_REVIEW_BYTES, "pilot_review_too_large")
         evidence = PilotEvidence(
             _sha(raw),
             pilot_id,
@@ -557,6 +467,7 @@ def read_pilot_evidence(
             funds,
             cash,
             *interval,
+            review_text,
         )
         evidence.check_fresh()
         return evidence
