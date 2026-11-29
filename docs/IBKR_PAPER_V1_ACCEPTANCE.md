@@ -142,19 +142,18 @@ the shared acceptance record sanitized.
 
 ### Release integration
 
-The current release denies `--enroll-history` and `--execute-paper-once` with
-exit status 2 and `Stopped. Operational release requires independent evidence.`
-This happens before opening custody, loading the SDK or requesting terminal
-consent. The operational core and socket boundary also enforce the closed release gate.
-The strict release path requires an independently verified cutoff and custody.
-The [prospective BUY proposal](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md)
-sets out a separate, limited functional decision when global coverage remains
-unverified. Both modes stay closed pending a reviewed implementation. There is no user or
-CLI enable override for this release. The guard changes the source fingerprint.
-The no-argument launchers remain available for offline fingerprint checks.
-The separately consented T0 observer is limited to its scoped read-only query.
-The historical BUY and SELL transports are retired. The historical SELL
-correlation tool serves its original detached review.
+The Owner accepted the prospective one-BUY risk policy and authorized its
+engineering. Each actual cutoff still requires an independent reviewer to
+authenticate its scope, custody, balances, limits and deployment. A new
+account-wide zero can be VERIFIED only at a demonstrated complete cutoff.
+When all known sources are accounted for but provider-wide completeness is
+uncertain, the signed review retains UNVERIFIED. The Owner's conditional risk
+decision grants no consent to collect private evidence, enroll, connect or send.
+See the [operational runbook](IBKR_PAPER_OPERATIONAL_V11.md) for the private
+packet and the [cutoff policy](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md) for
+the two admissible cases and stop conditions. Use the no-argument launcher to
+check the reviewed deployment fingerprint. The T0 observer remains a separate
+read-only operation. Historical BUY and SELL transports remain retired.
 
 ### Before enrollment or a new session
 
@@ -189,9 +188,8 @@ correlation tool serves its original detached review.
 
 ### One authorized Paper order
 
-The general guarded design below covers two sides. The proposed prospective
-trial is limited to the first one-share BUY. Its first claim must exhaust the
-entire trial, including after successful archive or interruption.
+The operational pilot is limited to one BUY of one SPY share. The first durable
+claim exhausts the entire trial, including after a clean archive or interruption.
 
 - [ ] Verify the intended personal Paper TWS login, exact enrolled account and
   client ID, loopback `127.0.0.1:7497`, API write setting, synchronized clock,
@@ -208,14 +206,13 @@ entire trial, including after successful archive or interruption.
 - [ ] In the authorized order session require fresh, consistent native account,
   positions, orders, contract, quote and funds. Confirm no open orders. For a BUY,
   require the applicable flat position and fresh USD AvailableFunds and
-  TotalCashValue. For a SELL, require the eligible share from an archived new BUY,
-  independent current position evidence and AvailableFunds for the fee. Preserve
+  TotalCashValue. Match the fresh account data and cash limits to the reviewed
+  cutoff. Preserve
   historical holds and verify the remaining non-revolving USD 2,000 budget. Review
-  the one-share SPY LMT/DAY terms, side, limit, fee allowance and expiry. The
-  Owner's separate, unexpired `APPROVE PAPER BUY` or `APPROVE PAPER SELL`
+  the one-share SPY LMT/DAY BUY, limit, fee allowance and expiry. The
+  Owner's separate, unexpired `APPROVE PAPER BUY`
   confirmation binds the exact encoded order and permits a single physical
-  submission. The proposed trial ends at the first claim. Any later order is
-  outside its authority.
+  submission. Any later order is outside the pilot's authority.
 - [ ] Close the session and inspect its result. The candidate success is
   `ARCHIVED` with `FILLED_OBSERVED`, one complete approved frame, consistent
   terminal status and executions, associated fees and `retry_authorized=false`.

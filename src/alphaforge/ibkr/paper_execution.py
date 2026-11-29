@@ -341,7 +341,7 @@ class _OfflineBoundary(_RegisteredBoundary):
 
 
 @decimal_math
-def _risk(book, p, capture, side, accepted_at):
+def _risk(book, p, capture, side, accepted_at, *, cash_observation=None):
     retained = book.state["retained"]
     now = datetime.now(UTC)
     require(capture.ready() and not capture.open_orders, "incomplete_or_open_orders")
@@ -373,7 +373,7 @@ def _risk(book, p, capture, side, accepted_at):
     quote.validate(p, now)
     assessment = assess_paper_cash(
         p,
-        capture.financial(),
+        capture.financial() if cash_observation is None else cash_observation,
         PaperPremises(p.account, p.session, accepted_at, FUNCTIONAL_PREMISES, Decimal(0)),
         retained_reservations=retained,
         now=datetime.now(UTC),
@@ -441,35 +441,46 @@ def run_operational_order(
     fee_budget: Decimal,
     source_sha256: str,
     stop: SessionStop,
+    packet: Path | None = None,
 ) -> dict:
     """One foreground Paper connection and order, with separately staged official SDK."""
     from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
-    from alphaforge.ibkr.paper_operational import _open_operational, require_operational_release
+    from alphaforge.ibkr.paper_operational import _open_operational, require_cutoff_packet
     from alphaforge.ibkr.sdk_source import stage_sdk
 
-    require_operational_release()
-    with stage_sdk(default_sdk_source()) as sdk, _open_operational(sdk, source_sha256) as book:
+    require_cutoff_packet(packet)
+    require(side is Side.BUY, "pilot_exact_buy_required")
+    with (
+        stage_sdk(default_sdk_source()) as sdk,
+        _open_operational(sdk, source_sha256, packet=packet) as book,
+    ):
         return _run_session(book, sdk, terminal, None, side, limit, fee_budget, source_sha256, stop)
 
 
 class _PaperActivation:
     """One loopback socket for a confirmed operational claim. No factory injection."""
 
-    def __init__(self, check, guard, book):
-        self.check, self.authorized_io, self.book = check, guard, book
+    def __init__(self, check, guard, book, slot=None):
+        self.check, self.authorized_io, self.book, self.slot = check, guard, book, slot
         self.opened = False
 
     def open_socket(self):
-        from alphaforge.ibkr.paper_operational import require_operational_release
+        from alphaforge.ibkr.paper_operational import _OperationalRegister
 
-        require_operational_release()
-        self.check()
-        self.book.check_custody()
         require(
-            self.book.state["active"]["phase"] == "CLAIMED" and not self.opened,
-            "paper_socket_spent",
+            type(self.book) is _OperationalRegister
+            and type(self.slot) is _Attempt
+            and self.book.connection_consent is self.slot
+            and not self.opened,
+            "pilot_connection_consent_required",
         )
         self.opened = True
+        self.book.connection_consent = None
+        self.book.check_custody()
+        self.book.check_cutoff()
+        self.slot.store.assert_revision()
+        require(self.book.state["active"]["phase"] == "CLAIMED", "paper_socket_spent")
+        self.check()
         return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
@@ -484,13 +495,15 @@ class _PaperBoundary(_RegisteredBoundary):
 def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
     from alphaforge.ibkr.paper_operational import (
         CUSTODY,
+        _cutoff_review,
         _OperationalRegister,
-        require_operational_release,
+        require_cutoff_packet,
     )
 
     operational = type(book) is _OperationalRegister and book.profile == OPERATIONAL
     if operational:
-        require_operational_release()
+        require_cutoff_packet(getattr(book, "packet", None))
+        require(side is Side.BUY, "pilot_exact_buy_required")
     require(
         (operational and peer is None) or (book.profile == PROFILE and type(peer) is FakeSocket),
         "transport_profile_mismatch",
@@ -543,17 +556,17 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     endpoint=("127.0.0.1", 7497),
                     historical_holds=book.header["historical_holds"],
                     current_claim=book.state["active"],
+                    cutoff=_cutoff_review(book.cutoff),
+                    register_head=book.claim_head,
                 )
-                book.check_custody()
-            _confirm(
-                terminal,
-                consent,
-                "CONNECT REAL IBKR PAPER" if operational else "CONNECT SYNTHETIC PAPER",
-                monotonic_ns() + 60_000_000_000,
-            )
+                accepted_at = book.confirm_connection(slot, terminal, consent)
+            else:
+                _confirm(
+                    terminal, consent, "CONNECT SYNTHETIC PAPER", monotonic_ns() + 60_000_000_000
+                )
+                accepted_at = slot.now()
+                slot.commit("START", {"consent": consent, "at": accepted_at})
             check_source()
-            accepted_at = slot.now()
-            slot.commit("START", {"consent": consent, "at": accepted_at})
             capture = _BuyCapture(sdk, p) if side is Side.BUY else _RegisteredSellCapture(sdk, p)
             history = book.state["history"]
             capture.used_perms = {record["perm_id"] for record in history if "perm_id" in record}
@@ -581,11 +594,33 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                 check_source()
                 if operational:
                     book.check_custody()
+                    book.check_review_head(review)
+                    cutoff = book.check_cutoff()
+                    cutoff.check_snapshot(
+                        capture.summaries, len(capture.positions), len(capture.open_orders)
+                    )
+                    require(
+                        review["cutoff"] == _cutoff_review(cutoff)
+                        and review["proposal"] == p.content()
+                        and review["order_payload_hex"] == boundary.order_payload.hex()
+                        and review["order_id"] == capture.next_id
+                        and (review["bid"], review["ask"]) == (capture.prices[1], capture.prices[2])
+                        and review["explicit_flat_spy_row"] is capture.flat_snapshot
+                        and cutoff.latest <= cash_observation.started_at
+                        and capture.source_hash() == cash_observation.source_sha256
+                        and review["risk"]
+                        == _risk(
+                            book, p, capture, side, accepted_at, cash_observation=cash_observation
+                        ),
+                        "pilot_approved_inputs_changed",
+                    )
                 book.check_archives()
                 book.store.assert_revision()
                 check()
                 slot.check(review)
                 boundary.ingress_clear()
+                if operational:
+                    cutoff.check_fresh()
 
             @contextmanager
             def guard():
@@ -601,7 +636,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     yield
 
             if operational:
-                activation = _PaperActivation(check, guard, book)
+                activation = _PaperActivation(check, guard, book, slot)
                 boundary_type = _PaperBoundary
             else:
                 activation = _SellActivation(check, guard)
@@ -625,10 +660,19 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         pass
                     boundary.ingress_clear()
                     sources = _sources(capture, boundary)
-                    assessment = _risk(book, p, capture, side, accepted_at)
+                    cash_observation = capture.financial() if operational else None
+                    if operational:
+                        book.check_cutoff().check_snapshot(
+                            capture.summaries, len(capture.positions), len(capture.open_orders)
+                        )
+                    assessment = _risk(
+                        book, p, capture, side, accepted_at, cash_observation=cash_observation
+                    )
                     require(capture.next_id > book.state["last_order_id"], "paper_order_id_reused")
                     slot.commit("BROKER", {"event": "admission_sources", **sources})
                 expires = min(capture.started_at + timedelta(seconds=30), rth_close(slot.now()))
+                if operational:
+                    expires = min(expires, book.cutoff.expires_at)
                 review = consent | {
                     "proposal": p.content(),
                     "order_id": args[0],
@@ -751,4 +795,13 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                 phase="ARCHIVED" if book.state["active"] is None else book.state["active"]["phase"],
                 retry_authorized=False,
                 trading_authorized=False,
+                **(
+                    dict(
+                        pilot_consumed=True,
+                        functional_signoff=False,
+                        independent_reconciliation="PENDING",
+                    )
+                    if operational
+                    else {}
+                ),
             )

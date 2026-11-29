@@ -111,6 +111,33 @@ RESEARCH_LINEAGE_FILES = {
         "f6b31859f9f440b2c2b44f568ecd62f179ca0dd328c88354baaa961ce272f006",
     ),
 }
+PILOT_BASE = "f97eb462e5a2ef341d795f8a443305d043628d67"
+PILOT_FILES = {
+    "src/alphaforge/ibkr/paper_execution.py": (
+        "100644",
+        "cb89daca2dc1dd7e382bd2571d2cf00baf21f15910e942205b812c5db2158466",
+    ),
+    "src/alphaforge/ibkr/paper_execution_register.py": (
+        "100644",
+        "b01355f203540cc5fd4e16cf2078b3ef285b1cb82c09f9796bbbb1413e81fc23",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "b9fd989c49fd55c4f94ef724026129e8439c043015d15d75823bc106c47fe547",
+    ),
+    "src/alphaforge/ibkr/paper_pilot_evidence.py": (
+        "100644",
+        "df63ba40cdc7a4ba4929dad2f861c6dd87f91f889787b6c81ee12cb603e772a5",
+    ),
+    "tools/ibkr_paper_operational.py": (
+        "100644",
+        "ef25c316347084225b78bc9317de087bb91e65a8b1f4d00ed83a8644fb4b76ed",
+    ),
+    "tools/ibkr_paper_pilot_review.py": (
+        "100644",
+        "56a585a228f0403769cdd5c8e52b4808d2e4be7730f1a9b1456319432fe4d6ec",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -561,7 +588,18 @@ def main() -> None:
         additions=frozenset({"src/alphaforge/ibkr/paper_execution_classic.py"}),
         historical_commit=RESEARCH_LINEAGE_BASE,
     )
-    current = revision_inventory(ROOT, previous, RESEARCH_LINEAGE_FILES)
+    git(ROOT, "merge-base", "--is-ancestor", PILOT_BASE, "HEAD")
+    previous = revision_inventory(
+        ROOT, previous, RESEARCH_LINEAGE_FILES, historical_commit=PILOT_BASE
+    )
+    current = revision_inventory(
+        ROOT,
+        previous,
+        PILOT_FILES,
+        additions=frozenset(
+            {"src/alphaforge/ibkr/paper_pilot_evidence.py", "tools/ibkr_paper_pilot_review.py"}
+        ),
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

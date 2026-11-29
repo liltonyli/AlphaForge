@@ -1,5 +1,12 @@
 # Prospective cutoff for one supervised Paper BUY
 
+**Owner decision after PR #99.** The Owner conditionally accepted the limited
+coverage route for engineering and retains UNVERIFIED wherever account-wide
+scope is unproven. The proposal below records the original decision criteria.
+Use the [implementation runbook](IBKR_PAPER_OPERATIONAL_V11.md) for the signed
+packet, persistent single attempt and separate operational consents. No real
+cutoff or order has received acceptance through this decision.
+
 **Disposition.** Propose one functional acceptance trial on the existing personal Paper account. The trial would evaluate one exact order from approval through independent reconciliation. Enrollment, execution and final real acceptance are **NO-GO** on the assessed release, `f87fb6c`. The Owner has ended outreach for account-wide order proof. A support letter and reconstruction of every working order before the new cutoff are unnecessary for this prospective claim.
 
 ## What the evidence can establish

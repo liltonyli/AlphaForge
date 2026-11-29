@@ -1,0 +1,162 @@
+{
+  "policy": "alphaforge-paper-pilot-cutoff-v1",
+  "reviewer_key_sha256": null,
+  "pilot_id": null,
+  "account": null,
+  "login": null,
+  "client_id": null,
+  "source_sha256": null,
+  "deployment_sha256": null,
+  "history_sha256": null,
+  "register_sha256": null,
+  "terms": [
+    "BUY",
+    "SPY",
+    756733,
+    "STK",
+    "SMART",
+    "USD",
+    1,
+    "LMT",
+    "DAY",
+    "RTH",
+    "NO_REPLACE"
+  ],
+  "limit": null,
+  "fee_budget": null,
+  "ceiling": null,
+  "times": {
+    "first": {
+      "boot_id": null,
+      "utc": null,
+      "monotonic_ns": null
+    },
+    "last": {
+      "boot_id": null,
+      "utc": null,
+      "monotonic_ns": null
+    },
+    "expires_at": null
+  },
+  "originals": {
+    "owner-attestation.txt": null,
+    "working-orders.pdf": null,
+    "activity.pdf": null,
+    "positions.pdf": null,
+    "funds.pdf": null
+  },
+  "owner": {
+    "attestation": null,
+    "original": "owner-attestation.txt",
+    "inventory": [
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "MANUAL_TWS",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      },
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "MANUAL_WEB",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      },
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "MOBILE",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      },
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "API",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      },
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "SCHEDULED",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      },
+      {
+        "issuer": null,
+        "user": null,
+        "client_id": null,
+        "channel": "LOCAL_UNTRANSMITTED",
+        "writer_state": null,
+        "original": "owner-attestation.txt"
+      }
+    ],
+    "handoff": {
+      "from": null,
+      "through": null,
+      "finding": null,
+      "original": "owner-attestation.txt"
+    },
+    "custody": null,
+    "coverage_disposition": null
+  },
+  "review": {
+    "independent_risk_review": null,
+    "known_source_coverage": null,
+    "financial_reconciliation": null
+  },
+  "working_views": [
+    {
+      "id": null,
+      "account": null,
+      "login": null,
+      "broker_surface": null,
+      "filters": {
+        "users": null,
+        "clients": null,
+        "instruments": null,
+        "order_states": null
+      },
+      "pages_complete": null,
+      "pages": null,
+      "working_count": null,
+      "source_time": null,
+      "original": "working-orders.pdf",
+      "observed_at": null,
+      "issuers": []
+    }
+  ],
+  "source_exclusions": [],
+  "activity": {
+    "account": null,
+    "from": null,
+    "through": null,
+    "original": "activity.pdf",
+    "unexplained_count": null,
+    "untransmitted_count": null,
+    "scheduled_pending_count": null,
+    "intervening_executions": null
+  },
+  "snapshot": {
+    "account": null,
+    "login": null,
+    "currency": "USD",
+    "positions_at": null,
+    "funds_at": null,
+    "positions_original": "positions.pdf",
+    "funds_original": "funds.pdf",
+    "position_count": null,
+    "available_funds": null,
+    "total_cash_value": null
+  },
+  "account_wide": {
+    "grade": "UNVERIFIED"
+  }
+}
