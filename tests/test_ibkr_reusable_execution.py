@@ -132,9 +132,30 @@ def make_peer(sdk, side, oid, mode, stop):
     def reply(peer, code):
         if code == 271:
             account = "U1928" if mode == "live" else "DU444" if mode == "account" else P.account
+            if mode == "account_collapsed":
+                different = ManagedAccounts(accountsList="DU444").SerializeToString()
+                actual = ManagedAccounts(accountsList=account).SerializeToString()
+                return proto(209, NextValidId(orderId=oid)) + sdk.comm.make_msg_proto(
+                    215, different + actual
+                )
             return proto(209, NextValidId(orderId=oid)) + proto(
                 215, ManagedAccounts(accountsList=account)
             )
+        if (code, mode) in ((262, "funds_collapsed"), (201, "quote_collapsed")):
+            from ibapi.protobuf.AccountSummary_pb2 import AccountSummary
+            from ibapi.protobuf.TickPrice_pb2 import TickPrice
+
+            target, contradictory = (
+                (263, AccountSummary(value="0")) if code == 262 else (201, TickPrice(price=0))
+            )
+            prefix, tail = b"", previous(peer, code)
+            while tail:
+                _, frame, tail = sdk.comm.read_msg(tail)
+                if int.from_bytes(frame[:4], "big") == target:
+                    payload = contradictory.SerializeToString() + frame[4:]
+                    return prefix + sdk.comm.make_msg_proto(target, payload) + tail
+                prefix += peer.framed(frame)
+            pytest.fail("synthetic target frame missing")
         if code == 261 and (side is Side.SELL or mode == "unexpected_position"):
             row = Position(
                 account=P.account,
@@ -178,11 +199,15 @@ def make_peer(sdk, side, oid, mode, stop):
             execId="trade.300.01" if mode == "reused_exec" else f"trade.{oid}.01",
         )
         fill = classic(11, "execDetails", (-1, contract(), x))
-        fee = classic(
-            59,
-            "commissionAndFeesReport",
-            (SimpleNamespace(execId=x.execId, commissionAndFees=0.12, currency="USD"),),
-        )
+
+        def commission(exec_id, amount):
+            return classic(
+                59,
+                "commissionAndFeesReport",
+                (SimpleNamespace(execId=exec_id, commissionAndFees=amount, currency="USD"),),
+            )
+
+        fee = commission(x.execId, 0.12)
         status = proto(
             203,
             OrderStatus(
@@ -202,11 +227,97 @@ def make_peer(sdk, side, oid, mode, stop):
         if mode == "late":
             Timer(0.04, peer.push, args=(fee,)).start()
             return fill + status
+        if mode in ("status_collapsed", "status_reordered"):
+            complete = OrderStatus.FromString(status[8:])
+            complete.ClearField("status")
+            earlier = (
+                OrderStatus(status="Cancelled") if mode == "status_collapsed" else OrderStatus()
+            )
+            details = earlier.SerializeToString() + complete.SerializeToString()
+            details += OrderStatus(status="Filled").SerializeToString()
+            return fill + sdk.comm.make_msg_proto(203, details) + fee
+        if mode == "fee_collapsed":
+            from ibapi.protobuf.CommissionAndFeesReport_pb2 import CommissionAndFeesReport
+
+            first = CommissionAndFeesReport(commissionAndFees=500.0)
+            last = CommissionAndFeesReport(execId=x.execId, commissionAndFees=0.12, currency="USD")
+            return (
+                fill
+                + status
+                + sdk.comm.make_msg_proto(259, first.SerializeToString() + last.SerializeToString())
+            )
+        if mode.startswith(("echo_", "split_")):
+            from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
+
+            opened = OpenOrder(orderId=oid, contract=order.contract, order=order.order)
+            opened.order.permId, opened.order.parentId = perm, 0
+            opened.orderState.status = "Submitted"
+            opened.contract.localSymbol = opened.contract.tradingClass = "SPY"
+            opened.contract.strike = 0
+            opened.order.filledQuantity = "0"
+            if mode == "echo_oca":
+                opened.order.ocaGroup = "fictional-external-group"
+            elif mode == "echo_what_if":
+                opened.order.whatIf = True
+            elif mode == "echo_route":
+                opened.contract.exchange = "NYSE"
+            elif mode == "echo_contract_extra":
+                opened.contract.right = "C"
+            elif mode == "echo_cancelled":
+                opened.orderState.completedStatus = "Cancelled"
+            elif mode == "echo_reject":
+                opened.orderState.rejectReason = "fictional rejection"
+            elif mode == "echo_unknown":
+                raw = opened.SerializeToString() + bytes.fromhex("a00601")
+                return sdk.comm.make_msg_proto(205, raw) + fill + status + fee
+            elif mode == "echo_collapsed":
+                # A second occurrence of the singular outer order ID is erased by decoding.
+                return (
+                    sdk.comm.make_msg_proto(
+                        205,
+                        OpenOrder(orderId=oid + 1).SerializeToString() + opened.SerializeToString(),
+                    )
+                    + fill
+                    + status
+                    + fee
+                )
+            elif mode == "echo_regression":
+                opened.order.filledQuantity = "0.5"
+                first = proto(205, opened)
+                opened.order.filledQuantity = "0"
+                return first + proto(205, opened) + fill + status + fee
+            elif mode == "echo_unmatched_partial":
+                opened.order.filledQuantity = "0.5"
+            elif mode == "echo_invalid_quantity":
+                opened.order.filledQuantity = "-0"
+            elif mode.startswith("split_"):
+                x.shares = x.cumQty = D("0.5")
+                first_fill = classic(11, "execDetails", (-1, contract(), x))
+                opened.order.filledQuantity = "0.5"
+                first = proto(205, opened) + first_fill + fee
+                if mode == "split_partial":
+                    return first
+                if mode == "split_omitted_regression":
+                    opened.orderState.status = "PreSubmitted"
+                    first = proto(205, opened) + first_fill + fee
+                    opened.contract.ClearField("primaryExch")
+                    opened.order.orderId = oid
+                    opened.order.filledQuantity = "0"
+                    first += proto(205, opened)
+                x.execId = f"second.{oid}.01"
+                x.cumQty = D(1)
+                second_fill = classic(11, "execDetails", (-1, contract(), x))
+                second_fee = b"" if mode == "split_missing_fee" else commission(x.execId, 0.12)
+                return first + second_fill + status + second_fee
+            return proto(205, opened) + fill + status + fee
         return {
             "lost": b"",
             "status_only": status,
             "no_status": fill + fee,
             "no_fee": fill + status,
+            "excess_fee": fill + status + commission(x.execId, 5.01),
+            "orphan_fee": fill + status + fee + commission("unrelated.500.01", 0.12),
+            "fee_revision": fill + status + fee + commission(x.execId, 0.15),
             "duplicate": fill + status + fee + fill + status + fee,
         }.get(mode, fill + status + fee)
 
@@ -290,6 +401,74 @@ def test_buy_sell_buy_with_restart(book, run, tty):
         inspect(book)
 
 
+@pytest.mark.parametrize("side", (Side.BUY, Side.SELL))
+@pytest.mark.parametrize(
+    "mode",
+    (
+        "echo_exact",
+        "echo_oca",
+        "echo_what_if",
+        "echo_route",
+        "echo_contract_extra",
+        "echo_cancelled",
+        "echo_reject",
+        "echo_unknown",
+        "echo_collapsed",
+        "echo_regression",
+        "echo_unmatched_partial",
+        "echo_invalid_quantity",
+        "split_complete",
+        "split_partial",
+        "split_missing_fee",
+        "status_reordered",
+        "status_collapsed",
+        "fee_collapsed",
+    ),
+)
+def test_open_order_echo_bound_to_approved_terms(book, run, side, mode):
+    order, peers = run
+    if side is Side.SELL:
+        assert order()["phase"] == "ARCHIVED"
+    if mode in ("echo_exact", "split_complete", "status_reordered"):
+        assert order(side, 301, mode)["phase"] == "ARCHIVED"
+    else:
+        expected_status = {
+            "echo_unmatched_partial": "CONFLICT",
+            "split_partial": "PARTIAL",
+            "split_missing_fee": "FILLED_FEES_PENDING",
+        }.get(mode)
+        if expected_status:
+            result = order(side, 301, mode)
+            assert result["phase"] == "POTENTIALLY_SENT" and result["status"] == expected_status
+        else:
+            with pytest.raises(ValueError):
+                order(side, 301, mode)
+        claim = inspect(book)["active"]
+        assert claim["phase"] == "POTENTIALLY_SENT"
+        assert claim["cash_hold"] == (105 if side is Side.BUY else 5)
+        assert claim["share_hold"] == int(side is Side.SELL)
+        with pytest.raises(ValueError, match="previous_session_frozen"):
+            order(side, 302)
+        assert not peers[-1].frames
+
+
+def test_omitted_sell_echo_cannot_reset_a_partial_fill(book, run):
+    order, peers = run
+    assert order()["phase"] == "ARCHIVED"
+    with pytest.raises(ValueError) as failure:
+        order(Side.SELL, 301, "split_omitted_regression")
+    # Native replay can independently reject the incomplete callback pair.
+    errors = []
+    error = failure.value
+    while error is not None:
+        errors.append(str(error))
+        error = error.__context__
+    assert "order_echo_filled_quantity" in errors
+    assert sum(code == 203 for code, _ in peers[-1].frames) == 1
+    claim = inspect(book)["active"]
+    assert claim["phase"] == "POTENTIALLY_SENT" and claim["share_hold"] == 1
+
+
 @pytest.mark.parametrize(
     "mode",
     (
@@ -302,6 +481,9 @@ def test_buy_sell_buy_with_restart(book, run, tty):
         "zero",
         "pending_short",
         "price_conflict",
+        "excess_fee",
+        "orphan_fee",
+        "fee_revision",
     ),
 )
 def test_ambiguous_dispatch_fences_register(book, run, tty, mode):
@@ -319,7 +501,18 @@ def test_ambiguous_dispatch_fences_register(book, run, tty, mode):
         reg.retire_presend(book, P.account, P.client_id, tty[0])
 
 
-@pytest.mark.parametrize("mode", ("live", "account", "unexpected_position", "funds"))
+@pytest.mark.parametrize(
+    "mode",
+    (
+        "live",
+        "account",
+        "unexpected_position",
+        "funds",
+        "account_collapsed",
+        "funds_collapsed",
+        "quote_collapsed",
+    ),
+)
 def test_presend_risk_denials_require_controlled_retirement(book, run, tty, mode):
     order, peers = run
     with pytest.raises(ValueError):

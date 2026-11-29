@@ -165,6 +165,10 @@ def legacy(sdk, buy_materials, harness, tmp_path, monkeypatch):
     root.rename(base / "PaperSellV1")
     buy_path.parent.rename(base / "PaperBuyV1")
     monkeypatch.setattr(op, "canonical_root", lambda: base / "PaperBuyV1")
+    # Exercise the dormant lifecycle only against synthetic custody and the fake
+    # transport installed by issue(). No runtime setting can waive the release gate.
+    monkeypatch.setattr(rt, "socket", SimpleNamespace(socket=lambda *_: pytest.fail("real socket")))
+    monkeypatch.setattr(op, "require_operational_release", lambda: None)
     monkeypatch.setattr(paper_sell_postfill, "rth_close", lambda t: t + timedelta(hours=1))
     source_pin = rt.source_digest(rt.SOURCE_ROOT)
     tty = OperatorTerminal.__new__(OperatorTerminal)
@@ -452,6 +456,52 @@ def test_default_cli_never_opens_custody_or_sdk(monkeypatch, capsys, cli):
         buy_runtime._BuyActivation(lambda: None).open_socket()
     with pytest.raises(ValueError, match="legacy_order_transport_retired"):
         paper_sell_runtime._SuccessorActivation(lambda: None, lambda: None).open_socket()
+
+
+def test_operational_release_blocks_before_any_side_effect(monkeypatch, cli, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail("blocked admission reached a side effect")
+
+    from alphaforge.ibkr import activation_io
+
+    monkeypatch.setattr(op, "_base", forbidden)
+    monkeypatch.setattr(rt, "LocalClientLease", forbidden)
+    monkeypatch.setattr(sdk_source, "stage_sdk", forbidden)
+    monkeypatch.setattr(activation_io, "OperatorTerminal", forbidden)
+    monkeypatch.setattr(rt, "socket", SimpleNamespace(socket=forbidden))
+    source = rt.source_digest(rt.SOURCE_ROOT)
+    pins = op.HistoryPins("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+    pins.validate()
+    enroll = ["--enroll-history"]
+    for key, value in vars(pins).items():
+        enroll.extend(["--" + key.replace("_", "-") + "-sha256", value])
+    for args in (
+        enroll,
+        ["--execute-paper-once", "--side", "buy", "--limit", "100", "--fee-budget", "5"],
+    ):
+        assert cli.main([*args, "--approved-source-sha256", source]) == 2
+        assert "requires independent evidence" in capsys.readouterr().err
+
+    with pytest.raises(ValueError, match="operational_release_blocked"):
+        op.enroll_operational(None, None, pins, source_sha256=source)
+    with pytest.raises(ValueError, match="operational_release_blocked"):
+        rt.run_operational_order(
+            None, side=Side.BUY, limit=D(100), fee_budget=D(5), source_sha256=source, stop=None
+        )
+    with pytest.raises(ValueError, match="operational_release_blocked"):
+        rt._run_session(
+            op._OperationalRegister.__new__(op._OperationalRegister),
+            None,
+            None,
+            None,
+            Side.BUY,
+            D(100),
+            D(5),
+            source,
+            None,
+        )
+    with pytest.raises(ValueError, match="operational_release_blocked"):
+        rt._PaperActivation(forbidden, forbidden, None).open_socket()
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)

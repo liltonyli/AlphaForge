@@ -12096,3 +12096,45 @@ and a real cycle on the reusable operational profile remain unverified.
 Enrollment and execution remain NO-GO. The [V1 acceptance record](IBKR_PAPER_V1_ACCEPTANCE.md)
 contains the capability matrix, independent verification results, custody
 alternatives and the remaining release conditions.
+
+### 2026-11-28 — Paper V1.0 admission and order-echo review
+
+On main `224202f`, the operational entry could accept a reviewed source
+fingerprint, four historical file pins and foreground consent without consuming
+independent account-wide working-order evidence. Enrollment, the operational
+order entry and its socket boundary now refuse while that release prerequisite
+has no verified input. The default launcher still reports the checkout
+fingerprint with transport disabled. Prior source approvals apply only to
+their original inventory.
+
+With SDK 1052.1 and the synthetic peer, both BUY and SELL could previously
+archive a full fill after an open-order echo added an OCA group or a what-if
+flag. The regressions exercise the actual reusable order path and inspect the
+persisted claim after reopening. A contradictory echo must freeze the attempt
+and retain its reservations.
+
+Independent synthetic cases also exposed contradictory singular protobuf
+fields that the SDK collapsed while decoding account, funds, quote and terminal
+status messages. The reusable boundary now compares each physical protobuf
+payload's length with the decoded message size before using its evidence.
+Reordered fields remain supported. Unsupported echo fields, uncorroborated
+cumulative quantities and missing commissions keep the order frozen.
+
+The development run passed 212 lifecycle, crash-recovery, native reconciliation
+and client lease cases with SDK 1052.1 under macOS and Python network denial.
+The 63 source-guard tests and both dashboard TypeScript checks passed. Run the
+new cases with the same isolated SDK verifier:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+  .venv/bin/python -B -I tools/verify_ibkr_supervised_lifecycle.py \
+  --sdk-source "$HOME/Applications/TWS API 1052.01/source/pythonclient" \
+  tests/test_ibkr_reusable_execution.py tests/test_ibkr_paper_operational.py
+```
+
+The [final acceptance checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist)
+records the accepted prospective custody decision, the historical SELL
+conflict, separate Owner approvals and independent one-order reconciliation.
+The earlier API-visible count of zero has its original scope. Independent
+account-wide working-order coverage remains unverified. Operational enrollment,
+Paper execution and final real acceptance remain **NO-GO**.

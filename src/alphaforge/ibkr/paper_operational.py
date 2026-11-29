@@ -52,6 +52,11 @@ CUSTODY = (
 )
 
 
+def require_operational_release():
+    """No intake currently verifies the independent evidence required for release."""
+    raise ValueError("operational_release_blocked_pending_independent_evidence")
+
+
 @dataclass(frozen=True)
 class HistoryPins:
     buy_journal: str
@@ -297,6 +302,7 @@ def _inode(path):
 
 def enroll_operational(sdk, terminal: OperatorTerminal, pins: HistoryPins, *, source_sha256: str):
     """One offline enrollment at the OS user's fixed path, independent of account/client inputs."""
+    require_operational_release()
     base = _base()
     root, anchor = base / REGISTER, base / ENROLLMENT
     witness = _witness(base)
