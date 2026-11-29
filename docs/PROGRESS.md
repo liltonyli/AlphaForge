@@ -12097,6 +12097,36 @@ Enrollment and execution remain NO-GO. The [V1 acceptance record](IBKR_PAPER_V1_
 contains the capability matrix, independent verification results, custody
 alternatives and the remaining release conditions.
 
+### 2026-11-28 — Phase 1 offline source lineage validation
+
+On `f87fb6c`, a synthetic SPY manifest with an empty source list passed
+validation and the report claimed source hashes were verified. A missing list
+interrupted the whole report. Independent synthetic review also reproduced
+wrong-symbol and processed-file substitutes with matching hashes, as well as
+invalid acquisition timestamps.
+
+The loader checks that the snapshot and its nonempty source list use the v1
+writer's symbol, dataset and file layout. The latest source must identify the
+published dataset, while older entries can identify prior incremental sources.
+Each claimed raw path must resolve to its canonical location and match its
+recorded hash. Each acquisition timestamp must parse and have a UTC offset of
+zero. The quality report marks invalid symbols unavailable and still publishes
+results for other symbols. These checks establish consistency against local
+metadata. Source authenticity, timestamp accuracy and historical lineage
+completeness depend on independent evidence.
+
+The seven initial synthetic cases failed on the baseline. Thirteen further
+cases failed on the initial candidate before the follow-up. The final focused
+suites passed 499 cases with 937 calendar deprecation warnings. They cover the
+data pipeline, validation, reporting, research, backtesting, admission,
+compatibility and Dashboard research. The test process rejected Python socket
+connections. Independent review passed its 11 synthetic cases, including ten
+invalid variants, and verified full, cached and incremental snapshot reads.
+Ruff lint and format checks passed for the changed Python files.
+
+This change has a new protected source fingerprint that requires independent
+source review. Paper deployment is disabled.
+
 ### 2026-11-28 — Paper V1.0 admission and order-echo review
 
 On main `224202f`, the operational entry could accept a reviewed source

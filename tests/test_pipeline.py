@@ -205,6 +205,128 @@ def test_quality_report_links_verified_snapshots_and_failed_refresh(config, prov
     assert "N/A" in report.read_text()
 
 
+@pytest.mark.parametrize(
+    "sources_override",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"sources": []}, id="empty"),
+        pytest.param({"sources": {}}, id="not-a-list"),
+        pytest.param({"sources": [None]}, id="invalid-entry"),
+    ],
+)
+def test_invalid_source_lineage_is_reported_per_symbol(config, provider, sources_override):
+    config = replace(config, symbols=("SPY", "QQQ"))
+    assert ingest(config, provider)["success"]
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    del manifest["sources"]
+    manifest.update(sources_override)
+    pointer.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="SPY: invalid source lineage"):
+        load_validated(config)
+    report = quality_report(config)
+    evidence = json.loads(report.with_suffix(".json").read_text())
+    spy, qqq = evidence["symbols"]
+    assert spy == {
+        "symbol": "SPY",
+        "status": "unavailable",
+        "error": "SPY: invalid source lineage",
+    }
+    assert qqq["symbol"] == "QQQ" and qqq["status"] == "validated"
+    markdown = report.read_text()
+    assert "| SPY | unavailable |" in markdown
+    assert markdown.count("source and output SHA-256 verified") == 1
+    assert len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("field", ["raw_path", "raw_sha256", "downloaded_at_utc"])
+def test_each_source_requires_verifiable_lineage(config, provider, field):
+    ingest_symbol(config, "SPY", provider)
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    del manifest["sources"][0][field]
+    pointer.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="SPY: invalid source lineage"):
+        load_validated(config)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"symbol": "QQQ"},
+        {"provider": "different-provider"},
+        {"dataset_id": "20240101T000000000000Z-00000000"},
+        {"downloaded_at_utc": "invalid"},
+        {"downloaded_at_utc": "2024-02-01T00:00:00"},
+        {"downloaded_at_utc": "2024-02-01T00:00:00-05:00"},
+    ],
+)
+def test_inconsistent_source_metadata_is_rejected(config, provider, updates):
+    ingest_symbol(config, "SPY", provider)
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    manifest["sources"][0].update(updates)
+    pointer.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="SPY: invalid source lineage"):
+        load_validated(config)
+
+
+@pytest.mark.parametrize("substitute", ["other-symbol", "processed", "symlink-to-processed"])
+def test_matching_hash_does_not_validate_wrong_raw_file(config, provider, substitute):
+    config = replace(config, symbols=("SPY", "QQQ"))
+    assert ingest(config, provider)["success"]
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    source = manifest["sources"][0]
+    if substitute == "other-symbol":
+        other = json.loads((config.root / "processed" / "QQQ" / "latest.json").read_text())
+        manifest["sources"][0] = other["sources"][0]
+    else:
+        source["raw_sha256"] = manifest["processed_sha256"]
+        if substitute == "processed":
+            source["raw_path"] = manifest["processed_path"]
+        else:
+            raw = config.root / source["raw_path"]
+            raw.unlink()
+            raw.symlink_to(config.root / manifest["processed_path"])
+    pointer.write_text(json.dumps(manifest))
+
+    report = quality_report(config)
+    records = json.loads(report.with_suffix(".json").read_text())["symbols"]
+    assert [record["status"] for record in records] == ["unavailable", "validated"]
+
+
+def test_latest_source_must_identify_the_published_incremental_dataset(config, provider):
+    ingest_symbol(config, "SPY", provider)
+    extended = replace(config, end="2024-02-08")
+    ingest_symbol(extended, "SPY", provider, incremental=True)
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    assert len(manifest["sources"]) == 2
+    manifest["sources"].pop()
+    pointer.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="SPY: invalid source lineage"):
+        load_validated(extended)
+
+
+@pytest.mark.parametrize("invalid_fields", [None, {"dataset_id": None}, {"processed_path": []}])
+def test_malformed_snapshot_pointer_is_reported_per_symbol(config, provider, invalid_fields):
+    config = replace(config, symbols=("SPY", "QQQ"))
+    assert ingest(config, provider)["success"]
+    pointer = config.root / "processed" / "SPY" / "latest.json"
+    manifest = json.loads(pointer.read_text())
+    corrupted = [] if invalid_fields is None else {**manifest, **invalid_fields}
+    pointer.write_text(json.dumps(corrupted))
+
+    report = quality_report(config)
+    records = json.loads(report.with_suffix(".json").read_text())["symbols"]
+    assert [record["status"] for record in records] == ["unavailable", "validated"]
+
+
 @pytest.mark.parametrize("action", ["validate", "ingest"])
 def test_cli_reports_real_exit_status_without_network(
     config, provider, monkeypatch, capsys, action

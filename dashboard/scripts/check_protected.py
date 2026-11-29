@@ -104,6 +104,13 @@ PAPER_READINESS_FILES = {
         "e19bcd3b1e4c3d8171cd85dc52a6dbc23cee20154fb93ee7663c876b7c083252",
     ),
 }
+RESEARCH_LINEAGE_BASE = "f87fb6c2da40782d9ee3a7b4fe2fdc7c4303fc0b"
+RESEARCH_LINEAGE_FILES = {
+    "src/alphaforge/data/storage.py": (
+        "100644",
+        "f6b31859f9f440b2c2b44f568ecd62f179ca0dd328c88354baaa961ce272f006",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -546,12 +553,15 @@ def main() -> None:
     previous = revision_inventory(
         ROOT, previous, INGRESS_HANDOFF_FILES, historical_commit=PAPER_READINESS_BASE
     )
-    current = revision_inventory(
+    git(ROOT, "merge-base", "--is-ancestor", RESEARCH_LINEAGE_BASE, "HEAD")
+    previous = revision_inventory(
         ROOT,
         previous,
         PAPER_READINESS_FILES,
         additions=frozenset({"src/alphaforge/ibkr/paper_execution_classic.py"}),
+        historical_commit=RESEARCH_LINEAGE_BASE,
     )
+    current = revision_inventory(ROOT, previous, RESEARCH_LINEAGE_FILES)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
