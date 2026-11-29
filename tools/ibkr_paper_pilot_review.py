@@ -1,4 +1,4 @@
-"""Prepare private inputs for independent review of the supervised Paper BUY."""
+"""Prepare private evidence for the Owner's supervised Paper BUY review."""
 
 import argparse
 import json
@@ -100,7 +100,8 @@ def main(argv=None):
             )
         if args.check_packet is not None:
             print(
-                f"Offline packet check passed. Account-wide coverage={result}. Transport DISABLED."
+                f"Draft checked. Proposed account-wide coverage={result}. "
+                "Owner review=PENDING. Transport DISABLED."
             )
         else:
             print(f"Private review bindings saved beside the pins in {result}/result.json")

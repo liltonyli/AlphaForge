@@ -1,6 +1,7 @@
 """Single-owner, non-revolving synthetic Paper register. No transport or legacy paths."""
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -126,7 +127,7 @@ def _transition(header, state, kind, event):
         "DONE": {"session", "perm_id", "exec_ids", "artifacts"},
     }
     if header["profile"] == OPERATIONAL:
-        shapes["START"].add("cutoff_sha256")
+        shapes["START"].update(("cutoff_sha256", "owner_review"))
     require(kind in shapes and set(event) == shapes[kind], "register_event_shape")
     if "review_sha256" in event:
         require(re.fullmatch(r"[0-9a-f]{64}", event["review_sha256"]), "register_approval_digest")
@@ -139,10 +140,14 @@ def _transition(header, state, kind, event):
                 "pilot_already_consumed",
             )
             pilot = header["pilot"]
+            decision = event["owner_review"]
             require(
                 event["side"] == Side.BUY.value
                 and (event["limit"], event["fee_budget"]) == (pilot["limit"], pilot["fee_budget"])
-                and re.fullmatch(r"[0-9a-f]{64}", event["cutoff_sha256"]),
+                and re.fullmatch(r"[0-9a-f]{64}", event["cutoff_sha256"])
+                and decision["status"] == "OWNER_REVIEWED"
+                and decision["receipt_sha256"] == event["cutoff_sha256"]
+                and re.fullmatch(r"[0-9a-f]{64}", decision["review_sha256"]),
                 "pilot_exact_buy_required",
             )
         require(active is None, "previous_session_frozen")
@@ -290,7 +295,7 @@ class _Register:
         self.store.append(kind, event, updated)
         self.state = updated
 
-    def claim(self, side, limit, fee_budget, *, cutoff_sha256=None):
+    def claim(self, side, limit, fee_budget, *, owner_review=None):
         require(type(side) is Side, "order_side")
         event = dict(
             session=uuid.uuid4().hex,
@@ -299,8 +304,8 @@ class _Register:
             limit=limit,
             fee_budget=fee_budget,
         )
-        if cutoff_sha256 is not None:
-            event["cutoff_sha256"] = cutoff_sha256
+        if owner_review is not None:
+            event.update(cutoff_sha256=owner_review["receipt_sha256"], owner_review=owner_review)
         self.append("START", event)
         folder = self.root / event["session"]
         folder.mkdir(mode=0o700)
@@ -349,13 +354,29 @@ def inspect_register(root: Path, account: str, client_id: int) -> dict:
         }
 
 
-def _confirm(terminal, review, verb, deadline):
+def _confirm(terminal, review, verb, deadline, *, foreground=False, evidence_text=None):
     require(type(terminal) is OperatorTerminal, "owner_tty_required")
-    phrase = verb + " " + digest(review)
-    answer = terminal.read(
-        dumps(review) + "\nType exactly: " + phrase + "\n", secret=False, deadline_ns=deadline
-    )
+    pin = digest(review)
+    phrase = verb + " " + pin
+    if foreground:
+        OperatorTerminal.require_foreground(terminal)
+        display = json.dumps(review, default=str, indent=2, sort_keys=True, ensure_ascii=True)
+        if evidence_text is not None:
+            display = (
+                "Cutoff evidence and originals\n" + evidence_text + "\nOwner decision\n" + display
+            )
+    else:
+        display = dumps(review)
+    prompt = display + "\nType exactly: " + phrase + "\n"
+    if foreground:
+        answer = OperatorTerminal.read(terminal, prompt, secret=False, deadline_ns=deadline)
+        OperatorTerminal.require_foreground(terminal)
+        require(digest(review) == pin, "owner_review_changed")
+    else:
+        answer = terminal.read(prompt, secret=False, deadline_ns=deadline)
     require(answer == phrase and monotonic_ns() < deadline, "owner_denied_or_expired")
+    if foreground:
+        return pin
 
 
 def retire_presend(root: Path, account: str, client_id: int, terminal: OperatorTerminal):

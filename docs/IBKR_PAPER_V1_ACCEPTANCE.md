@@ -142,12 +142,12 @@ the shared acceptance record sanitized.
 
 ### Release integration
 
-The Owner accepted the prospective one-BUY risk policy and authorized its
-engineering. Each actual cutoff still requires an independent reviewer to
-authenticate its scope, custody, balances, limits and deployment. A new
+The Owner personally checks each cutoff against independent broker originals
+and explicitly accepts its scope and limits on the foreground TTY. The
+review binds the account, custody, balances, deployment and pilot. A new
 account-wide zero can be VERIFIED only at a demonstrated complete cutoff.
 When all known sources are accounted for but provider-wide completeness is
-uncertain, the signed review retains UNVERIFIED. The Owner's conditional risk
+uncertain, the Owner-reviewed cutoff retains UNVERIFIED. The Owner's conditional risk
 decision grants no consent to collect private evidence, enroll, connect or send.
 See the [operational runbook](IBKR_PAPER_OPERATIONAL_V11.md) for the private
 packet and the [cutoff policy](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md) for
@@ -181,7 +181,7 @@ read-only operation. Historical BUY and SELL transports remain retired.
   must recheck the exact retained BUY principal and BUY fee reserve, the original
   SELL fee reserve, the successor SELL fee reserve and its one-share reservation
   against the historical lot. The foreground Owner reviews the exact account and
-  claims privately and completes the single-use `ENROLL PAPER HISTORY`
+  claims privately and completes the single-use `OWNER_REVIEWED ENROLL PAPER HISTORY`
   confirmation. Verify the register and both custody watermarks under the
   [operational runbook](IBKR_PAPER_OPERATIONAL_V11.md#offline-preparation-and-enrollment).
   Enrollment leaves Paper transport disabled.
@@ -210,7 +210,7 @@ claim exhausts the entire trial, including after a clean archive or interruption
   cutoff. Preserve
   historical holds and verify the remaining non-revolving USD 2,000 budget. Review
   the one-share SPY LMT/DAY BUY, limit, fee allowance and expiry. The
-  Owner's separate, unexpired `APPROVE PAPER BUY`
+  Owner's separate, unexpired `OWNER_APPROVED PAPER BUY`
   confirmation binds the exact encoded order and permits a single physical
   submission. Any later order is outside the pilot's authority.
 - [ ] Close the session and inspect its result. The candidate success is
@@ -235,8 +235,8 @@ claim exhausts the entire trial, including after a clean archive or interruption
   coverage, corrections and any timing gap. Trade confirmations establish
   executions for their covered terms and interval. Working orders and positions
   need their own scoped evidence.
-- [ ] Have an independent reviewer join the approved terms, physical write,
-  native archive and broker originals by the exact Paper account, full order
+- [ ] The Owner joins the approved terms, physical write and native archive
+  to independent broker originals by the exact Paper account, full order
   reference, SPY contract, side, quantity and order time. Reconcile Filled status,
   the one-share execution total, execution IDs, USD fills within the approved
   limit, and commissions by execution and in total against the native archive and
@@ -248,7 +248,7 @@ claim exhausts the entire trial, including after a clean archive or interruption
   corrections. Keep source provenance with each conclusion. Missing or ambiguous
   correspondence leaves reconciliation open and holds in place.
 - [ ] Record the terminal result, independent matching finding, evidence cutoffs,
-  remaining financial limitations, and explicit Owner and independent review
+  remaining financial limitations, and the Owner's explicit final
   disposition for the exact claim. A limited functional pass retains account-wide
   coverage as `UNVERIFIED` and keeps strict release at NO-GO. Until every applicable gate is
   evidenced, keep enrollment, execution and final acceptance **NO-GO** as applicable.

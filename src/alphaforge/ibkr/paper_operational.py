@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import secrets
 import stat
 import sys
 from contextlib import closing, contextmanager
@@ -44,9 +45,10 @@ SOURCE_ROOT = Path(__file__).resolve().parents[3]
 REGISTER = "PaperOperationalV11"
 ENROLLMENT = "PaperOperationalV11Enrollment"
 CUSTODY = (
-    "I reviewed the signed prospective cutoff, all known working-order sources, positions, funds, "
-    "intervening activity and carried obligations. No known source, obligation or discrepancy "
-    "is unresolved. The historical SELL remains locally CONFLICT and all original holds remain.",
+    "I personally compared the listed originals with the cutoff, including each known issuer, "
+    "working-order view and exclusion. I reconciled positions, funds, intervening activity and "
+    "carried obligations. No known source, obligation, activity or discrepancy is unexplained. "
+    "The historical SELL remains locally CONFLICT and all original holds remain.",
     "I control all known writers through close. External activity, a custody gap or changed "
     "evidence stops the trial. The clock is synchronized. Restoring all local copies can hide "
     "a claim. Earlier account-wide history and historical trade-date bytes remain unverified.",
@@ -102,6 +104,48 @@ def _cutoff_review(evidence):
         available_funds=evidence.available_funds,
         total_cash_value=evidence.total_cash_value,
         expires_at=evidence.expires_at,
+    )
+
+
+def _review_evidence(terminal, packet, evidence, header, *, previous=None):
+    verb = "OWNER_REVIEWED " + ("REPLACE CUTOFF" if previous else "ENROLL PAPER HISTORY")
+    review = dict(
+        decision_requested=verb,
+        owner_challenge=secrets.token_hex(16),
+        packet_directory=str(packet),
+        cutoff=_cutoff_review(evidence),
+        custody=CUSTODY,
+        account=header["account"],
+        client_id=header["client_id"],
+        historical_holds=header["historical_holds"],
+        historical_confirmation=header["matched"],
+        history_pins=header["pins"],
+        source_sha256=header["source_sha256"],
+        deployment_sha256=header["deployment_sha256"],
+        previous_owner_review=previous,
+    )
+    cutoff_ns = (
+        evidence.earliest_ns
+        + ((evidence.expires_at - evidence.earliest) // timedelta(microseconds=1)) * 1000
+    )
+    pin = _confirm(
+        terminal,
+        review,
+        verb,
+        min(monotonic_ns() + 60_000_000_000, cutoff_ns),
+        foreground=True,
+        evidence_text=evidence.review_text,
+    )
+    return dict(
+        status="OWNER_REVIEWED",
+        receipt_sha256=evidence.receipt_sha256,
+        packet_directory=str(packet),
+        owner_challenge=review["owner_challenge"],
+        reviewed_at=datetime.now(UTC),
+        review_sha256=pin,
+        current_account_wide_scope=evidence.grade,
+        account_wide_verified_at=evidence.verified_at,
+        residual_disposition=review["cutoff"]["residual_disposition"],
     )
 
 
@@ -383,6 +427,7 @@ def enroll_operational(
 ):
     """One offline enrollment at the OS user's fixed path, independent of account/client inputs."""
     require_cutoff_packet(packet)
+    OperatorTerminal.require_foreground(terminal)
     base = _base()
     root, anchor = base / REGISTER, base / ENROLLMENT
     witness = _witness(base)
@@ -392,14 +437,14 @@ def enroll_operational(
     deployment = _deployment(source_sha256)
     with _history(base, sdk, pins) as (history, check):
         cutoff = _read_cutoff(packet, base, history, deployment, source_sha256)
-        review = history | dict(
+        header = history | dict(
             source_sha256=source_sha256,
             deployment_sha256=deployment,
             custody=CUSTODY,
             pilot=_pilot_terms(cutoff),
-            enrollment_cutoff=_cutoff_review(cutoff),
         )
-        _confirm(terminal, review, "ENROLL PAPER HISTORY", monotonic_ns() + 60_000_000_000)
+        owner_review = _review_evidence(terminal, packet, cutoff, header)
+        header["enrollment_cutoff"] = _cutoff_review(cutoff) | {"owner_review": owner_review}
         check()
         require(_deployment(source_sha256) == deployment, "deployment_changed")
         require(
@@ -415,7 +460,7 @@ def enroll_operational(
             os.close(parent_fd)
         anchor.mkdir(mode=0o700)
         _sync(base)
-        header = review | {"anchor_inode": _inode(anchor), "witness_inode": _inode(witness)}
+        header.update(anchor_inode=_inode(anchor), witness_inode=_inode(witness))
         _create(root, header, OPERATIONAL)
         for directory in (witness, anchor):
             _mark(directory, 0, digest((header, _inode(root))))
@@ -425,8 +470,36 @@ def enroll_operational(
 class _OperationalRegister(_Register):
     profile = OPERATIONAL
 
+    @decimal_math
+    def decision_report(self):
+        active = self.state["active"]
+        claim = active or next(iter(self.state["history"]), None)
+        decision = (
+            claim["owner_review"] if claim else self.header["enrollment_cutoff"]["owner_review"]
+        )
+        order_pin = claim.get("review_sha256") if claim else None
+        at = decision["account_wide_verified_at"]
+        retained = self.state["retained"]
+        pending = active["cash_hold"] if active else Decimal(0)
+        return dict(
+            owner_review=dict(
+                bound_at="START" if claim else "ENROLLMENT",
+                status=decision["status"],
+                receipt_sha256=decision["receipt_sha256"],
+                review_sha256=decision["review_sha256"],
+                current_account_wide_scope=decision["current_account_wide_scope"],
+                account_wide_verified_at=at.isoformat() if at else None,
+                residual_disposition=decision["residual_disposition"],
+            ),
+            order_decision="OWNER_APPROVED" if order_pin else "NO_REGISTERED_ORDER_APPROVAL",
+            order_review_sha256=order_pin,
+            cash_holds_usd=dict(
+                retained=str(retained), active=str(pending), total=str(retained + pending)
+            ),
+        )
+
     def check_cutoff(self):
-        require(getattr(self, "packet", None) is not None, "pilot_signed_cutoff_required")
+        require(getattr(self, "packet", None) is not None, "pilot_cutoff_packet_required")
         evidence = self.read_cutoff(self.packet)
         require(
             evidence == self.cutoff and _pilot_terms(evidence) == self.header["pilot"],
@@ -434,17 +507,35 @@ class _OperationalRegister(_Register):
         )
         active = self.state["active"]
         if active is not None:
+            owner_review = active["owner_review"]
             require(
-                active["cutoff_sha256"] == evidence.receipt_sha256, "pilot_claim_cutoff_changed"
+                active["cutoff_sha256"] == owner_review["receipt_sha256"] == evidence.receipt_sha256
+                and owner_review["packet_directory"] == str(self.packet)
+                and owner_review["status"] == "OWNER_REVIEWED",
+                "pilot_claim_cutoff_changed",
             )
         evidence.check_fresh()
         return evidence
 
-    def claim(self, side, limit, fee_budget):
+    def claim(self, side, limit, fee_budget, terminal):
         require(not self.state["pilot_consumed"], "pilot_already_consumed")
         self.check_custody()
         evidence = self.check_cutoff()
-        result = super().claim(side, limit, fee_budget, cutoff_sha256=evidence.receipt_sha256)
+        require(
+            (limit, fee_budget) == (evidence.limit, evidence.fee_budget), "pilot_exact_buy_required"
+        )
+        owner_review = self.header["enrollment_cutoff"]["owner_review"]
+        if (owner_review["receipt_sha256"], owner_review["packet_directory"]) != (
+            evidence.receipt_sha256,
+            str(self.packet),
+        ):
+            owner_review = _review_evidence(
+                terminal, self.packet, evidence, self.header, previous=owner_review
+            )
+            self.check_custody()
+            self.check_cutoff()
+        OperatorTerminal.require_foreground(terminal)
+        result = super().claim(side, limit, fee_budget, owner_review=owner_review)
         # Only the process that made this irreversible claim may request connection consent.
         self.fresh_claim = self.state["active"]["session"]
         self.claim_head = self.store._head
@@ -489,7 +580,15 @@ class _OperationalRegister(_Register):
         self.fresh_claim = None
         self.check_custody()
         require(consent["cutoff"] == _cutoff_review(self.check_cutoff()), "pilot_cutoff_changed")
-        _confirm(terminal, consent, "CONNECT REAL IBKR PAPER", monotonic_ns() + 60_000_000_000)
+        _confirm(
+            terminal,
+            consent,
+            "CONNECT REAL IBKR PAPER",
+            monotonic_ns() + 60_000_000_000,
+            foreground=True,
+        )
+        self.check_custody()
+        self.check_cutoff()
         accepted_at = slot.now()
         slot.commit("START", {"consent": consent, "at": accepted_at})
         self.connection_consent = slot
@@ -640,4 +739,5 @@ def inspect_operational(sdk, source_sha256):
             independent_reconciliation="PENDING",
             retry_authorized=False,
             trading_authorized=False,
+            **book.decision_report(),
         )

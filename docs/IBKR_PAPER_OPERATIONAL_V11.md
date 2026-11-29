@@ -1,12 +1,27 @@
 # Supervised IBKR Paper BUY pilot
 
 **Actual enrollment, Paper execution and final acceptance remain NO-GO.**
-The Owner accepted a limited-coverage policy and authorized engineering. The
-pilot requires an independently authenticated current cutoff and separate
-one-time Owner authorizations for the real operations. The execution user
-cannot select a trusted reviewer on the command line.
-See the [release checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist) and
-the [one-BUY cutoff proposal](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md).
+The Owner personally reviews the broker originals, accepts the stated coverage
+and approves the exact order on a private foreground terminal. Independent
+Astra High review covers the code and trading safeguards. Local TTY confirmation
+records an Owner decision under exclusive control of this Mac. It provides no
+independent signer identity or authentication of the broker's original files.
+
+## Owner procedure
+
+| Step | Owner action | What happens |
+| --- | --- | --- |
+| 1. Verify the account and evidence | Separately authorize the read-only cutoff. Check the Paper account, login, known writers, order views and filters, positions, USD cash, intervening activity, historical holds and the one-share limit and fees. | Prepare the private packet below. An unexplained change, missing source or active order stops the pilot. |
+| 2. Enroll once, offline | Compare the terminal's evidence and digests with the retained broker originals. Read the scope and any residual exposure. Enter the displayed confirmation only if you approve offline enrollment for this exact pilot. | `OWNER_REVIEWED` binds the decision to the packet, account, deployment, cutoff, pilot and terms. If coverage remains `UNVERIFIED`, an order outside the reviewed views may still exist. |
+| 3. Authorize one connection | With continuous custody in regular hours, authorize the one supervised Paper session. If the cutoff was refreshed, review its new evidence and digest on the terminal before proceeding. Then explicitly confirm the connection. | The first claim spends the single attempt before connection. Declining the connection after the claim also spends it. |
+| 4. Approve the exact BUY | On the fresh native snapshot, verify SPY, one share, BUY LMT/DAY, SMART/USD, limit, fee allowance, cash, order reference and coverage. Enter the exact order confirmation while current. | `OWNER_APPROVED` applies only to this encoded order. Stop, lease, risk, current evidence and shorter order/quote deadlines still govern the physical write. |
+| 5. Reconcile | Separately authorize read-only collection after the order. Match the retained approval and native archive against the broker confirmation, executions and fees, final position, working orders and intervening activity. | Local archive reports `independent_reconciliation=PENDING` and `functional_signoff=false`. Record the scoped result only on an unambiguous match. Uncertainty freezes the outcome; no second order or liquidation follows. |
+
+Use the terminal directly under the Owner's exclusive control. A process with
+control of the terminal or execution account can compromise the interaction.
+Keep automation, shared terminals and remote input out of the real approval
+session. The [release checklist](IBKR_PAPER_V1_ACCEPTANCE.md#release-checklist)
+records the evidence and remaining acceptance conditions.
 
 The foreground design is scoped to one SPY share, conId 756733, LMT/DAY in XNYS regular hours. The supported installation is one reviewed checkout and Python installation, one macOS user and one personal Paper TWS login on IPv4 loopback port 7497. The enrolled account and client ID come from the canonical historical journals. A monitored, broker-connected acceptance has yet to take place.
 
@@ -20,79 +35,50 @@ With no arguments, the isolated launcher reports DISABLED and its repository sou
 
 ### Preparing the private review packet
 
-Before starting a timed observation, choose an independent reviewer and
-separately authorize the deployment administrator to install that reviewer's
-OpenSSH Ed25519 **public** key at
-`/private/etc/alphaforge-paper-pilot/reviewer.pub`. The execution user must
-have no write, replacement or permission-changing access to the key or its
-ancestors. The reviewer keeps the signing key under independent control.
-The repository, deployment and operational CLI contain no signing key.
+Prepare the fixed account, pilot ID and terms before starting the observation
+clock. Keep originals and private bindings outside Git.
 
-1. On a separately authorized offline review, put the four independently
-   retained lowercase SHA-256 values in a private mode-0600 JSON object
-   named `pins.json`, with keys `buy_journal`, `buy_confirmation`,
-   `sell_journal`, `sell_confirmation`. Its mode-0700 parent is outside Git,
-   the operational custody trees and the packet. With the reviewed interpreter
-   run `tools/ibkr_paper_pilot_review.py --review-bindings /private/path/pins.json --approved-source-sha256 <reviewed-fingerprint>`.
-   It replays the locked history offline and creates a new private
-   `result.json` beside the pins, in a uniquely named directory. It contains
-   account, client, source, deployment, history, register and retained claims.
-   The reviewer compares these with independent records before signing.
-2. Copy the [blank receipt](ibkr_paper_pilot_receipt.template.json) outside
-   Git. Prepare the known issuer inventory and view mappings in advance.
-   Choose a single 32-character lowercase hexadecimal pilot ID and the exact
-   one-share limit, fee allowance and trial ceiling as USD decimal strings.
-   Compute `reviewer_key_sha256` over the ASCII algorithm, one space and the
-   public key's base64 blob, excluding comments and newline. Fill in the
-   binding values from step 1. Keep private captures, pins and identifiers off Git.
-3. When authorized to observe, run `tools/ibkr_paper_pilot_review.py --observation-clock`
-   on the deployment Mac before the first current observation and at the end
-   of collection. Copy the complete checkpoints into `times.first` and
-   `times.last`. Use canonical UTC ISO timestamps with `+00:00`. Set expiry
-   at or before first observation plus 15 minutes. The same boot, continuous
-   custody and the shorter quote and approval deadlines apply through send.
-   Record the actual broker source time/zone where visible. A host clock
-   reading supplies the local observation time.
-4. Capture the exact account, filters, all working states and pages, source
-   users and clients, number of orders, positions, both USD cash figures and
-   activity since the first checkpoint. Give every known writer a unique
-   `issuer` and map it to an inspected view or a documented exclusion.
-   Include manual TWS, web, mobile, API clients, scheduled and untransmitted
-   local instructions. For an API writer record its numeric client ID.
-   Record `EXCLUSIVE_OWNER` or `CONTROLLED_DISABLED` as observed. An unused
-   category can be documented as `NO_CONFIGURED_ISSUER` with its evidence
-   of exclusion and no invented client ID.
-   A working view can be `TWS_ACTIVITY`, `CLIENT_PORTAL` or `BROKER_EXPORT`.
-   Use `ALL` or an explicit list for user and client filters, `ALL` for
-   instruments and `ALL_WORKING_HELD_CONDITIONAL_ATTACHED` for order states.
-   A source exclusion requires evidence for
-   `CANNOT_CONTRIBUTE_OUTSTANDING_OR_FUTURE_INSTRUCTIONS`. Store each private
-   original under its actual filename and list its SHA-256 in `originals`.
-   One genuine broker export may support several findings. Retain the Owner
-   attestation separately from broker evidence. Record each actual count.
-5. Reconcile the inventories, balances, activity and any handoff between
-   the broker activity cutoff and the last checkpoint. The Owner records
-   `ALL_KNOWN_ISSUERS_INVENTORIED_NO_UNEXPLAINED_ACTIVITY`,
-   `CONTINUOUS_EXCLUSIVE_CUSTODY_NO_ACTIVITY` for the handoff, and
-   `EXCLUSIVE_FROM_FIRST_OBSERVATION_THROUGH_SESSION_CLOSE` only when true.
-   Keep account-wide `UNVERIFIED` with
-   `ACCEPT_ONE_BUY_WITH_ACCOUNT_WIDE_WORKING_ORDER_COVERAGE_UNVERIFIED` for
-   limited coverage. The strict case requires `VERIFIED`, the independent
-   `broker_scope_original`, the ID of the all-user/all-client `view`, its
-   precise `instant`, and `ACCEPT_ONE_BUY_AT_VERIFIED_INSTANT`.
-6. The reviewer examines the originals and their scope. A passing review
-   records `APPROVE_ONE_BUY`, `EACH_KNOWN_SOURCE_ACCOUNTED_FOR` and
-   `NO_UNEXPLAINED_OBLIGATION_OR_ACTIVITY` in the corresponding review fields.
-   Sign the exact finished bytes of `receipt.json` using OpenSSH
-   `ssh-keygen -Y sign` with namespace `alphaforge-paper-pilot-cutoff-v1`.
-   Place the detached signature as `receipt.sig` with `receipt.json` and
-   exactly the listed originals in one private 0700 directory. Files are
-   execution-user-owned 0400 or 0600. The packet size limit for originals is
-   32 MiB total. Supply its canonical absolute path as `--cutoff-packet`.
-   Optionally add `--check-packet /private/path/packet` to step 1 to verify
-   the completed packet offline without enrollment or a claim. A signature
-   authenticates the reviewer's findings. Interpreting the original pages,
-   filters and broker coverage remains the reviewer's responsibility.
+1. Use the independently retained historical pins in a private 0600
+   `pins.json` with keys `buy_journal`, `buy_confirmation`, `sell_journal`
+   and `sell_confirmation`. From the reviewed checkout and interpreter, run
+   `tools/ibkr_paper_pilot_review.py --review-bindings /private/path/pins.json --approved-source-sha256 <reviewed-fingerprint>`.
+   The 0700 work directory containing the pins must be outside operational
+   custody. The helper returns private account, client, source, deployment,
+   history, register and hold bindings from locked offline replay.
+2. Copy the [blank v2 evidence draft](ibkr_paper_pilot_receipt.template.json)
+   into a private 0700 packet directory as `receipt.json`. Fill in the
+   bindings, one 32-character lowercase hexadecimal pilot ID, exact limit,
+   fee allowance and ceiling. Once authorized, run
+   `tools/ibkr_paper_pilot_review.py --observation-clock` on the deployment
+   Mac before the first observation and at the end. Record both checkpoints,
+   source times and zones, handoff and expiry. The maximum from the first
+   checkpoint to physical send is 15 minutes on the same boot.
+3. For each known writer, identify its user, channel and applicable API client
+   ID. Map it to a complete broker view or a documented exclusion. Include
+   manual TWS, web, mobile, API, scheduled and untransmitted instructions.
+   Record observed scope, filters, pages and counts for working, held,
+   conditional and attached orders. Reconcile positions, AvailableFunds,
+   TotalCashValue and executions/activity. Retain any Owner attestation
+   separately from broker evidence. The template and the originals belong in
+   the packet directory, with exact filename/SHA-256 mappings, files mode
+   0400/0600 and a maximum of 32 MiB of originals.
+4. Keep account-wide coverage `UNVERIFIED` where known channels are accounted
+   for and the broker does not guarantee that the views exhaust the account.
+   `VERIFIED` requires an independent broker scope original bound to a
+   specific complete view and instant. A precheck using `--check-packet`
+   with the bindings command above only checks draft consistency. No approval
+   can be supplied in a file, environment variable or command-line argument.
+
+Enter findings only after checking the relevant original. These draft fields
+describe observations for the Owner to review.
+
+| Draft field | Accepted value or record |
+| --- | --- |
+| Writer state | `EXCLUSIVE_OWNER`, `CONTROLLED_DISABLED`, or `NO_CONFIGURED_ISSUER` with evidence of exclusion. Identify each configured API client by number. |
+| Working view | `TWS_ACTIVITY`, `CLIENT_PORTAL`, `MOBILE_ORDERS`, or `BROKER_EXPORT`. Specify `ALL` or lists of users/clients, `ALL` instruments, and `ALL_WORKING_HELD_CONDITIONAL_ATTACHED` states. Record the complete pages and actual count. |
+| Source exclusion | `CANNOT_CONTRIBUTE_OUTSTANDING_OR_FUTURE_INSTRUCTIONS` with its own supporting original. Logging out alone leaves prior orders unresolved. |
+| Owner observations | `ALL_KNOWN_ISSUERS_INVENTORIED_NO_UNEXPLAINED_ACTIVITY`, `EXCLUSIVE_FROM_FIRST_OBSERVATION_THROUGH_SESSION_CLOSE`, and `CONTINUOUS_EXCLUSIVE_CUSTODY_NO_ACTIVITY` for the documented handoff. |
+| Verified cutoff only | `account_wide.grade=VERIFIED` plus `broker_scope_original`, the complete `view` ID and its `instant`. For limited coverage the grade is `UNVERIFIED`. |
 
 ### Enrollment
 
@@ -106,7 +92,7 @@ Offline enrollment uses `--enroll-history`, `--cutoff-packet`, the independently
 
 | Item | Admission treatment |
 | --- | --- |
-| Paper Functional Acceptance | The BUY needs fresh USD AvailableFunds and TotalCashValue. Observed planning capacity is their minimum capped at USD 2,000 and reduced by retained obligations. The exact terms must also fit the independently reviewed pilot ceiling. |
+| Paper Functional Acceptance | The BUY needs fresh USD AvailableFunds and TotalCashValue. Observed planning capacity is their minimum capped at USD 2,000 and reduced by retained obligations. The exact terms must also fit the Owner-reviewed pilot ceiling. |
 | Strict Financial Validation | SettledCash, settlement and financing remain unverified. AvailableFunds can include margin. TotalCashValue can include unsettled cash. Neither establishes strictly settled purchasing capacity. |
 | Historical holds | Count the declared BUY principal and fee reserve, the original SELL fee reserve, and its successor fee reserve separately. The successor's one-share reservation remains attached to the independently matched historical lot. The new register starts flat. |
 | Further orders | The first operational claim spends the account's single pilot attempt before connection. A fresh receipt, new reference, restart, unused cash or completed archive confers no second attempt. |
@@ -125,10 +111,14 @@ The separately authorized session uses `--execute-paper-once`, the reviewed
 packet, the enrolled source fingerprint and the precise BUY limit and fee
 allowance. The production endpoint, account, client, SDK and register are
 fixed. The SDK is staged before allocating a fresh session and reference.
-The foreground connection consent binds the signed cutoff to its claim. The
+The foreground connection consent binds the Owner-reviewed cutoff to its claim. The
 second, expiring consent binds that cutoff, the encoded order, the fresh
 snapshot and the risk calculation. Neither a historical MATCHED finding nor
 an earlier consent permits an order.
+
+Keep existing enrollment, attempted orders, archives and witness files in place.
+A prior source version or packet cannot confer a fresh allowance. A protected
+state or deployment mismatch requires investigation before any real action.
 
 The issuer syncs the independent declaration marker and commits UNKNOWN before handing the order to the SDK. It rechecks the Stop, approval deadline, current ingress, register, attempt, history and archive evidence at the physical send. A short write ends this attempt after the first partial send. A zero write, failed connection, process interruption, missing terminal status, executions or commission leaves the claim frozen. Ctrl-C, SIGTERM and SIGHUP interrupt the foreground launcher. Stop cannot recall bytes already handed off. No automatic retry, cancellation, administrative reset or operational retirement is provided.
 
@@ -149,4 +139,8 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' \
 
 A separate Astra High thread audited the account custody and socket boundaries. The review found gaps in detecting unaccounted historical wire operations, binding an approved BUY to its historical cash/quote snapshot, checking the current declaration and directory contents before sending, and excluding the legacy real socket path. The revisions also covered terminal Stop signals, historical lock replacement, exact arithmetic under caller Decimal precision, expected position advisories and rollback of the application data tree.
 
-The final review of `181e933c4df08de7b8750c3ecc0ee356835d4a57` independently ran all 22 operational cases under OS and Python network denial using the pinned SDK, including six fresh TTY confirmations across three launcher calls. All passed in 20.01 seconds. Python reported one forkpty deprecation warning in the test harness. The reviewer approved offline PR handoff and conditional future single-order Paper Functional Acceptance under the custody and authorization conditions above. Production enrollment and execution remain pending Owner authorization. The independently reviewed source inventory is `e54c0b229e8bff77239599196f35dd71467d8fbcc8d780423a11d83f5ffc0cd1`.
+The historical audit of `181e933c4df08de7b8750c3ecc0ee356835d4a57` covered
+that revision's authorization contract and source fingerprint. Its reviewer ran
+22 pinned-SDK operational cases with both network denials. All passed in 20.01
+seconds with one forkpty deprecation warning. The Owner-reviewed contract
+requires a separate audit of its exact source and separate real-operation consents.

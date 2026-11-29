@@ -56,7 +56,7 @@ def main(argv=None):
     try:
         require_cutoff_packet(args.cutoff_packet)
     except ValueError:
-        print("Stopped. Operational release requires independent evidence.", file=sys.stderr)
+        print("Stopped. Supply the private cutoff packet for Owner review.", file=sys.stderr)
         return 2
 
     from alphaforge.backtesting.models import Side
@@ -85,14 +85,20 @@ def main(argv=None):
                 raise PermissionError("offline enrollment")
 
         sys.addaudithook(deny_network)
-        with stage_sdk(default_sdk_source()) as sdk, closing(OperatorTerminal()) as tty:
-            enroll_operational(
-                sdk, tty, pins, source_sha256=args.approved_source_sha256, packet=args.cutoff_packet
-            )
-        print("History enrolled. Paper transport disabled.")
+        with closing(OperatorTerminal()) as tty:
+            OperatorTerminal.require_foreground(tty)
+            with stage_sdk(default_sdk_source()) as sdk:
+                enroll_operational(
+                    sdk,
+                    tty,
+                    pins,
+                    source_sha256=args.approved_source_sha256,
+                    packet=args.cutoff_packet,
+                )
+        print("OWNER_REVIEWED. History enrolled. Paper transport disabled.")
     else:
         if any(v is not None for v in vars(pins).values()) or any(v is None for v in terms):
-            parser.error("one pilot BUY requires the signed cutoff, side, limit and fee budget")
+            parser.error("one pilot BUY requires the cutoff packet, side, limit and fee budget")
         if args.side != "buy":
             parser.error("this pilot admits one BUY only")
         with closing(OperatorTerminal()) as tty, foreground_stop(SessionStop()) as stop:
@@ -116,6 +122,10 @@ def main(argv=None):
                         "retry_authorized",
                         "independent_reconciliation",
                         "functional_signoff",
+                        "owner_review",
+                        "order_decision",
+                        "order_review_sha256",
+                        "cash_holds_usd",
                     )
                 }
             )

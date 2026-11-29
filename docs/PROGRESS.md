@@ -12219,3 +12219,20 @@ decisions, crash and concurrency boundaries, changed originals and balances,
 and post-archive refusal using synthetic inputs. No real reviewer key was
 provisioned, no private broker evidence was collected, and enrollment,
 execution and final real acceptance remain NO-GO.
+
+### Personal Owner review for the single Paper BUY
+
+The v2 cutoff draft carries evidence and trading terms. Enrollment records
+`OWNER_REVIEWED` only after foreground TTY confirmation of the exact draft,
+originals, account, source, cutoff, pilot and residual exposure. Replacing
+the reviewed packet before the lifetime claim requires a fresh review. A
+separate connection decision and `OWNER_APPROVED` for the exact native order
+follow. The local record assumes the Owner controls the foreground terminal.
+A process controlling the same terminal could impersonate its operator.
+
+Synthetic tests exercised the terminal and refusal paths, changed evidence,
+the lifetime claim, and retained holds. Coverage can remain `UNVERIFIED`.
+The Owner still needs a fresh private cutoff and separate real-operation
+authorizations. The historical SELL conflict and reservations remain in force.
+The [Owner procedure](IBKR_PAPER_OPERATIONAL_V11.md#owner-procedure) covers
+the first cutoff through independent broker reconciliation.

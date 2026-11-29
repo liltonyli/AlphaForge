@@ -114,13 +114,34 @@ class OperatorTerminal:
             os.close(self._fd)
             raise ValueError("operator_terminal_required")
 
+    def require_foreground(self) -> None:
+        """Operational decisions use the controlling terminal of the foreground group."""
+        require(type(self) is OperatorTerminal, "owner_tty_required")
+        fd = getattr(self, "_fd", None)
+        require(type(fd) is int and fd >= 0 and os.isatty(fd), "owner_tty_required")
+        current = os.open("/dev/tty", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            require(
+                os.path.samestat(os.fstat(fd), os.fstat(current))
+                and os.tcgetpgrp(fd) == os.tcgetpgrp(current) == os.getpgrp(),
+                "owner_foreground_tty_required",
+            )
+        finally:
+            os.close(current)
+
     def read(self, prompt: str, *, secret: bool, deadline_ns: int) -> str:
         original = termios.tcgetattr(self._fd)
         current = original.copy()
         current[3] &= ~termios.ECHO
         termios.tcsetattr(self._fd, termios.TCSAFLUSH, current)
         try:
-            os.write(self._fd, prompt.encode())
+            data = prompt.encode()
+            offset = 0
+            while offset < len(data):
+                require(monotonic_ns() < deadline_ns, "operator_approval_expired")
+                written = os.write(self._fd, data[offset:])
+                require(written > 0, "operator_prompt_incomplete")
+                offset += written
             result = bytearray()
             while True:
                 remaining = (deadline_ns - monotonic_ns()) / 1_000_000_000
