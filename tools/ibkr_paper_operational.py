@@ -50,6 +50,14 @@ def main(argv=None):
         print(json.dumps({"transport": "DISABLED", "source_sha256": source_digest(ROOT)}))
         return 0
 
+    from alphaforge.ibkr.paper_operational import require_operational_release
+
+    try:
+        require_operational_release()
+    except ValueError:
+        print("Stopped. Operational release requires independent evidence.", file=sys.stderr)
+        return 2
+
     from alphaforge.backtesting.models import Side
     from alphaforge.ibkr.activation_io import OperatorTerminal
     from alphaforge.ibkr.observations import require

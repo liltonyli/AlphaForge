@@ -400,6 +400,19 @@ def test_observer_checks_uncommitted_layers(observer_repo, layer):
         guard.observer_inventory(repo, previous)
 
 
+def test_revision_requires_declared_additions_and_exact_pins(observer_repo):
+    repo, previous = observer_repo
+    additions = frozenset(guard.OBSERVER_FILES)
+    with pytest.raises(ValueError, match="Unreviewed protected revision delta"):
+        guard.revision_inventory(repo, previous, guard.OBSERVER_FILES)
+    head = guard.revision_inventory(repo, previous, guard.OBSERVER_FILES, additions=additions)
+    assert head == guard.git_inventory(repo, "HEAD")
+    with pytest.raises(ValueError, match="Unreviewed protected revision delta"):
+        guard.revision_inventory(repo, head, guard.OBSERVER_FILES, additions=additions)
+    with pytest.raises(ValueError, match="Revision mismatch"):
+        guard.revision_inventory(repo, previous, guard.REFUSAL_FILES, additions=additions)
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -414,7 +427,7 @@ def test_observer_checks_uncommitted_layers(observer_repo, layer):
         "worktree",
     ],
 )
-def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeypatch, fault):
+def test_revision_inventory_preserves_reviewed_predecessor(observer_repo, monkeypatch, fault):
     repo, operational = observer_repo
     checkpoint = git(repo, "rev-parse", "HEAD").decode().strip()
     pins = {}
@@ -433,26 +446,28 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
     if fault in {"none", "final_reader"}:
         reviewed = guard.git_inventory(repo, "HEAD")
         revision = git(repo, "rev-parse", "HEAD").decode().strip()
-        assert guard.refusal_inventory(repo, previous, pins) == reviewed
+        assert guard.revision_inventory(repo, previous, pins) == reviewed
         observer = "src/alphaforge/ibkr/active_order_observer.py"
         cleanup = b"# Synthetic cleanup revision\n"
         (repo / observer).write_bytes(cleanup)
         git(repo, "commit", "-qam", "Synthetic later HEAD")
-        assert guard.refusal_inventory(repo, previous, pins, historical_commit=revision) == reviewed
-        with pytest.raises(ValueError, match="Refusal mismatch"):
-            guard.refusal_inventory(
+        assert (
+            guard.revision_inventory(repo, previous, pins, historical_commit=revision) == reviewed
+        )
+        with pytest.raises(ValueError, match="Revision mismatch"):
+            guard.revision_inventory(
                 repo, previous, guard.OBSERVER_FILES, historical_commit=revision
             )
         layer = guard.FINAL_READER_FILES if fault == "final_reader" else guard.CLEANUP_FILES
         cleanup_pins = layer.copy()
         cleanup_pins[observer] = (cleanup_pins[observer][0], hashlib.sha256(cleanup).hexdigest())
-        assert guard.refusal_inventory(repo, reviewed, cleanup_pins) == guard.git_inventory(
+        assert guard.revision_inventory(repo, reviewed, cleanup_pins) == guard.git_inventory(
             repo, "HEAD"
         )
         (repo / "tools/ibkr_active_orders_once.py").write_text("# Unreviewed launcher revision\n")
         git(repo, "commit", "-qam", "Synthetic out-of-scope change")
-        with pytest.raises(ValueError, match="Unreviewed refusal diagnostic inventory delta"):
-            guard.refusal_inventory(repo, reviewed, cleanup_pins)
+        with pytest.raises(ValueError, match="Unreviewed protected revision delta"):
+            guard.revision_inventory(repo, reviewed, cleanup_pins)
         return
     name = next(iter(pins))
     path = repo / name
@@ -471,5 +486,5 @@ def test_refusal_inventory_preserves_reviewed_predecessor(observer_repo, monkeyp
             git(repo, "restore", "--source=HEAD", "--worktree", name)
         else:
             git(repo, "commit", "-qm", "Unreviewed synthetic change")
-    with pytest.raises(ValueError, match="mismatch|Unreviewed refusal"):
-        guard.refusal_inventory(repo, previous, pins)
+    with pytest.raises(ValueError, match="mismatch|Unreviewed protected revision"):
+        guard.revision_inventory(repo, previous, pins)

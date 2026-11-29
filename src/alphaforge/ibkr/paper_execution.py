@@ -30,6 +30,7 @@ from alphaforge.ibkr.paper_buy_runtime import (
     _sdk_limit_order,
     _wait,
 )
+from alphaforge.ibkr.paper_execution_classic import check_classic_packet
 from alphaforge.ibkr.paper_execution_register import (
     ATTEMPT,
     CAP,
@@ -59,6 +60,13 @@ from alphaforge.paper.storage import StateStore
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 OBSERVE_NS = 10_000_000_000
+_NATIVE_DECIMALS = {
+    "orderStatusProtoBuf": ("filled", "remaining"),
+    "positionProtoBuf": ("position",),
+    "openOrderProtoBuf": ("order.totalQuantity", "order.filledQuantity"),
+    "executionDetailsProtoBuf": ("execution.shares", "execution.cumQty"),
+    "contractDataProtoBuf": ("contractDetails.minTick",),
+}
 PREMISES = (
     "Synthetic Paper Functional Acceptance; settlement and financing NOT_VERIFIED.",
     "I reviewed all retained cash, fees and share claims. All other obligations are accounted for.",
@@ -114,16 +122,105 @@ class _Attempt(SellSlot):
 
 
 class _HistoryFence:
-    """Broker identifiers are unique across the lifetime of this enrolled register."""
+    """Bind reusable-session broker callbacks to this order and its register history."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.echo_fills = set()
+        self.last_reported_fill = Decimal(0)
+        self.pending_proto_size = None
+
+    def receive(self, name, args, kwargs):
+        if name.endswith("ProtoBuf"):
+            # The SDK projection collapses repeated singular fields. Compare
+            # sizes while allowing valid alternative orderings of wire fields.
+            require(
+                len(args) == 1 and not kwargs and args[0].ByteSize() == self.pending_proto_size,
+                "ambiguous_native_packet",
+            )
+            self.pending_proto_size = None
+            self._check_native_decimals(name, args[0])
+        super().receive(name, args, kwargs)
+
+    @decimal_math
+    def _check_native_decimals(self, name, message):
+        # The pinned decoder can normalize malformed decimal strings (and
+        # converts minTick to a float). Validate the original financial fields.
+        for path in _NATIVE_DECIMALS.get(name, ()):
+            parent, _, key = path.rpartition(".")
+            container = getattr(message, parent) if parent else message
+            if container.HasField(key):
+                raw = getattr(container, key)
+                require(raw.isascii(), "invalid_native_decimal")
+                value = observations.number(raw, signed=True)
+                if key == "minTick":
+                    require(value > 0 and self.proposal.limit % value == 0, "buy_limit_tick")
+
+    def _order_status(self, args, *, sell):
+        _SellCapture._order_status(self, args, sell=sell)
+        require(args[2] >= self.last_reported_fill, "order_echo_fill_regression")
+        self.last_reported_fill = args[2]
+
+    def execution_conflict(self, report):
+        if self.echo_fills:
+            snapshot = None if report.native is None else report.native.observation.snapshot
+            if snapshot is None or self.echo_fills - {x.cumQty for x in snapshot.executions}:
+                return True
+        return _SellCapture.execution_conflict(self, report)
 
     def _native_identity(self, order_id, client_id, perm_id):
         require(perm_id not in self.used_perms, "native_perm_id_reused")
         super()._native_identity(order_id, client_id, perm_id)
 
     def _project(self, name, args):
+        if name == "accountSummary":
+            # The SDK preserves summary strings for both classic and protobuf replies.
+            require(args[3].isascii(), "invalid_native_decimal")
+            observations.number(args[3])
+        if name == "openOrder" and self.sent:
+            self._check_order_echo()
         if name == "execDetails":
             require(args[2].execId not in self.used_execs, "native_exec_id_reused")
         super()._project(name, args)
+
+    def _check_order_echo(self):
+        from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
+        from ibapi.protobuf.PlaceOrderRequest_pb2 import PlaceOrderRequest
+
+        # A conventional echo must account for every order field. The pinned SDK
+        # drops some fields while projecting to Order (including transmit).
+        # The separately supported omitted-field SELL echo has a whole-message check.
+        require(self.postsend_payload is not None, "unverified_order_echo")
+        echo = OpenOrder.FromString(self.postsend_payload)
+        require(
+            {field.name for field, _ in echo.ListFields()}
+            == {"orderId", "contract", "order", "orderState"}
+            and {field.name for field, _ in echo.orderState.ListFields()} == {"status"},
+            "unverified_order_echo_state",
+        )
+        if echo.order.HasField("filledQuantity"):
+            filled = observations.number(echo.order.filledQuantity)
+            require(
+                self.last_reported_fill <= filled <= 1
+                and (filled == 1) == (echo.orderState.status == "Filled"),
+                "order_echo_filled_quantity",
+            )
+            self.last_reported_fill = filled
+            if filled:
+                self.echo_fills.add(filled)
+        if getattr(self, "expected_echo", None) is not None:
+            return  # _SellCapture compares the entire supported omitted-field projection.
+        expected = PlaceOrderRequest.FromString(self.approved_payload)
+        # A returned SPY contract can add the stock's class, local symbol and
+        # zero strike. All routing and other fields must agree with the proposal.
+        for field, value in (("tradingClass", "SPY"), ("localSymbol", "SPY"), ("strike", 0.0)):
+            if echo.contract.HasField(field):
+                setattr(expected.contract, field, value)
+        require(echo.contract == expected.contract, "order_echo_contract_changed")
+        expected.order.permId = echo.order.permId
+        if echo.order.HasField("filledQuantity"):
+            expected.order.filledQuantity = echo.order.filledQuantity
+        require(echo.order == expected.order, "order_echo_terms_changed")
 
 
 class _RegisteredSellCapture(_HistoryFence, _SellCapture):
@@ -136,7 +233,7 @@ class _BuyCapture(_HistoryFence, _CaptureSession):
     def execution_conflict(self, report):
         if self.position_after_buy and report.observed_quantity != 1:
             return True
-        return _SellCapture.execution_conflict(self, report)
+        return super().execution_conflict(report)
 
     def __init__(self, sdk, p):
         super().__init__(sdk, p, financial_profile=FUNCTIONAL_PROFILE)
@@ -189,7 +286,7 @@ class _BuyCapture(_HistoryFence, _CaptureSession):
                 self.flat_snapshot = True
             return
         if name == "orderStatus":
-            return _SellCapture._order_status(self, args, sell=False)
+            return self._order_status(args, sell=False)
         if name == "openOrder" and self.sent:
             require(
                 args[2].orderRef == self.proposal.key and args[2].parentId == 0, "buy_reference"
@@ -209,7 +306,26 @@ class _BuyCapture(_HistoryFence, _CaptureSession):
         super()._project(name, args)
 
 
-class _OfflineBoundary(_SellBoundary):
+class _RegisteredBoundary(_SellBoundary):
+    def decode(self, packet):
+        code, payload = self._message(packet)
+        self.capture.pending_proto_size = len(payload) if code > 200 else None
+        try:
+            super().decode(packet)
+            require(self.capture.pending_proto_size is None, "missing_native_projection")
+            if code <= 200:
+                check_classic_packet(
+                    code,
+                    self.sdk.comm.read_fields(payload),
+                    self._client.decoder.msgId2handleInfo[code],
+                    self.negotiated_version,
+                    self.capture.proposal.limit,
+                )
+        finally:
+            self.capture.pending_proto_size = None
+
+
+class _OfflineBoundary(_RegisteredBoundary):
     def close(self):
         super().close()
         peer = self.connection._socket
@@ -328,9 +444,10 @@ def run_operational_order(
 ) -> dict:
     """One foreground Paper connection and order, with separately staged official SDK."""
     from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
-    from alphaforge.ibkr.paper_operational import _open_operational
+    from alphaforge.ibkr.paper_operational import _open_operational, require_operational_release
     from alphaforge.ibkr.sdk_source import stage_sdk
 
+    require_operational_release()
     with stage_sdk(default_sdk_source()) as sdk, _open_operational(sdk, source_sha256) as book:
         return _run_session(book, sdk, terminal, None, side, limit, fee_budget, source_sha256, stop)
 
@@ -343,6 +460,9 @@ class _PaperActivation:
         self.opened = False
 
     def open_socket(self):
+        from alphaforge.ibkr.paper_operational import require_operational_release
+
+        require_operational_release()
         self.check()
         self.book.check_custody()
         require(
@@ -353,7 +473,7 @@ class _PaperActivation:
         return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
-class _PaperBoundary(_SellBoundary):
+class _PaperBoundary(_RegisteredBoundary):
     freeze_on_short_order = True
 
     def _connection_factory(self, host, port):
@@ -362,9 +482,15 @@ class _PaperBoundary(_SellBoundary):
 
 
 def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
-    from alphaforge.ibkr.paper_operational import CUSTODY, _OperationalRegister
+    from alphaforge.ibkr.paper_operational import (
+        CUSTODY,
+        _OperationalRegister,
+        require_operational_release,
+    )
 
     operational = type(book) is _OperationalRegister and book.profile == OPERATIONAL
+    if operational:
+        require_operational_release()
     require(
         (operational and peer is None) or (book.profile == PROFILE and type(peer) is FakeSocket),
         "transport_profile_mismatch",
@@ -525,6 +651,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     OwnerApproval(digest(review), now, min(expires, now + timedelta(seconds=10))),
                 )
                 boundary.order_args, boundary.order_payload = args, payload
+                capture.approved_payload = payload
                 with boundary.connection._ordered_io(writing=True):
                     final_check()
                     book.declare(folder, review)

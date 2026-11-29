@@ -3,9 +3,10 @@
 ## Disposition on 2026-11-28
 
 The assessment used main `38398ec3abe1dc70a99dffa2edb8444e1dc27003`.
-The supervised single-order implementation is available. **Operational enrollment,
+The source contains the supervised single-order design. **Operational enrollment,
 Paper execution and final real V1.0 acceptance remain NO-GO.** No real order or
-enrollment was performed during this review.
+enrollment was performed during this review. See the current
+[release integration](#release-integration).
 
 | Capability | Implemented, reviewed and merged | Evidence from a real Paper environment | Remaining acceptance condition |
 | --- | --- | --- | --- |
@@ -45,7 +46,7 @@ pending (`LOCAL_TIME_UNTRUSTED`, `INDEPENDENT_CUSTODY_PENDING`). A matching file
 corroborating broker events answer different questions. None establishes the
 original journals' exact bytes on the historical trade dates.
 
-Two acceptance paths remain available.
+The earlier assessment identified two custody paths.
 
 1. Compare all four current digests with an independently retained prior
    receipt or preserved original copies of known provenance. Document which
@@ -62,6 +63,11 @@ Two acceptance paths remain available.
 The historical cash and share claims remain in place under either path.
 See the [operational runbook](IBKR_PAPER_OPERATIONAL_V11.md) for the enrollment,
 Stop, authorization and recovery contracts.
+
+The Owner accepted the prospective custody path from the November 28
+commitment, with independent retention and Astra High review of the four-file
+baseline. Historical trade-date byte custody remains `UNVERIFIED`. Enrollment
+still needs the privately retained pins and the locked history recheck.
 
 ### Prospective private-repository commitment
 
@@ -100,3 +106,150 @@ with the pinned SDK, network denial and synthetic custody. All passed. The
 independent run reported six Python fork/forkpty deprecation warnings. The
 test runs establish offline behavior. The real operational release disposition
 remains blocked on the conditions above.
+
+## Release checklist
+
+Use this checklist for the first order through the reusable operational profile.
+Record the decision, scope, evidence cutoff and reviewer for each gate. Keep
+account identifiers, original broker reports, individual evidence pins, approval
+values, exact order identifiers and register artifacts in private custody. Keep
+the shared acceptance record sanitized.
+
+| Evidence grade | How to record it |
+| --- | --- |
+| `VERIFIED` | State the verified claim, source and cutoff or interval. The historical fills corroborated by the matching broker confirmations are verified within their scope. |
+| `OWNER_ATTESTED` | Record the Owner's first-hand statement, scope and time with its own provenance. |
+| `UNVERIFIED` | Record the exact missing scope or evidence, including any unresolved time gap. |
+| `CONFLICT` | Identify the specific discrepancy, retain both sources and preserve the freeze and reservations. The historical SELL's broker `MATCHED` finding and local `CONFLICT` both remain in the record. |
+
+### Offline release review
+
+- [x] The assessed main revision has an operational entry, a bounded one-shot
+  observer and the synthetic regression and independent review results above.
+  The two historical fills are corroborated at their stated cutoffs.
+- [ ] Verify the exact proposed release revision against the repository's CI
+  and protected source inventory. Run the pinned SDK regressions with synthetic
+  evidence and both documented network denials when the macOS prerequisites are
+  available. Record the exact revision, commands, results and any skipped or
+  unavailable check. See the [operational verification command](IBKR_PAPER_OPERATIONAL_V11.md#offline-verification).
+- [ ] Verify the proposed deployment's source fingerprint, Python installation,
+  SDK manifest and dependency lock. The no-argument operational and observer
+  entries are inert fingerprint checks. Compare their output with an
+  independently reviewed value. The source approval for `224202f` is specific
+  to that revision's fingerprint. A changed source inventory needs a fresh
+  review. The operational launcher binds the enrolled checkout and executable.
+  A mismatch or unavailable prerequisite blocks that entry.
+
+### Release integration
+
+The proposed release denies `--enroll-history` and `--execute-paper-once` with
+exit status 2 and `Stopped. Operational release requires independent evidence.`
+This happens before opening custody, loading the SDK or requesting terminal
+consent. The operational core and socket boundary also enforce the closed release gate.
+Both guarded actions need a future, independently reviewed eligibility path
+for account-wide coverage and custody before they can run. There is no user or
+CLI enable override for this release. The guard changes the source fingerprint.
+The no-argument launchers remain available for offline fingerprint checks.
+The separately consented T0 observer is limited to its scoped read-only query.
+The historical BUY and SELL transports are retired. The historical SELL
+correlation tool serves its original detached review.
+
+### Before enrollment or a new session
+
+- [x] Recognize the previously completed supervised Paper T0 with
+  `OBSERVED_ACTIVE_ORDERS=0` at its local observation cutoff. The independent
+  coverage result was `ACCOUNT_WIDE_ORDER_COVERAGE=UNVERIFIED`. The separate
+  `OWNER_ATTESTED` statement concerned other clients and manual activity at the
+  time. The scoped observer counts qualifying paired order and status callbacks
+  through its completed query. The recorded cutoff uses the local clock.
+- [x] Record the accepted prospective custody disposition. See
+  [evidence custody](#evidence-custody).
+- [ ] Resolve independent account-wide working-order coverage for the intended
+  Paper account. Record the broker source, observation timestamp and timezone,
+  observed count or complete rows, inclusion of TWS manual, Mobile and other API
+  clients, filters and any timing gap. Establish which cutoff and interval each
+  source covers. The earlier cutoff view and interval evidence remain inadequate.
+  A fresh T0 can provide another scoped observation if separately authorized.
+  Its zero count still leaves account-wide coverage unverified.
+- [ ] Review the pending broker support outcomes. The account-wide coverage
+  inquiry is pending. The Owner reports a second pending inquiry whose scope is
+  absent from the sanitized record. Record authenticated outcomes and their
+  proven scope. A pending response leaves its evidence question open. Any support
+  contact or broker evidence collection needs its own one-time Owner authorization.
+- [ ] Obtain separate one-time Owner authorization for offline enrollment at the
+  fixed operational paths. Require effective release eligibility and independent
+  source and evidence pins before using `--enroll-history`. The locked replay
+  must recheck the exact retained BUY principal and BUY fee reserve, the original
+  SELL fee reserve, the successor SELL fee reserve and its one-share reservation
+  against the historical lot. The foreground Owner reviews the exact account and
+  claims privately and completes the single-use `ENROLL PAPER HISTORY`
+  confirmation. Verify the register and both custody watermarks under the
+  [operational runbook](IBKR_PAPER_OPERATIONAL_V11.md#offline-preparation-and-enrollment).
+  Enrollment leaves Paper transport disabled.
+
+### One authorized Paper order
+
+- [ ] Verify the intended personal Paper TWS login, exact enrolled account and
+  client ID, loopback `127.0.0.1:7497`, API write setting, synchronized clock,
+  exclusive custody and regular XNYS hours. Obtain fresh independent working-order
+  evidence at a known cutoff, account for any gap through the order review and
+  stop if coverage or external activity is uncertain. Historical observations
+  and Owner attestations retain their own cutoffs and provenance.
+- [ ] Obtain one-time Owner authority for this specific proposed session and
+  separate foreground `CONNECT REAL IBKR PAPER` consent for its single connection.
+  Any new T0 observation is a separate action with its own `OBSERVE ONCE` consent.
+  `--observe-once`, `--enroll-history` and `--execute-paper-once` identify guarded
+  actions. A source pin, prior consent, offline result or merge grants no authority
+  for any of them. See [release integration](#release-integration) for entry status.
+- [ ] In the authorized order session require fresh, consistent native account,
+  positions, orders, contract, quote and funds. Confirm no open orders. For a BUY,
+  require the applicable flat position and fresh USD AvailableFunds and
+  TotalCashValue. For a SELL, require the eligible share from an archived new BUY,
+  independent current position evidence and AvailableFunds for the fee. Preserve
+  historical holds and verify the remaining non-revolving USD 2,000 budget. Review
+  the one-share SPY LMT/DAY terms, side, limit, fee allowance and expiry. The
+  Owner's separate, unexpired `APPROVE PAPER BUY` or `APPROVE PAPER SELL`
+  confirmation binds the exact encoded order and permits a single physical
+  submission. A later SELL or any other order requires its own fresh session,
+  checks and approvals.
+- [ ] Close the session and inspect its result. The candidate success is
+  `ARCHIVED` with `FILLED_OBSERVED`, one complete approved frame, consistent
+  terminal status and executions, associated fees and `retry_authorized=false`.
+  Treat interruption, partial or uncertain write, missing or conflicting callbacks,
+  fee discrepancy, unresolved custody or failed cleanup as a stop. Preserve the
+  register, attempt, enrollment, watermarks, evidence and reservations. Keep
+  `POTENTIALLY_SENT` / `UNKNOWN` frozen even when the local receipt shows zero
+  bytes. Stop cannot recall handed-off bytes. Keep the next action blocked. The
+  operational path provides no automatic retry, cancellation, reset or pre-send
+  retirement.
+
+### Independent broker reconciliation and exit
+
+- [ ] After the one order, obtain separate one-time Owner authorization for
+  read-only broker evidence collection. Preserve the original trade-level Flex
+  confirmation, available broker order/audit history, and account-wide working-order
+  and position evidence at a stated post-order cutoff. Record the exact Paper
+  account, date/timezone, filters, complete pages or rows, all-client/manual
+  coverage, corrections and any timing gap. Trade confirmations establish
+  executions for their covered terms and interval. Working orders and positions
+  need their own scoped evidence.
+- [ ] Have an independent reviewer join the approved terms, physical write,
+  native archive and broker originals by the exact Paper account, full order
+  reference, SPY contract, side, quantity and order time. Reconcile Filled status,
+  the one-share execution total, execution IDs, USD fills within the approved
+  limit, and commissions by execution and in total against the native archive and
+  approved fee allowance. Compare API order ID, permanent ID and statement or
+  brokerage order IDs only where the sources expose the same namespace. If
+  missing identifiers prevent a direct match, use other linked original broker
+  evidence to establish an unambiguous join. Verify timestamps in their stated
+  zones, the expected position and absence of unexplained orders, fills, fees or
+  corrections. Keep source provenance with each conclusion. Missing or ambiguous
+  correspondence leaves reconciliation open and holds in place.
+- [ ] Record the terminal result, independent matching finding, evidence cutoffs,
+  remaining financial limitations, and explicit Owner and independent review
+  disposition before marking real V1.0 accepted. Until every applicable gate is
+  evidenced, keep enrollment, execution and final acceptance **NO-GO** as applicable.
+  A successful local archive alone is insufficient for acceptance. Settlement,
+  financing and strict financial validation remain unverified under Paper
+  Functional Acceptance. This checklist grants no authority to release any
+  historical or uncertain reservation or to perform another order.

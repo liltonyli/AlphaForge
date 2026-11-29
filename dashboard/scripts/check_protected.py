@@ -85,6 +85,25 @@ INGRESS_HANDOFF_FILES = {
         "001a111703e2296cd3cbf97a4f5cfda313c6ef50c3d23a09804dd4221ab0a4cf",
     ),
 }
+PAPER_READINESS_BASE = "224202fd7606c7b93396fdfafdc93fb69bc7d5c4"
+PAPER_READINESS_FILES = {
+    "src/alphaforge/ibkr/paper_execution.py": (
+        "100644",
+        "c487f5c178b65c966045251685cebc3cc80410a78390a3498d1791b9233b64cb",
+    ),
+    "src/alphaforge/ibkr/paper_execution_classic.py": (
+        "100644",
+        "9ba9370558b47f1c9507895d34c66dc999f788ef533e4225a1654eed227ea985",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "a0b2d8d6a53085a67b9540c67881027672323e227059491a05be6c07d0a3d206",
+    ),
+    "tools/ibkr_paper_operational.py": (
+        "100644",
+        "e19bcd3b1e4c3d8171cd85dc52a6dbc23cee20154fb93ee7663c876b7c083252",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -467,25 +486,24 @@ def observer_inventory(
     return expected
 
 
-def refusal_inventory(
+def revision_inventory(
     root: Path,
     previous: Inventory,
-    pins: Inventory | None = None,
+    pins: Inventory,
     *,
+    additions: frozenset[str] = frozenset(),
     historical_commit: str | None = None,
 ) -> Inventory:
-    if pins is None:
-        pins = REFUSAL_FILES
     head = git_inventory(root, historical_commit or "HEAD")
-    if head.keys() != previous.keys():
-        raise ValueError("Unreviewed refusal diagnostic inventory delta")
-    changed = {path: entry for path, entry in head.items() if previous[path] != entry}
+    if additions.intersection(previous) or head.keys() != previous.keys() | additions:
+        raise ValueError("Unreviewed protected revision delta")
+    changed = {path: entry for path, entry in head.items() if previous.get(path) != entry}
     if changed.keys() != pins.keys():
-        raise ValueError("Unreviewed refusal diagnostic inventory delta")
+        raise ValueError("Unreviewed protected revision delta")
     hashes = (
         content_hashes(root, changed) if historical_commit else validate_integration(root, head)
     )
-    compare(pins, {p: (mode, hashes[p]) for p, (mode, _) in changed.items()}, "Refusal")
+    compare(pins, {p: (mode, hashes[p]) for p, (mode, _) in changed.items()}, "Revision")
     return head
 
 
@@ -513,16 +531,27 @@ def main() -> None:
     git(ROOT, "merge-base", "--is-ancestor", REFUSAL_BASE, "HEAD")
     previous = observer_inventory(ROOT, operational, historical_commit=REFUSAL_BASE)
     git(ROOT, "merge-base", "--is-ancestor", CATEGORY_BASE, "HEAD")
-    previous = refusal_inventory(ROOT, previous, REFUSAL_FILES, historical_commit=CATEGORY_BASE)
+    previous = revision_inventory(ROOT, previous, REFUSAL_FILES, historical_commit=CATEGORY_BASE)
     git(ROOT, "merge-base", "--is-ancestor", CLEANUP_BASE, "HEAD")
-    previous = refusal_inventory(ROOT, previous, CATEGORY_FILES, historical_commit=CLEANUP_BASE)
+    previous = revision_inventory(ROOT, previous, CATEGORY_FILES, historical_commit=CLEANUP_BASE)
     git(ROOT, "merge-base", "--is-ancestor", FINAL_READER_BASE, "HEAD")
-    previous = refusal_inventory(ROOT, previous, CLEANUP_FILES, historical_commit=FINAL_READER_BASE)
+    previous = revision_inventory(
+        ROOT, previous, CLEANUP_FILES, historical_commit=FINAL_READER_BASE
+    )
     git(ROOT, "merge-base", "--is-ancestor", INGRESS_HANDOFF_BASE, "HEAD")
-    previous = refusal_inventory(
+    previous = revision_inventory(
         ROOT, previous, FINAL_READER_FILES, historical_commit=INGRESS_HANDOFF_BASE
     )
-    current = refusal_inventory(ROOT, previous, INGRESS_HANDOFF_FILES)
+    git(ROOT, "merge-base", "--is-ancestor", PAPER_READINESS_BASE, "HEAD")
+    previous = revision_inventory(
+        ROOT, previous, INGRESS_HANDOFF_FILES, historical_commit=PAPER_READINESS_BASE
+    )
+    current = revision_inventory(
+        ROOT,
+        previous,
+        PAPER_READINESS_FILES,
+        additions=frozenset({"src/alphaforge/ibkr/paper_execution_classic.py"}),
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")
