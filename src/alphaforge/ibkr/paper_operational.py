@@ -34,6 +34,7 @@ from alphaforge.ibkr.paper_execution_register import (
     _transition,
 )
 from alphaforge.ibkr.paper_operational_history import verify_buy, verify_sell_snapshot
+from alphaforge.ibkr.paper_pilot_evidence import POLICY, POLICY_SCOPED_OWNER
 from alphaforge.ibkr.paper_sell import locked_journal
 from alphaforge.ibkr.paper_sell_history import load_buy_history, read_snapshot, require_quiescent
 from alphaforge.ibkr.paper_sell_postfill import inspect_postfill
@@ -53,6 +54,37 @@ CUSTODY = (
     "evidence stops the trial. The clock is synchronized. Restoring all local copies can hide "
     "a claim. Earlier account-wide history and historical trade-date bytes remain unverified.",
 )
+
+
+SCOPED_CUSTODY = (
+    "I personally checked the exact Paper account, login, selected report day and unfiltered "
+    "portfolio and activity views. Within this first/last interval I supervised both fresh "
+    "native exports and both read-only queries. I compared the listed originals and save "
+    "times. The local save times are not broker timestamps.",
+    "I checked each known issuer and writer state, the local untransmitted instructions, "
+    "scheduled orders and local configuration. No pending local instruction, external writer "
+    "or unexplained order, fill, balance, position or other activity is present. I had "
+    "exclusive control continuously from first through this review, including both gaps after "
+    "native exports, and will maintain it until session close. Any change or gap freezes the "
+    "trial. These are Owner observations.",
+    "I reconciled the historical obligations. The historical SELL remains locally CONFLICT "
+    "and all original holds remain. The clock is synchronized. Restoring all local copies "
+    "can hide a claim. Earlier account-wide history and historical trade-date bytes remain "
+    "unverified.",
+)
+SCOPED_RESIDUAL = (
+    "For this one BUY I explicitly accept that orders or activity outside the API and TWS "
+    "views, delayed events and changes after observation may go undetected. Full account and "
+    "all-channel coverage remains UNVERIFIED. The activity export has no broker-certified "
+    "through time. I bind the native exports to my personally selected account, login, "
+    "unfiltered views and local save times. Final live checks and per-order approval still apply."
+)
+
+
+def _custody(terms):
+    policy = terms.get("review_policy", POLICY)
+    require(policy in (POLICY, POLICY_SCOPED_OWNER), "pilot_policy")
+    return SCOPED_CUSTODY if policy == POLICY_SCOPED_OWNER else CUSTODY
 
 
 def require_cutoff_packet(packet):
@@ -80,6 +112,7 @@ def _pilot_binding(base, history, deployment):
 
 def _pilot_terms(evidence):
     return dict(
+        **({"review_policy": evidence.policy} if evidence.policy == POLICY_SCOPED_OWNER else {}),
         pilot_id=evidence.pilot_id,
         reviewed_paper_login=evidence.login,
         limit=evidence.limit,
@@ -89,18 +122,22 @@ def _pilot_terms(evidence):
 
 
 def _cutoff_review(evidence):
+    if evidence.policy == POLICY_SCOPED_OWNER:
+        residual = SCOPED_RESIDUAL
+    elif evidence.grade == "UNVERIFIED":
+        residual = (
+            "I explicitly accept the residual possibility of working orders outside the reviewed "
+            "known sources for this one BUY. Account-wide coverage remains UNVERIFIED."
+        )
+    else:
+        residual = "Account-wide scope was verified only at the reviewed cutoff."
     return _pilot_terms(evidence) | dict(
         receipt_sha256=evidence.receipt_sha256,
         earliest_observation=evidence.earliest,
         latest_observation=evidence.latest,
         current_account_wide_scope=evidence.grade,
         account_wide_verified_at=evidence.verified_at,
-        residual_disposition=(
-            "I explicitly accept the residual possibility of working orders outside the reviewed "
-            "known sources for this one BUY. Account-wide coverage remains UNVERIFIED."
-            if evidence.grade == "UNVERIFIED"
-            else "Account-wide scope was verified only at the reviewed cutoff."
-        ),
+        residual_disposition=residual,
         available_funds=evidence.available_funds,
         total_cash_value=evidence.total_cash_value,
         expires_at=evidence.expires_at,
@@ -114,7 +151,7 @@ def _review_evidence(terminal, packet, evidence, header, *, previous=None):
         owner_challenge=secrets.token_hex(16),
         packet_directory=str(packet),
         cutoff=_cutoff_review(evidence),
-        custody=CUSTODY,
+        custody=_custody(_pilot_terms(evidence)),
         account=header["account"],
         client_id=header["client_id"],
         historical_holds=header["historical_holds"],
@@ -150,7 +187,7 @@ def _review_evidence(terminal, packet, evidence, header, *, previous=None):
 
 
 @decimal_math
-def _read_cutoff(packet, base, history, deployment, source):
+def _read_cutoff(packet, base, history, deployment, source, *, sdk=None):
     from alphaforge.ibkr.paper_pilot_evidence import read_pilot_evidence
 
     require_cutoff_packet(packet)
@@ -160,6 +197,7 @@ def _read_cutoff(packet, base, history, deployment, source):
         client_id=history["client_id"],
         source_sha256=source,
         deployment_sha256=deployment,
+        sdk=sdk,
         **_pilot_binding(base, history, deployment),
     )
     capacity = min(evidence.available_funds, evidence.total_cash_value, CAP).quantize(
@@ -436,11 +474,11 @@ def enroll_operational(
     )
     deployment = _deployment(source_sha256)
     with _history(base, sdk, pins) as (history, check):
-        cutoff = _read_cutoff(packet, base, history, deployment, source_sha256)
+        cutoff = _read_cutoff(packet, base, history, deployment, source_sha256, sdk=sdk)
         header = history | dict(
             source_sha256=source_sha256,
             deployment_sha256=deployment,
-            custody=CUSTODY,
+            custody=_custody(_pilot_terms(cutoff)),
             pilot=_pilot_terms(cutoff),
         )
         owner_review = _review_evidence(terminal, packet, cutoff, header)
@@ -448,7 +486,7 @@ def enroll_operational(
         check()
         require(_deployment(source_sha256) == deployment, "deployment_changed")
         require(
-            _read_cutoff(packet, base, history, deployment, source_sha256) == cutoff,
+            _read_cutoff(packet, base, history, deployment, source_sha256, sdk=sdk) == cutoff,
             "pilot_enrollment_cutoff_changed",
         )
         cutoff.check_fresh()
@@ -699,7 +737,7 @@ def _open_operational(sdk, source_sha256, *, packet=None):
             expected = history | dict(
                 source_sha256=source_sha256,
                 deployment_sha256=deployment,
-                custody=CUSTODY,
+                custody=_custody(header["pilot"]),
                 pilot=header["pilot"],
                 enrollment_cutoff=header["enrollment_cutoff"],
                 anchor_inode=_inode(base / ENROLLMENT),
@@ -717,7 +755,7 @@ def _open_operational(sdk, source_sha256, *, packet=None):
 
                 def read_cutoff(path):
                     require(_deployment(source_sha256) == deployment, "deployment_changed")
-                    return _read_cutoff(path, base, history, deployment, source_sha256)
+                    return _read_cutoff(path, base, history, deployment, source_sha256, sdk=sdk)
 
                 book.read_cutoff = read_cutoff
                 book.cutoff = read_cutoff(packet)

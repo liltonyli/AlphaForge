@@ -6,8 +6,9 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic_ns
@@ -18,6 +19,7 @@ from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_execution_register import _binding
 
 POLICY = "alphaforge-paper-pilot-owner-review-v2"
+POLICY_SCOPED_OWNER = "alphaforge-paper-pilot-scoped-owner-v3"
 CHANNELS = {"MANUAL_TWS", "MANUAL_WEB", "MOBILE", "API", "SCHEDULED", "LOCAL_UNTRANSMITTED"}
 TERMS = ["BUY", "SPY", 756733, "STK", "SMART", "USD", 1, "LMT", "DAY", "RTH", "NO_REPLACE"]
 SCOPE = {
@@ -123,6 +125,7 @@ class PilotEvidence:
     latest_ns: int
     expires_at: datetime
     review_text: str
+    policy: str = POLICY
 
     def check_fresh(self) -> None:
         now, ns = _clock()
@@ -147,7 +150,7 @@ class PilotEvidence:
         )
 
 
-def _read_at(directory, name, limit):
+def _read_at(directory, name, limit, *, native_save_times=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
@@ -165,6 +168,10 @@ def _read_at(directory, name, limit):
             len(raw) == info.st_size == after.st_size and info.st_ctime_ns == after.st_ctime_ns,
             "pilot_changed_packet",
         )
+        if native_save_times is not None and name in ("activity.pdf", "positions.csv"):
+            native_save_times[name] = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
+                microseconds=info.st_mtime_ns // 1000
+            )
         return raw
 
 
@@ -174,12 +181,13 @@ def _unique(items):
     return result
 
 
-def _originals(directory, artifacts):
+def _originals(directory, artifacts, *, retain=False):
     require(type(artifacts) is dict and 1 <= len(artifacts) <= 96, "pilot_original_inventory")
     require(
         set(os.listdir(directory)) == set(artifacts) | {"receipt.json"},
         "pilot_original_inventory",
     )
+    retained, native_save_times = {}, {}
     remaining = MAX_BYTES
     for name, pin in artifacts.items():
         require(
@@ -187,9 +195,14 @@ def _originals(directory, artifacts):
             and name not in {"receipt.json", "receipt.sig"},
             "pilot_original_name",
         )
-        raw = _read_at(directory, name, remaining)
+        raw = _read_at(
+            directory, name, remaining, native_save_times=native_save_times if retain else None
+        )
         require(_sha(raw) == _hex(pin), "pilot_original_changed")
         remaining -= len(raw)
+        if retain:
+            retained[name] = raw
+    return retained, native_save_times
 
 
 def _interval(times):
@@ -210,6 +223,43 @@ def _interval(times):
         "pilot_cutoff_interval",
     )
     return first, last, first_ns, last_ns, end
+
+
+def _inventory(owner, client_id, original):
+    inventory = {}
+    for source in _rows(owner["inventory"], 64):
+        _shape(source, "issuer user client_id channel writer_state original")
+        issuer = _text(source["issuer"])
+        _text(source["user"])
+        require(
+            issuer not in inventory
+            and source["channel"] in CHANNELS
+            and (
+                (type(source["client_id"]) is int and 0 <= source["client_id"] < 2**31)
+                if source["channel"] == "API" and source["writer_state"] != "NO_CONFIGURED_ISSUER"
+                else source["client_id"] is None
+            )
+            and source["writer_state"]
+            in {"EXCLUSIVE_OWNER", "CONTROLLED_DISABLED", "NO_CONFIGURED_ISSUER"},
+            "pilot_issuer_inventory",
+        )
+        if source["writer_state"] == "EXCLUSIVE_OWNER":
+            # A scheduled or competing API writer can act independently of an interactive Owner.
+            require(
+                source["channel"] != "SCHEDULED"
+                and (source["channel"] != "API" or source["client_id"] == client_id),
+                "pilot_competing_writer",
+            )
+        original(source["original"])
+        inventory[issuer] = source
+    require({s["channel"] for s in inventory.values()} == CHANNELS, "pilot_missing_channel")
+
+    require(
+        any(s["channel"] == "API" and s["client_id"] == client_id for s in inventory.values()),
+        "pilot_session_client_missing_from_inventory",
+    )
+
+    return inventory
 
 
 def _scope(m, first, last):
@@ -233,38 +283,7 @@ def _scope(m, first, last):
         and owner["custody"] == "EXCLUSIVE_FROM_FIRST_OBSERVATION_THROUGH_SESSION_CLOSE",
         "pilot_owner_custody",
     )
-    inventory = {}
-    for source in _rows(owner["inventory"], 64):
-        _shape(source, "issuer user client_id channel writer_state original")
-        issuer = _text(source["issuer"])
-        _text(source["user"])
-        require(
-            issuer not in inventory
-            and source["channel"] in CHANNELS
-            and (
-                (type(source["client_id"]) is int and 0 <= source["client_id"] < 2**31)
-                if source["channel"] == "API" and source["writer_state"] != "NO_CONFIGURED_ISSUER"
-                else source["client_id"] is None
-            )
-            and source["writer_state"]
-            in {"EXCLUSIVE_OWNER", "CONTROLLED_DISABLED", "NO_CONFIGURED_ISSUER"},
-            "pilot_issuer_inventory",
-        )
-        if source["writer_state"] == "EXCLUSIVE_OWNER":
-            # A scheduled or competing API writer can act independently of an interactive Owner.
-            require(
-                source["channel"] != "SCHEDULED"
-                and (source["channel"] != "API" or source["client_id"] == m["client_id"]),
-                "pilot_competing_writer",
-            )
-        original(source["original"])
-        inventory[issuer] = source
-    require({s["channel"] for s in inventory.values()} == CHANNELS, "pilot_missing_channel")
-
-    require(
-        any(s["channel"] == "API" and s["client_id"] == m["client_id"] for s in inventory.values()),
-        "pilot_session_client_missing_from_inventory",
-    )
+    inventory = _inventory(owner, m["client_id"], original)
 
     seen, views, observed = set(), {}, []
     for view in _rows(m["working_views"], 64):
@@ -401,6 +420,150 @@ def _scope(m, first, last):
     return grade, _money(snapshot["available_funds"]), _money(snapshot["total_cash_value"])
 
 
+def _cash_deployment(source):
+    # This is the CashReadOnlyV1 producer's deployment identity. The execution
+    # register uses a different identity for its own deployment.
+    from alphaforge.ibkr.live_quote_probe import digest
+    from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
+
+    return digest(
+        {
+            "root": str(Path(__file__).resolve().parents[3]),
+            "source": source,
+            "interpreter": str(Path(sys.executable).resolve()),
+            "sdk_source": str(default_sdk_source().resolve()),
+        }
+    )
+
+
+def _capture_window(capture, interval):
+    first, last, first_ns, last_ns, _ = interval
+    require(
+        first <= capture.started_at <= capture.completed_at <= last
+        and first_ns <= capture.started_ns <= capture.completed_ns <= last_ns
+        and all(
+            abs(_nanoseconds(at - first) - (ns - first_ns)) <= 1_000_000_000
+            for at, ns in (
+                (capture.started_at, capture.started_ns),
+                (capture.completed_at, capture.completed_ns),
+            )
+        ),
+        "pilot_capture_outside_clock_window",
+    )
+
+
+def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
+    from alphaforge.ibkr.paper_cutoff_account import read_cutoff_cash
+    from alphaforge.ibkr.paper_cutoff_activity import read_cutoff_activity
+    from alphaforge.ibkr.paper_cutoff_orders import read_scoped_orders
+    from alphaforge.ibkr.paper_cutoff_positions import read_scoped_positions
+
+    require(sdk is not None, "pilot_verified_sdk_required")
+    account, login = m["account"], _text(m["login"])
+    require(login.casefold() != account.casefold(), "pilot_login_is_account_number")
+    require(m["account_wide"] == {"grade": "UNVERIFIED"}, "pilot_limited_scope_required")
+    owner = m["owner"]
+    _shape(owner, "original inventory")
+    require(owner["original"] == "owner.txt", "pilot_owner_source")
+
+    def owner_note(name):
+        require(name == owner["original"], "pilot_inventory_requires_owner_note")
+
+    _inventory(owner, m["client_id"], owner_note)
+    sources = m["sources"]
+    _shape(sources, "orders activity positions cash config_original")
+    activity_source, positions_source = sources["activity"], sources["positions"]
+    _shape(activity_source, "original selected_day saved_at")
+    _shape(positions_source, "original saved_at")
+    cash_files = {role: f"{role}.json" for role in ("intent", "approval", "raw", "result")}
+    require(
+        sources["orders"] == {"original": "orders.json"}
+        and activity_source["original"] == "activity.pdf"
+        and positions_source["original"] == "positions.csv"
+        and sources["config_original"] == "config.txt"
+        and sources["cash"] == cash_files
+        and set(originals)
+        == {
+            "owner.txt",
+            "config.txt",
+            "orders.json",
+            "activity.pdf",
+            "positions.csv",
+            *cash_files.values(),
+        }
+        and len(set(m["originals"].values())) == len(originals),
+        "pilot_scoped_original_roles",
+    )
+    first, last = interval[:2]
+    activity_saved = _timestamp(activity_source["saved_at"])
+    positions_saved = _timestamp(positions_source["saved_at"])
+    require(
+        first <= activity_saved <= last and first <= positions_saved <= last,
+        "pilot_native_save_outside_window",
+    )
+    require(
+        activity_saved == native_save_times["activity.pdf"]
+        and positions_saved == native_save_times["positions.csv"],
+        "pilot_native_save_time_changed",
+    )
+    selected_day = date.fromisoformat(activity_source["selected_day"])
+    require(selected_day.isoformat() == activity_source["selected_day"], "pilot_activity_date")
+    orders = read_scoped_orders(
+        originals["orders.json"], sdk=sdk, account=account, source_sha256=m["source_sha256"]
+    )
+    cash = read_cutoff_cash(sdk, packet, account=account)
+    _capture_window(orders, interval)
+    _capture_window(cash, interval)
+    require(
+        orders.account == cash.account == account
+        and orders.source_sha256 == cash.source_sha256 == m["source_sha256"]
+        and cash.deployment_sha256 == _cash_deployment(m["source_sha256"])
+        and cash.cleanup_detail_available
+        and orders.grade == "UNVERIFIED"
+        and all(
+            getattr(cash, role + "_sha256") == m["originals"][name]
+            for role, name in cash_files.items()
+        ),
+        "pilot_scoped_capture_binding",
+    )
+    _zero(orders.working_count)
+    activity = read_cutoff_activity(
+        originals["activity.pdf"],
+        account=account,
+        selected_day=selected_day,
+        window_start=first,
+        window_end=last,
+    )
+    require(activity.last_event_at <= activity_saved, "pilot_activity_after_save")
+    _zero(activity.window_messages)
+    positions = read_scoped_positions(originals["positions.csv"])
+    _zero(positions.position_count)
+    # Raw packet hashes bind the exact reviewed bytes. Only Owner supervision
+    # binds the export choices, selected login, local save times and local activity.
+    review = {
+        "api_visible_working_orders": orders.working_count,
+        "orders_observer_client_id": orders.client_id,
+        "orders_query_started_at": orders.query_started_at.isoformat(),
+        "orders_completed_at": orders.completed_at.isoformat(),
+        "portfolio_security_rows": positions.position_count,
+        "portfolio_cash_rows": positions.cash_rows,
+        "local_tws_report_date": selected_day.isoformat(),
+        "visible_report_messages": activity.total_messages,
+        "account_tagged_report_messages": activity.account_tagged_messages,
+        "visible_window_messages": activity.window_messages,
+        "visible_window_new_executions": activity.window_new_executions,
+        "broker_certified_activity_through": None,
+        "cash_observer_client_id": cash.client_id,
+        "cash_capture_session": cash.session,
+        "cash_started_at": cash.started_at.isoformat(),
+        "cash_completed_at": cash.completed_at.isoformat(),
+        "available_funds_usd": str(cash.available_funds),
+        "total_cash_value_usd": str(cash.total_cash_value),
+        "account_wide_scope": "UNVERIFIED",
+    }
+    return cash.available_funds, cash.total_cash_value, review
+
+
 @decimal_math
 def read_pilot_evidence(
     packet: Path,
@@ -411,6 +574,7 @@ def read_pilot_evidence(
     deployment_sha256: str,
     history_sha256: str,
     register_sha256: str,
+    sdk=None,
 ) -> PilotEvidence:
     """Validate the complete draft and rehash the originals on every read, before TTY consent."""
     require(os.getuid() != 0 and os.geteuid() == os.getuid(), "pilot_unprivileged_user_required")
@@ -419,17 +583,20 @@ def read_pilot_evidence(
     try:
         raw = _read_at(directory, "receipt.json", 128 * 1024)
         m = json.loads(raw, object_pairs_hook=_unique)
+        require(type(m) is dict, "pilot_evidence_shape")
+        scoped = m.get("policy") == POLICY_SCOPED_OWNER
         _shape(
             m,
             "policy pilot_id account login client_id source_sha256 "
             "deployment_sha256 history_sha256 register_sha256 terms limit fee_budget ceiling "
-            "times originals owner working_views source_exclusions activity snapshot "
-            "account_wide",
+            "times originals owner account_wide "
+            + ("sources" if scoped else "working_views source_exclusions activity snapshot"),
         )
+        require(m["policy"] in (POLICY, POLICY_SCOPED_OWNER), "pilot_policy")
         _binding(account, client_id)
         _binding(m["account"], m["client_id"])
         require(
-            (m["policy"], m["account"], m["client_id"]) == (POLICY, account, client_id),
+            (m["account"], m["client_id"]) == (account, client_id),
             "pilot_identity",
         )
         for name, expected in (
@@ -447,13 +614,21 @@ def read_pilot_evidence(
         limit, fee, ceiling = (_money(m[k], cents=True) for k in ("limit", "fee_budget", "ceiling"))
         require(limit + fee <= ceiling <= Decimal(2000), "pilot_trial_ceiling")
         interval = _interval(m["times"])
-        _originals(directory, m["originals"])
-        grade, funds, cash = _scope(m, *interval[:2])
+        originals, saved_at = _originals(directory, m["originals"], retain=scoped)
+        presentation = m
+        if scoped:
+            funds, cash, summary = _scoped_sources(m, originals, saved_at, packet, interval, sdk)
+            grade = "UNVERIFIED"
+            presentation = {"receipt": m, "scoped_observations": summary}
+        else:
+            grade, funds, cash = _scope(m, *interval[:2])
         verified_at = _timestamp(m["account_wide"]["instant"]) if grade == "VERIFIED" else None
         # The schema includes each original reference (role) and the digest of each file.
         # JSON escaping keeps terminal control sequences out of the display. Fail closed
         # on oversized presentations so the Owner always receives the complete draft.
-        review_text = json.dumps(m, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False)
+        review_text = json.dumps(
+            presentation, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False
+        )
         require(len(review_text) <= MAX_REVIEW_BYTES, "pilot_review_too_large")
         evidence = PilotEvidence(
             _sha(raw),
@@ -468,6 +643,7 @@ def read_pilot_evidence(
             cash,
             *interval,
             review_text,
+            m["policy"],
         )
         evidence.check_fresh()
         return evidence

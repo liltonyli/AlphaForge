@@ -13,9 +13,9 @@ operational procedure. No real cutoff or order was approved by this decision.
 ## December 1 scoped observation decision
 
 The Owner authorized a narrower contract for this one Paper BUY. The December 1
-observation took 3 minutes 16 seconds and ended NO-GO. The current v2 reader
-continues to enforce its existing admission rules while the scoped design
-awaits an end-to-end demonstration with real input.
+observation took 3 minutes 16 seconds and ended NO-GO. The v2 reader retains its existing admission rules. The optional scoped v3
+reader derives observations from four distinct sources and fixes account-wide
+coverage at `UNVERIFIED`.
 
 | Source | Claim under the proposed contract |
 | --- | --- |
@@ -29,13 +29,20 @@ carry forward. Account identity, client lease, Risk, Kill Switch, idempotency,
 the durable pre-connection lifetime claim, exact-order approval and independent
 broker reconciliation remain required.
 
-The open item is a native daily activity original with an identifiable account
-or supervised session, selected day, actual scope and interpretable event
-times. It must distinguish an empty result within that scope from an
-unreadable or incomplete export. A later export can demonstrate the format
-and the events it contains. Its creation time cannot date an earlier
-observation. Keep the scoped admission path frozen until this extraction works
-on real input and the implementation passes independent review.
+A real quiet-day Expanded Audit Trail and Account Window Portfolio CSV on
+December 1 established the two native export formats. The PDF contained two
+wildcard status reports before the original cutoff with no account tags.
+The CSV contained its full portfolio header, zero security rows and a separate
+cash section. Both were saved after the cutoff. They verify source capability.
+A fresh supervised export binds each chosen view to the actual account and
+login. Local file times and FIX event times cannot establish a broker watermark.
+
+The original real T0 observation predates optional raw retention. Before
+scheduling the next order trial, demonstrate one separately authorized
+read-only T0 capture with private wire retention and offline replay. This
+availability check can run outside exchange hours. An ordinary complete
+Account Summary already established both exact amounts in native evidence.
+Current captures must also complete the producer's audited cleanup.
 
 ## Original proposal after PR #99
 

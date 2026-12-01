@@ -33,7 +33,87 @@ With no arguments, the isolated launcher reports DISABLED and its repository sou
 .venv/bin/python -B -I tools/ibkr_paper_operational.py
 ```
 
-### Preparing the private review packet
+### Preparing a scoped Owner review (v3)
+
+Before scheduling a trading session, use a separately authorized T0 observation
+to demonstrate private wire capture and offline replay on the deployed version.
+The retained public count predates that option. The source-format check needs
+no open exchange, enrollment or pilot claim. Keep that file separate from
+the subsequent real cutoff. From the reviewed checkout, use
+`ibkr_active_orders_once.py --observe-once --client-id <unused-read-ID> --approved-source-sha256 <pin> --save-private-original capability-check.json` only after the separate consent. Then use the offline
+`ibkr_paper_pilot_review.py --review-bindings <pins.json> --approved-source-sha256 <pin> --order-capture capability-check.json`.
+Read the private result and verify the raw digest, original completion and
+limited scope. This exercise uses neither first/last nor a pilot packet.
+
+For a future authorized cutoff, use the audited checkout, interpreter and
+source fingerprint. `AF_WORK` is the private preparation directory containing
+the existing `pins.json`, `receipt.edit.json` and `owner-attestation.txt`.
+`AF_CONFIG` points to the existing private local configuration review.
+`AF_PY` is the reviewed interpreter, `AF_SRC` the reviewed checkout and
+`AF_PIN` the independently reviewed source digest. Keep the original
+pilot ID, terms, channel inventory, pins and completed December 1 packet.
+
+1. Before timing, stage the TWS Paper Account Window and daily Expanded Audit
+   Trail. Verify the selected account/login, local report day, all portfolio
+   instruments, visible activity scope and exclusive control of every known
+   writer. Check for local untransmitted instructions. The existing local
+   configuration review and the Owner's scheduled-channel finding retain
+   their actual scope. Choose an unused T0 observer client ID for the
+   separately authorized query. Reserve one new 0700 session directory under
+   `AF_WORK` with a short, unique basename using `mktemp -d`. Save all new
+   files directly there. Keep auto-sync and shared folders out of this path.
+2. After read-only collection is authorized, record `first.json`. Run the two
+   read-only tools individually with their own foreground TTY consents.
+   The cash tool uses its default Account Summary profile. Its result
+   must be complete. Confirm the T0 observation completed and the private
+   original was saved. An anomaly or interrupted acquisition stops collection.
+3. In TWS refresh **Account Window → File → Export Portfolio** and export
+   to `positions.csv`. Open the current local day's **Expanded Audit Trail**
+   and save all pages through Print to PDF as `activity.pdf`. Verify the
+   current login, account selection, filters, day, visible rows and export
+   contents on screen. Maintain control and monitor activity between these
+   exports and through session close. Record `last.json` immediately afterward.
+   Local save times are checked against these checkpoints. Neither export
+   embeds an authenticated session identity or a certified through-time.
+4. Assemble the sources. The tool discovers the sole cash attempt in this
+   interval and replays both native queries. It copies the original bytes,
+   preserves native save times, binds the same pilot and checks retained
+   liabilities. It prints `UNVERIFIED` with Owner review pending. A failure
+   leaves the sources available privately. Preserve the session directory.
+
+These commands show the separate steps. Set the deployment variables above
+and `AF_T0_CLIENT` before starting. Stop on each refusal. Record the final
+clock only after both native exports. Run the observation commands only with
+the corresponding read-only authorization.
+
+```sh
+umask 077
+AF_SESSION=$(mktemp -d "$AF_WORK/trial-XXXXXXXX")
+(set -C; "$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --observation-clock > "$AF_SESSION/first.json")
+"$AF_PY" -BI "$AF_SRC/tools/ibkr_active_orders_once.py" --observe-once --client-id "$AF_T0_CLIENT" \
+  --approved-source-sha256 "$AF_PIN" --save-private-original "${AF_SESSION##*/}.json"
+"$AF_PY" -BI "$AF_SRC/tools/ibkr_cash_readonly_once.py" --observe --approved-source-sha256 "$AF_PIN"
+```
+
+After saving the two native exports and checking for intervening activity:
+
+```sh
+(set -C; "$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --observation-clock > "$AF_SESSION/last.json")
+"$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --review-bindings "$AF_WORK/pins.json" \
+  --approved-source-sha256 "$AF_PIN" --config-original "$AF_CONFIG" --prepare-scoped "$AF_SESSION"
+```
+
+Any open order, nonempty security table, activity in the window, unparseable
+source, identity or cash discrepancy, loss of custody or expiry freezes the
+trial. Preserve the packet. The proposed scope covers API-visible orders,
+the selected TWS activity and portfolio, and account-specific USD cash.
+Other-channel orders, delayed delivery and changes between reads or before the
+physical write remain possible. The Owner must explicitly accept that risk at
+the subsequent offline enrollment TTY. The existing 15-minute outer cap and
+all shorter quote, snapshot and order deadlines apply.
+
+### Preparing a v2 review packet
+
 
 Prepare the fixed account, pilot ID and terms before starting the observation
 clock. Keep originals and private bindings outside Git.

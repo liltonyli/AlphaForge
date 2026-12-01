@@ -19,6 +19,8 @@ from time import monotonic
 from types import SimpleNamespace
 
 import pytest
+import test_ibkr_cash_readonly_wire as cash_wire
+from test_ibkr_active_order_observer import rig as rig
 from test_ibkr_paper_buy_presend import failed_slot as failed_slot
 from test_ibkr_paper_buy_wire import full_peer
 from test_ibkr_paper_buy_wire import sdk as sdk
@@ -42,6 +44,7 @@ from alphaforge.ibkr.paper_buy_runtime import _CaptureSession
 from alphaforge.ibkr.paper_sell_presend import ORIGINAL_SOURCE
 from alphaforge.paper.storage import StorageError
 
+scoped_cash_run = cash_wire.run
 TTY_FOREGROUND = OperatorTerminal.require_foreground
 ENROLL = "OWNER_REVIEWED ENROLL PAPER HISTORY"
 REFRESH = "OWNER_REVIEWED REPLACE CUTOFF"
@@ -455,20 +458,109 @@ def enroll_cli(cli, source, pins, packet):
     return cli.main(args)
 
 
+@pytest.fixture
+def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
+    from test_ibkr_active_order_observer import account, frame
+    from test_ibkr_paper_cutoff_activity import record, synthetic_pdf
+    from test_ibkr_paper_cutoff_positions import FLAT
+    from test_ibkr_paper_scoped_flow import private
+
+    from alphaforge.ibkr import active_order_observer as observer
+    from alphaforge.ibkr.paper_pilot_evidence import _cash_deployment, clock_checkpoint
+    from alphaforge.ibkr.paper_scoped_packet import build_scoped_packet
+
+    draft_path = packet / "receipt.json"
+    draft = json.loads(draft_path.read_bytes())
+    binding = {
+        k: draft[k]
+        for k in (
+            "account",
+            "client_id",
+            "source_sha256",
+            "deployment_sha256",
+            "history_sha256",
+            "register_sha256",
+        )
+    }
+    acct, source = binding["account"], binding["source_sha256"]
+    session = tmp_path / "scoped"
+    session.mkdir(mode=0o700)
+    first = clock_checkpoint()
+    private(session / "first.json", first)
+
+    # Set the two synthetic producers' accounts and funding to match the execution peer.
+    make_frame, run_once = cash_wire.frame, cash_wire.cash.run_once
+
+    def cash_frame(sdk, name, code, **fields):
+        if name == "AccountSummary":
+            fields["value"] = "1900"
+        return make_frame(sdk, name, code, **fields)
+
+    def source_bound_run(*args, **kwargs):
+        return run_once(*args, **(kwargs | {"source_sha256": source}))
+
+    monkeypatch.setattr(cash_wire, "ACCOUNT", acct)
+    monkeypatch.setattr(cash_wire, "frame", cash_frame)
+    monkeypatch.setattr(cash_wire.cash, "run_once", source_bound_run)
+    cash_result, *_ = scoped_cash_run(deployment_sha256=_cash_deployment(source))
+    assert cash_result["status"] == "DIAGNOSTIC_READY"
+    rig.boot = frame(209, "NextValidId", orderId=41) + account(acct)
+    order_orig = {}
+    observer._observe(
+        observer.ObserverScope(acct, 19), sdk, rig.activation, private_original=order_orig
+    )
+    private(session / "orders.json", order_orig | {"source_sha256": source})
+
+    before = (datetime.fromisoformat(first["utc"]) - timedelta(seconds=2)).strftime(
+        "%Y%m%d-%H:%M:%S"
+    )
+    private(
+        session / "activity.pdf",
+        synthetic_pdf(record(SendingTime=before, TransactTime=before).splitlines()),
+    )
+    private(session / "positions.csv", FLAT)
+    private(session / "config.txt", b"Synthetic local configuration review")
+    private(session / "last.json", clock_checkpoint())
+    return build_scoped_packet(
+        sdk,
+        workspace=session,
+        draft_path=draft_path,
+        binding=binding,
+        cash_root=tmp_path / "0",
+        cash_capture="a" * 32,
+        t0_path=session / "orders.json",
+        activity_pdf=session / "activity.pdf",
+        portfolio_csv=session / "positions.csv",
+        owner_original=packet / "owner.txt",
+        config_original=session / "config.txt",
+        destination=session / "packet",
+    )
+
+
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packet):
+@pytest.mark.parametrize("scoped", [False, True], ids=["v2", "v3"])
+def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packet, scoped, request):
+    if scoped:
+        packet = request.getfixturevalue("scoped_pty_packet")
     base, pins, source, _ = legacy
     order, peers = synthetic_transport
     (display,) = pty_session(lambda: enroll_cli(cli, source, pins, packet), [(ENROLL, None)])
     manifest = json.loads((packet / "receipt.json").read_bytes())
-    assert json.dumps(manifest, sort_keys=True, indent=2) in display
+    shown = json.loads(
+        display.split("Cutoff evidence and originals\n")[1].split("\nOwner decision")[0]
+    )
+    assert (shown["receipt"] if scoped else shown) == manifest
     assert "UNVERIFIED" in display and source in display
     with op._open_operational(sdk, source) as book:
         opening = book.state["retained"]
+        assert not book.state["pilot_consumed"]
+        assert book.header["pilot"].get("review_policy") == (
+            op.POLICY_SCOPED_OWNER if scoped else None
+        )
 
     def first_order():
         with redirect_stdout(io.StringIO()) as out:
-            assert order(Side.BUY, 350, cli=cli) == 0
+            assert order(Side.BUY, 350, cli=cli, receipt=packet) == 0
         public = json.loads(out.getvalue())
         assert public["owner_review"]["status"] == "OWNER_REVIEWED"
         assert public["order_decision"] == "OWNER_APPROVED"
@@ -479,18 +571,23 @@ def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packe
         assert len(peers) == len(peers[0].order_writes) == 1
 
     connection, approval = pty_session(first_order, [(CONNECT, None), (APPROVE, None)])
+    expected_custody = op.SCOPED_CUSTODY if scoped else op.CUSTODY
+    for prompt in (display, connection, approval):
+        assert all(statement in prompt for statement in expected_custody)
+        assert (op.SCOPED_RESIDUAL in prompt) == scoped
     receipt_hash = sha((packet / "receipt.json").read_bytes())
     assert receipt_hash in connection and receipt_hash in approval
     assert "order_payload_hex" in approval and "native_summary" in approval
     with op._open_operational(sdk, source) as book:
         (archive,) = book.state["history"]
+        assert book.state["pilot_consumed"] and not archive["functional_signoff"]
         assert (archive["side"], archive["phase"]) == ("buy", "ARCHIVED")
         assert book.state["retained"] == opening + D(105)
         assert book.header["historical_holds"]["successor_sell_shares"] == 1
 
     def restart():
         with pytest.raises(ValueError):
-            order(Side.BUY, 351, cli=cli)
+            order(Side.BUY, 351, cli=cli, receipt=packet)
         assert len(peers) == 1 and peers[0].endpoint is None and not peers[0].order_writes
 
     pty_session(restart, [])
