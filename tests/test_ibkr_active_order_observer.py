@@ -2,6 +2,8 @@
 
 import importlib
 import importlib.util
+import json
+import os
 import socket
 from contextlib import nullcontext
 from pathlib import Path
@@ -119,6 +121,8 @@ def test_disabled(capsys, monkeypatch):
     assert '"transport": "DISABLED"' in capsys.readouterr().out
     with pytest.raises(ValueError):
         cli.main(["--observe-once", "--client-id", "19"])
+    with pytest.raises(ValueError, match="observer_disabled"):
+        cli.main(["--save-private-original", "session.json"])
 
 
 def test_exact_empty(rig):
@@ -1107,6 +1111,135 @@ def test_foreground_entry_with_fake_io(rig, monkeypatch, capsys, outcome):
             assert rig.peer.closed and not capsys.readouterr().out
         else:
             assert rig.peer.endpoint is None
+
+
+@pytest.fixture
+def private_cli(rig, monkeypatch, tmp_path):
+    cli = launcher()
+    root = tmp_path.resolve() / "separate-sources"
+    pin = cli.source_digest(cli.ROOT)
+    monkeypatch.setattr(cli, "_original_root", lambda: root)
+    monkeypatch.setattr(cli, "stage_sdk", lambda _: nullcontext(rig.sdk))
+    monkeypatch.setattr(cli._ProbeActivation, "open_socket", lambda act: rig.peer)
+
+    class Terminal:
+        def read(self, prompt, **kwargs):
+            if prompt.startswith("Enter "):
+                return ACCOUNT
+            assert f"Retain the private raw broker wire at {root}/" in prompt
+            return prompt.split("Type ")[1].strip()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "OperatorTerminal", Terminal)
+
+    def run(name="session.json"):
+        return cli.main(
+            [
+                "--observe-once",
+                "--approved-source-sha256",
+                pin,
+                "--client-id",
+                "19",
+                "--save-private-original",
+                name,
+            ]
+        )
+
+    return SimpleNamespace(cli=cli, run=run, root=root, pin=pin)
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_private_original_keeps_wire_and_public_scope(private_cli, rig, capsys, count):
+    if count:
+        rig.body = status() + order() + rig.end
+    assert private_cli.run() == 0
+    out, err = capsys.readouterr()
+    public = json.loads(out)
+    assert ACCOUNT not in out and "session.json" not in out and not err
+    assert set(public) == {
+        "OBSERVED_ACTIVE_ORDERS",
+        "ACCOUNT_WIDE_ORDER_COVERAGE",
+        "coverage_limits",
+    }
+    root = private_cli.root
+    path = root / "session.json"
+    assert os.listdir(root) == [path.name] and root.stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o600 and path.stat().st_nlink == 1
+    captured = json.loads(path.read_bytes())
+    assert captured["schema"] == "alphaforge-t0-wire-v1"
+    assert captured["OBSERVED_ACTIVE_ORDERS"] == public["OBSERVED_ACTIVE_ORDERS"] == count
+    assert captured["ACCOUNT_WIDE_ORDER_COVERAGE"] == "UNVERIFIED"
+    assert captured["account"] == ACCOUNT and captured["client_id"] == 19
+    assert captured["source_sha256"] == private_cli.pin and captured["server_version"] == 226
+    wire = captured["wire"]
+    sent = [bytes.fromhex(r["data"]) for r in wire if r["direction"] == "outbound"]
+    assert sent == [
+        ao.HELLO,
+        FakeSocket.framed(bytes.fromhex("0000010f0813")),
+        FakeSocket.framed(bytes.fromhex("000000d8")),
+    ]
+    received = b"".join(bytes.fromhex(r["data"]) for r in wire if r["direction"] == "inbound")
+    assert received.endswith(rig.boot + rig.body)
+    assert captured["query_completed_at"] == wire[captured["query_end_record"] - 1]["acquired_utc"]
+    assert captured["query_write_record"] < captured["query_end_record"] and rig.peer.closed
+
+
+@pytest.mark.parametrize("fault", ["account", "cleanup", "lease", "stop", "write"])
+def test_private_original_refuses_incomplete_capture(private_cli, rig, monkeypatch, capsys, fault):
+    if fault == "account":
+        rig.boot = account("DU999")
+    elif fault == "cleanup":
+        monkeypatch.setattr(ao._Callbacks, "connectionClosed", lambda self: None)
+    elif fault == "lease":
+        close = runtime_lease.LocalClientLease.close
+
+        def fail_close(lease):
+            close(lease)
+            raise ValueError("synthetic lease cleanup failure")
+
+        monkeypatch.setattr(runtime_lease.LocalClientLease, "close", fail_close)
+    elif fault == "stop":
+
+        def fail_terminal_close(self):
+            raise KeyboardInterrupt()
+
+        monkeypatch.setattr(private_cli.cli.OperatorTerminal, "close", fail_terminal_close)
+    else:
+
+        def fail_dump(original, stream, **_):
+            stream.write("incomplete")
+            raise OSError("synthetic write failure")
+
+        monkeypatch.setattr(private_cli.cli.json, "dump", fail_dump)
+    with pytest.raises((ValueError, KeyboardInterrupt, OSError)):
+        private_cli.run()
+    assert not capsys.readouterr().out
+    assert not private_cli.root.exists() or not list(private_cli.root.iterdir())
+
+
+@pytest.mark.parametrize("fault", ["existing", "name", "symlink", "permissions"])
+def test_private_original_refuses_unsafe_destination(private_cli, rig, tmp_path, capsys, fault):
+    root = private_cli.root
+    name = "session.json"
+    if fault == "existing":
+        root.mkdir(mode=0o700)
+        (root / name).write_bytes(b"preserved")
+    elif fault == "name":
+        name = "../session.json"
+    elif fault == "symlink":
+        root.symlink_to(tmp_path, target_is_directory=True)
+    else:
+        root.mkdir(mode=0o700)
+        root.chmod(0o755)
+    with pytest.raises(ValueError):
+        private_cli.run(name)
+    assert not capsys.readouterr().out
+    if fault == "existing":
+        assert (root / name).read_bytes() == b"preserved"
+    else:
+        assert not (root / name).exists()
 
 
 @pytest.mark.parametrize(

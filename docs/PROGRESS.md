@@ -12236,3 +12236,30 @@ The Owner still needs a fresh private cutoff and separate real-operation
 authorizations. The historical SELL conflict and reservations remain in force.
 The [Owner procedure](IBKR_PAPER_OPERATIONAL_V11.md#owner-procedure) covers
 the first cutoff through independent broker reconciliation.
+
+### December 1, 2026 — Scoped cutoff preparation
+
+Offline replay of a completed real Account Summary capture recovered the
+bound account and both exact USD values, `AvailableFunds` and `TotalCashValue`.
+A separate real positions acquisition had a complete empty stream through
+`positionEnd`. Two Account Updates attempts ended `NOT_COMPLETED`; partial
+replay cannot establish a completed snapshot. These acquisitions cover
+different times.
+
+The review tool's `--review-bindings` mode accepts `--cash-capture ID` to
+derive those values, acquisition times and hashes directly from private
+evidence. The T0 observer adds an opt-in `--save-private-original` for a
+separately authorized observation. The private record preserves the request
+scope and broker evidence separately from Owner statements.
+
+In historical Audit Trail PDFs, `ExecutionReport` messages with
+`ExecTransType=New` and `ExecType=Filled` matched the account, execution ID
+and order reference on independent Flex confirmations. Other messages with
+`ExecTransType=Status` and `ExecType=Filled` repeated an earlier filled
+status. Counting every occurrence of `Filled` would overstate executions.
+
+Missing for the scoped design is a real daily activity export that can be
+read with its selected account or supervised session, day and event scope,
+including an interpretable quiet interval. The December 1 cutoff remains
+NO-GO. This work authorized no new broker session, enrollment or order.
+See the [scoped observation decision](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md#december-1-scoped-observation-decision).

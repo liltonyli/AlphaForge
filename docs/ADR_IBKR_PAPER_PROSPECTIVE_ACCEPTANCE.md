@@ -10,6 +10,35 @@ independent code safety audit remain required. Use the
 [current runbook](IBKR_PAPER_OPERATIONAL_V11.md#owner-procedure) for the
 operational procedure. No real cutoff or order was approved by this decision.
 
+## December 1 scoped observation decision
+
+The Owner authorized a narrower contract for this one Paper BUY. The December 1
+observation took 3 minutes 16 seconds and ended NO-GO. The current v2 reader
+continues to enforce its existing admission rules while the scoped design
+awaits an end-to-end demonstration with real input.
+
+| Source | Claim under the proposed contract |
+| --- | --- |
+| Broker responses | Bind the actual Paper account, request, filters, completion and raw evidence to the observed orders, executions, positions and exact USD funds. Record local acquisition times separately from any broker event time and zone. Account-wide coverage stays `UNVERIFIED`. |
+| Local sources and Owner | Keep local evidence for untransmitted instructions and configuration alongside the Owner's `OWNER_ATTESTED` findings and continuous exclusive control. Record the actual channels checked, gaps and activity observed. Preserve each original and its provenance. |
+| Execution session | Reacquire the native account, orders, positions, funds and quote. At the physical write, check freshness, the exact funds match and the data received on that connection. An external or previously conditional order can act between observations or outside this connection's scope, even while the Owner has sole control of the terminal. Review that exposure explicitly before any enrollment. |
+
+Unknown activity, a conflicting observation or loss of custody freezes the
+trial. The historical SELL conflict and every cash, fee and share reserve
+carry forward. Account identity, client lease, Risk, Kill Switch, idempotency,
+the durable pre-connection lifetime claim, exact-order approval and independent
+broker reconciliation remain required.
+
+The open item is a native daily activity original with an identifiable account
+or supervised session, selected day, actual scope and interpretable event
+times. It must distinguish an empty result within that scope from an
+unreadable or incomplete export. A later export can demonstrate the format
+and the events it contains. Its creation time cannot date an earlier
+observation. Keep the scoped admission path frozen until this extraction works
+on real input and the implementation passes independent review.
+
+## Original proposal after PR #99
+
 **Disposition.** Propose one functional acceptance trial on the existing personal Paper account. The trial would evaluate one exact order from approval through independent reconciliation. Enrollment, execution and final real acceptance are **NO-GO** on the assessed release, `f87fb6c`. The Owner has ended outreach for account-wide order proof. A support letter and reconstruction of every working order before the new cutoff are unnecessary for this prospective claim.
 
 ## What the evidence can establish
