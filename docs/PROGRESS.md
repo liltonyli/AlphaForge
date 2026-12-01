@@ -12263,3 +12263,20 @@ read with its selected account or supervised session, day and event scope,
 including an interpretable quiet interval. The December 1 cutoff remains
 NO-GO. This work authorized no new broker session, enrollment or order.
 See the [scoped observation decision](ADR_IBKR_PAPER_PROSPECTIVE_ACCEPTANCE.md#december-1-scoped-observation-decision).
+
+### December 1, 2026 — Scoped Owner review sources
+
+The original supervised cutoff ended NO-GO. Subsequent private exports
+established that the quiet-day Expanded Audit Trail has readable FIX status
+messages and the native Account Window CSV distinguishes an empty security
+table from separate cash rows. Neither file supplies a broker watermark or an
+authenticated account selection. Both were saved after the original cutoff.
+
+The scoped packet builder reuses the retained draft, six-channel inventory,
+history and exact terms, preserves each original, and replays Account Summary
+and T0 native messages. Owner statements enter the existing foreground review.
+The scoped grade stays UNVERIFIED. An in-window activity message, ambiguous
+source, open order, position or conflicting balance stops admission. The same
+operational register, preconnection claim and risk checks apply. The outstanding
+source demonstration is a real read-only T0 query that retains the original wire
+for replay. No real trial or enrollment has been authorized.

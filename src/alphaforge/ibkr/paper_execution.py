@@ -496,7 +496,6 @@ class _PaperBoundary(_RegisteredBoundary):
 
 def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
     from alphaforge.ibkr.paper_operational import (
-        CUSTODY,
         _cutoff_review,
         _OperationalRegister,
         require_cutoff_packet,
@@ -548,7 +547,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     (
                         "Paper Functional Acceptance only. I verified the personal Paper TWS "
                         "login, exact account, client, port 7497 and approved API write access.",
-                        *CUSTODY,
+                        *book.header["custody"],
                         *PREMISES[1:],
                     )
                     if operational

@@ -57,7 +57,14 @@ def run(sdk, request, tmp_path, monkeypatch):
     fake_type = request.getfixturevalue("readiness_fake_socket")
     attempts = []
 
-    def perform(mode="complete", mutate=None, *, account_updates=False, updates_reply=None):
+    def perform(
+        mode="complete",
+        mutate=None,
+        *,
+        account_updates=False,
+        updates_reply=None,
+        deployment_sha256="b" * 64,
+    ):
         directory = tmp_path / str(len(attempts))
         directory.mkdir(mode=0o700)
         evidence = PrivateEvidence(directory, "a" * 32)
@@ -217,7 +224,7 @@ def run(sdk, request, tmp_path, monkeypatch):
                 evidence=evidence,
                 terminal=terminal,
                 source_sha256="a" * 64,
-                deployment_sha256="b" * 64,
+                deployment_sha256=deployment_sha256,
                 source_check=check_source,
             )
             saved = json.loads((directory / ("a" * 32) / "result.json").read_text())

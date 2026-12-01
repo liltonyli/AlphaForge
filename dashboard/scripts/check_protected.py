@@ -192,6 +192,45 @@ SCOPED_INPUTS_FILES = {
         "3c8d8571382608b52ce053e70c97399bbab9d394a28cabef20d2fa3dc7b4dda4",
     ),
 }
+SCOPED_OWNER_BASE = "17b39cbdde7e004d9597c6e67ad20b46105897c1"
+SCOPED_OWNER_FILES = {
+    "src/alphaforge/ibkr/paper_cutoff_activity.py": (
+        "100644",
+        "13d4952ae47acb315003780e9e84fb51a062dd3fd29e60de9f4c9b3ff64740fa",
+    ),
+    "src/alphaforge/ibkr/paper_cutoff_orders.py": (
+        "100644",
+        "55f603653c02f16e623b0e1409d705404254b76a8283b0bbfea2491a6c76b776",
+    ),
+    "src/alphaforge/ibkr/paper_cutoff_positions.py": (
+        "100644",
+        "5b71251ee3762ba6bfd7c4b5354dc92f442a7e7e1d955517875026ebbb3d9ca5",
+    ),
+    "src/alphaforge/ibkr/paper_execution.py": (
+        "100644",
+        "234648a05749f0fb0c68b8990d092fb02ce4ca180ab55a127b773de7746adca1",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "79425c495cfed81896a5f573b53e943aa30a5dcebfbcfccb3c5b141541aad4e6",
+    ),
+    "src/alphaforge/ibkr/paper_pilot_evidence.py": (
+        "100644",
+        "56cefb75e5bb3d8150ebf9a4464695060997d30142c9ea35a17c76bd0eb46efb",
+    ),
+    "src/alphaforge/ibkr/paper_scoped_packet.py": (
+        "100644",
+        "2da421793e4eeaa1cbb58742045ddafdae99a0389459483f3882babe62c390c2",
+    ),
+    "tools/ibkr_paper_pilot_review.py": (
+        "100644",
+        "0cb4d9aa49654404adaa491482e838710b078efe858ab73ed92ccb4e89daca47",
+    ),
+    "tools/verify_ibkr_account_updates.py": (
+        "100644",
+        "ba2d3f8681760a4fb53381efea0a516bab7ecd0565be2d3bd453ae288522fed7",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -660,11 +699,26 @@ def main() -> None:
     previous = revision_inventory(
         ROOT, previous, OWNER_REVIEW_FILES, historical_commit=SCOPED_INPUTS_BASE
     )
-    current = revision_inventory(
+    git(ROOT, "merge-base", "--is-ancestor", SCOPED_OWNER_BASE, "HEAD")
+    previous = revision_inventory(
         ROOT,
         previous,
         SCOPED_INPUTS_FILES,
         additions=frozenset({"src/alphaforge/ibkr/paper_cutoff_account.py"}),
+        historical_commit=SCOPED_OWNER_BASE,
+    )
+    current = revision_inventory(
+        ROOT,
+        previous,
+        SCOPED_OWNER_FILES,
+        additions=frozenset(
+            {
+                "src/alphaforge/ibkr/paper_cutoff_activity.py",
+                "src/alphaforge/ibkr/paper_cutoff_orders.py",
+                "src/alphaforge/ibkr/paper_cutoff_positions.py",
+                "src/alphaforge/ibkr/paper_scoped_packet.py",
+            }
+        ),
     )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
