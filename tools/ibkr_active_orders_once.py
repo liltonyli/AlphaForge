@@ -2,6 +2,9 @@
 
 import argparse
 import json
+import os
+import pwd
+import re
 import signal
 import sys
 from contextlib import closing, contextmanager
@@ -12,7 +15,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from alphaforge.ibkr.activation_io import OperatorTerminal  # noqa: E402
+from alphaforge.ibkr.activation_io import OperatorTerminal, _private_directory  # noqa: E402
 from alphaforge.ibkr.active_order_observer import (  # noqa: E402
     ObserverRefusal,
     ObserverScope,
@@ -82,20 +85,75 @@ def _foreground():
     stop.check()
 
 
+def _original_root():
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    return home / "Library/Application Support/AlphaForgePaperT0Sources"
+
+
+def _publish_original(root, name, original):
+    require(root.resolve() == root, "observer_output_path")
+    root.mkdir(mode=0o700, exist_ok=True)
+    directory = _private_directory(root)
+    pending = ".pending-" + uuid4().hex
+    try:
+        fd = os.open(
+            pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(original, stream, sort_keys=True, separators=(",", ":"))
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            # An existing file, including a link, must never be replaced.
+            os.link(pending, name, src_dir_fd=directory, dst_dir_fd=directory)
+        except BaseException:
+            os.unlink(pending, dir_fd=directory)
+            raise
+        try:
+            os.unlink(pending, dir_fd=directory)
+            os.fsync(directory)
+        except BaseException:
+            os.unlink(name, dir_fd=directory)
+            raise
+    finally:
+        os.close(directory)
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--observe-once", action="store_true")
     parser.add_argument("--approved-source-sha256")
     parser.add_argument("--client-id", type=int)
+    parser.add_argument(
+        "--save-private-original",
+        metavar="BASENAME.json",
+        help="retain the native wire in the separate private AlphaForgePaperT0Sources directory",
+    )
     args = parser.parse_args(argv)
     source = source_digest(ROOT)
     if not args.observe_once:
-        require(args.approved_source_sha256 is None and args.client_id is None, "observer_disabled")
+        require(
+            args.approved_source_sha256 is None
+            and args.client_id is None
+            and args.save_private_original is None,
+            "observer_disabled",
+        )
         print(json.dumps({"transport": "DISABLED", "source_sha256": source}))
         return 0
     require(source == args.approved_source_sha256, "observer_unapproved_source")
     from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
 
+    name = args.save_private_original
+    original = None
+    if name is not None:
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}\.json", name), "observer_output_name")
+        root = _original_root()
+        require(root.resolve() == root and not os.path.lexists(root / name), "observer_output_path")
+        if root.exists():
+            os.close(_private_directory(root))
+        original = {}
     with (
         _foreground() as stop,
         stage_sdk(default_sdk_source()) as sdk,
@@ -106,13 +164,18 @@ def main(argv=None):
             tty, "Enter the separately authorized Paper TWS account: ", deadline_ns=expiry
         )
         scope = ObserverScope(account, args.client_id)
-        phrase = "OBSERVE ONCE " + digest([uuid4().hex, account, scope.client_id, source])
+        terms = [uuid4().hex, account, scope.client_id, source]
+        retention = ""
+        if name is not None:
+            terms.append(str(root / name))
+            retention = f"Retain the private raw broker wire at {root / name}. "
+        phrase = "OBSERVE ONCE " + digest(terms)
         answer = stop.read(
             tty,
             f"Confirm Owner authorized one observation for {account} on Paper TWS 127.0.0.1:7497, "
             f"client {scope.client_id}. Verify the Paper login, endpoint and unused client ID. "
             f"The observer enforces its own write restrictions. Reviewed source {source}. "
-            f"Type {phrase}\n",
+            f"{retention}Type {phrase}\n",
             deadline_ns=expiry,
         )
         require(answer == phrase, "observer_consent_denied")
@@ -122,7 +185,12 @@ def main(argv=None):
             stop.check()
             require(monotonic_ns() < expiry, "observer_consent_expired")
 
-        result = _observe(scope, sdk, _ProbeActivation(check), check_stop=stop.check)
+        result = _observe(
+            scope, sdk, _ProbeActivation(check), check_stop=stop.check, private_original=original
+        )
+    if original is not None:
+        original["source_sha256"] = source
+        _publish_original(root, name, original)
     print(json.dumps(result))
     return 0
 

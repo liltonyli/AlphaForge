@@ -169,6 +169,29 @@ OWNER_REVIEW_FILES = {
         "44b7b4c11496237073afb540e89924f4679e5cdce9a44df37b5cbbf3cbb3672e",
     ),
 }
+SCOPED_INPUTS_BASE = "98d87815b17f222339e0df3458f9f6da8678470a"
+SCOPED_INPUTS_FILES = {
+    "src/alphaforge/ibkr/active_order_observer.py": (
+        "100644",
+        "51630b5e4f5f3ef0a673f94b0c19bce4efbf2f8d449804d3f146692e918eca3d",
+    ),
+    "src/alphaforge/ibkr/paper_cutoff_account.py": (
+        "100644",
+        "624e9c9be2cab0ce8319aa6d6d63ff1bb2a9d065e591c6b4f9d1827d0c41f60b",
+    ),
+    "tools/ibkr_active_orders_once.py": (
+        "100644",
+        "81035e77ecbd2d75d787ec91e6bf95f1a2f4e418e8542d9cf6bb3bc2278c6f45",
+    ),
+    "tools/ibkr_paper_pilot_review.py": (
+        "100644",
+        "50bc06459bcfd66648548b2d3eb1aa57adae3e44c53b9e6947a9603ee76f9714",
+    ),
+    "tools/verify_ibkr_account_updates.py": (
+        "100644",
+        "3c8d8571382608b52ce053e70c97399bbab9d394a28cabef20d2fa3dc7b4dda4",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -633,7 +656,16 @@ def main() -> None:
         ),
         historical_commit=OWNER_REVIEW_BASE,
     )
-    current = revision_inventory(ROOT, previous, OWNER_REVIEW_FILES)
+    git(ROOT, "merge-base", "--is-ancestor", SCOPED_INPUTS_BASE, "HEAD")
+    previous = revision_inventory(
+        ROOT, previous, OWNER_REVIEW_FILES, historical_commit=SCOPED_INPUTS_BASE
+    )
+    current = revision_inventory(
+        ROOT,
+        previous,
+        SCOPED_INPUTS_FILES,
+        additions=frozenset({"src/alphaforge/ibkr/paper_cutoff_account.py"}),
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

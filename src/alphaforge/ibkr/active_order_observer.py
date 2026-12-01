@@ -3,7 +3,7 @@
 import inspect
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from time import monotonic_ns, sleep
 
@@ -12,6 +12,7 @@ from alphaforge.ibkr.bootstrap import PAIRS, ProtobufEvidence, bootstrap_fields,
 from alphaforge.ibkr.live_quote_probe import Endpoint
 from alphaforge.ibkr.observations import ObservationError, integer, number, require
 from alphaforge.ibkr.runtime_lease import LocalClientLease
+from alphaforge.ibkr.sdk_source import SOURCE_HASH
 from alphaforge.ibkr.wire import SDKBindings, _bound, _WireBoundary
 from alphaforge.ibkr.wire_transport import FramedConnection, Packet
 
@@ -612,6 +613,7 @@ def _observe(
     *,
     timeout_ns=5_000_000_000,
     check_stop: Callable[[], None] = lambda: None,
+    private_original: dict | None = None,
 ):
     """Internal one-shot. Only the foreground launcher supplies a real activation."""
     require(type(scope) is ObserverScope and scope.endpoint == Endpoint(), "observer_scope")
@@ -715,8 +717,30 @@ def _observe(
         raise events.first_refusal from None
     if runtime_error is not None:
         raise runtime_error
-    return {
+    result = {
         "OBSERVED_ACTIVE_ORDERS": len(events.orders),
         "ACCOUNT_WIDE_ORDER_COVERAGE": "UNVERIFIED",
         "coverage_limits": LIMITATIONS,
     }
+    if private_original is not None:
+        records = b.trace.records
+        query_write = b.connection.writes[QUERY]
+        end_record = events.last_packet.last_record
+        private_original.update(
+            schema="alphaforge-t0-wire-v1",
+            provider="IBKR Paper TWS",
+            account=scope.account,
+            client_id=scope.client_id,
+            sdk_source_sha256=SOURCE_HASH,
+            server_version=b.negotiated_version,
+            query=QUERY,
+            clock="LOCAL_UTC_AND_MONOTONIC_NS",
+            query_started_at=records[query_write.begin_record - 1].acquired_utc,
+            query_completed_at=records[end_record - 1].acquired_utc,
+            query_write_record=query_write.completed_record,
+            query_end_record=end_record,
+            OBSERVED_ACTIVE_ORDERS=result["OBSERVED_ACTIVE_ORDERS"],
+            ACCOUNT_WIDE_ORDER_COVERAGE=result["ACCOUNT_WIDE_ORDER_COVERAGE"],
+            wire=[asdict(record) | {"data": record.data.hex()} for record in records],
+        )
+    return result

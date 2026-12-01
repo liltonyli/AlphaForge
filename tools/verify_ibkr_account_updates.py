@@ -44,6 +44,7 @@ def main() -> int:
                     "no:cacheprovider",
                     str(root / "tests/test_ibkr_account_updates_diagnostics.py"),
                     str(root / "tests/test_ibkr_cash_readonly_wire.py"),
+                    str(root / "tests/test_ibkr_paper_cutoff_account.py"),
                     str(root / "tests/test_ibkr_cash_diagnostics.py"),
                     str(root / "tests/test_ibkr_cash_readonly.py"),
                     str(root / "tests/test_ibkr_wire.py"),
