@@ -161,9 +161,12 @@ def test_truncated_or_non_pdf_rejected_before_launch(value):
         activity._pages(value)
 
 
-def synthetic_pdf(lines):
+def synthetic_pdf(lines, *, created_at=None):
     """Small text-layer PDF with a single synthetic page independent of PDF software."""
     text = "BT /F1 11 Tf 13 TL 35 740 Td " + " T* ".join(f"({line}) Tj" for line in lines) + " ET"
+    stamp = (
+        created_at.astimezone(UTC).strftime("/CreationDate (D:%Y%m%d%H%M%SZ)") if created_at else ""
+    )
     objs = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -171,7 +174,7 @@ def synthetic_pdf(lines):
         "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         f"<< /Length {len(text)} >>\nstream\n{text}\nendstream",
-        "<< /Title (Audit Trail) >>",
+        f"<< /Title (Audit Trail) {stamp} >>",
     ]
     out = bytearray(b"%PDF-1.4\n")
     offsets = [0]
@@ -199,3 +202,126 @@ def test_system_pdfkit_reads_private_bytes_without_tws():
     )
     assert r.total_messages == r.status_reports == r.window_other_activity == 1
     assert r.total_new_executions == 0
+
+
+OLD = record(SendingTime="20260107-17:31:00", TransactTime="20260107-17:31:00")
+QUIET = record(SendingTime=BEFORE, TransactTime=BEFORE)
+
+
+def paired(monkeypatch, baseline, after, *, before_print=None, after_print=None, **options):
+    saved_before = START - timedelta(seconds=2)
+    saved_after = END - timedelta(seconds=1)
+    extracts = {
+        b"before": (baseline, before_print or saved_before.replace(microsecond=0)),
+        b"after": (after, after_print or saved_after.replace(microsecond=0)),
+    }
+    monkeypatch.setattr(activity, "_extract_pdf", extracts.__getitem__)
+    return activity.read_paired_cutoff_activity(
+        b"before",
+        b"after",
+        **(
+            dict(
+                account=ACCOUNT,
+                selected_day=DAY,
+                window_start=START,
+                window_end=END,
+                baseline_saved_at=saved_before,
+                activity_saved_at=saved_after,
+            )
+            | options
+        ),
+    )
+
+
+def test_paired_reports_compare_whole_messages_with_multiplicity(monkeypatch):
+    baseline = [OLD + "\n" + QUIET, OLD]
+    after = [QUIET, OLD, OLD]
+    accepted = paired(monkeypatch, baseline, after)
+    assert accepted.total_messages == accepted.status_reports == 3
+    assert accepted.window_messages == 0
+    assert accepted.first_event_at.date() < DAY
+    assert accepted.baseline_generated_at < START < accepted.activity_generated_at
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "reason"),
+    [
+        ([OLD], [OLD, OLD], "cutoff_activity_records_added"),
+        ([OLD, OLD], [OLD], "cutoff_activity_records_missing"),
+        ([OLD], [OLD.replace("Side Buy", "Side Sell")], "cutoff_activity_records_changed"),
+        (
+            [OLD + "\nSecondaryOrderID A\n-1@1.0(2)"],
+            [OLD + "\nSecondaryOrderID A\n-1@1.0(3)"],
+            "cutoff_activity_records_changed",
+        ),
+        ([OLD], [OLD, record()], "cutoff_activity_in_window"),
+        (
+            [OLD],
+            [OLD, record(SendingTime=START.strftime("%Y%m%d-%H:%M:%S"), TransactTime=BEFORE)],
+            "cutoff_activity_in_window",
+        ),
+        ([OLD], [OLD + "\nOrderReceiptTime " + AT + "Z"], "cutoff_activity_in_window"),
+        ([OLD], [OLD + "\nOrderReceiptTime " + AT], "cutoff_activity_receive_time_unverified"),
+        (
+            [OLD],
+            [OLD.replace("TransactTime 20260107", "TransactTime 20260109")],
+            "cutoff_activity_time_order",
+        ),
+        ([OLD], [OLD.replace("20260107", "20260109")], "cutoff_activity_after_generation"),
+        ([OLD], [OLD.replace("20260107-17:31:00", LATER)], "cutoff_activity_after_generation"),
+        (
+            [OLD],
+            [filled(SendingTime="20260107-17:31:00", TransactTime="20260107-17:31:00")],
+            "cutoff_activity_cross_day_nonstatus",
+        ),
+        (
+            [OLD],
+            [record().replace("OrderID *", "OrderID *\nPrivateId 101")],
+            "cutoff_activity_field",
+        ),
+        ([OLD], [filled(Account="DU999")], "cutoff_activity_foreign_account"),
+    ],
+)
+def test_paired_refusals(monkeypatch, before, after, reason):
+    with pytest.raises(ValueError, match="^" + reason + "$"):
+        paired(monkeypatch, before, after)
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"before_print": START - timedelta(days=1)}, "cutoff_activity_snapshot_day"),
+        ({"selected_day": DAY - timedelta(days=1)}, "cutoff_activity_scope"),
+        ({"baseline_saved_at": START}, "cutoff_activity_snapshot_order"),
+        ({"before_print": START}, "cutoff_activity_snapshot_order"),
+        ({"after_print": START.replace(microsecond=0)}, "cutoff_activity_snapshot_order"),
+        ({"activity_saved_at": END + timedelta(seconds=1)}, "cutoff_activity_snapshot_order"),
+    ],
+)
+def test_paired_scope_and_print_order(monkeypatch, options, reason):
+    with pytest.raises(ValueError, match="^" + reason + "$"):
+        paired(monkeypatch, [OLD], [OLD], **options)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="deployment uses macOS PDFKit")
+def test_native_print_generation_and_missing_date():
+    before = START - timedelta(seconds=5)
+    after = END - timedelta(seconds=1)
+    raw = synthetic_pdf(OLD.splitlines(), created_at=after)
+    result = activity.read_paired_cutoff_activity(
+        synthetic_pdf(OLD.splitlines(), created_at=before),
+        raw,
+        account=ACCOUNT,
+        selected_day=DAY,
+        window_start=START,
+        window_end=END,
+        baseline_saved_at=before,
+        activity_saved_at=after,
+    )
+    assert (
+        result.activity_generated_at
+        == activity.read_activity_generation(raw)
+        == after.replace(microsecond=0)
+    )
+    with pytest.raises(ValueError, match="cutoff_activity_generation_missing"):
+        activity.read_activity_generation(synthetic_pdf(OLD.splitlines()))

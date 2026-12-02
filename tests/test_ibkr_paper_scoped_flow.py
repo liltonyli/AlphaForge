@@ -5,11 +5,14 @@ import json
 import os
 import runpy
 import stat
+import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from time import sleep
+from zoneinfo import ZoneInfo
 
 import pytest
 from test_ibkr_active_order_observer import account, frame
@@ -33,6 +36,27 @@ TOOL = ROOT / "tools/ibkr_paper_pilot_review.py"
 def private(path, data):
     path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
     path.chmod(0o600)
+
+
+def export_activity_baseline(session):
+    """Generate a synthetic native print containing a previous-day status."""
+    printed = datetime.now(UTC)
+    selected_day = printed.astimezone(ZoneInfo("America/Los_Angeles")).date()
+    previous_day = (printed - timedelta(days=1)).strftime("%Y%m%d-%H:%M:%S")
+    lines = record(SendingTime=previous_day, TransactTime=previous_day).splitlines()
+    private(session / "activity-before.pdf", synthetic_pdf(lines, created_at=printed))
+    return selected_day.isoformat(), lines
+
+
+def export_activity_after_first(session, first, lines):
+    # PDF timestamps have whole-second precision. Cross the first boundary for a distinct print.
+    earliest_print = datetime.fromisoformat(first["utc"]).replace(microsecond=0) + timedelta(
+        seconds=1
+    )
+    delay = (earliest_print - datetime.now(UTC)).total_seconds()
+    if delay > 0:
+        sleep(delay)
+    private(session / "activity.pdf", synthetic_pdf(lines, created_at=datetime.now(UTC)))
 
 
 def test_assemble_and_check_scoped_packet_through_offline_entry(
@@ -96,6 +120,23 @@ def test_assemble_and_check_scoped_packet_through_offline_entry(
     monkeypatch.setattr(paper_operational, "_base", lambda: base)
     monkeypatch.setattr(paper_operational, "_history", history_view)
     monkeypatch.setattr(paper_operational, "_deployment", lambda source: "b" * 64)
+    selected_day, lines = export_activity_baseline(session)
+    subprocess.run(
+        [
+            sys.executable,
+            "-BI",
+            str(TOOL),
+            "--activity-baseline",
+            str(session),
+            "--selected-day",
+            selected_day,
+        ],
+        check=True,
+    )
+    assert set(p.name for p in session.iterdir()) == {
+        "activity-before.pdf",
+        "activity-baseline.json",
+    }
     first = clock_checkpoint()
     private(session / "first.json", first)
     cash_deployment = digest(
@@ -112,13 +153,7 @@ def test_assemble_and_check_scoped_packet_through_offline_entry(
     rig.scope = active_order_observer.ObserverScope(ACCOUNT, 19)
     rig.boot = frame(209, "NextValidId", orderId=41) + account(ACCOUNT)
     private(t0 / "prospective.json", capture(rig))
-    event = (datetime.fromisoformat(first["utc"]) - timedelta(seconds=2)).strftime(
-        "%Y%m%d-%H:%M:%S"
-    )
-    private(
-        session / "activity.pdf",
-        synthetic_pdf(record(SendingTime=event, TransactTime=event).splitlines()),
-    )
+    export_activity_after_first(session, first, lines)
     private(session / "positions.csv", FLAT)
     private(session / "last.json", clock_checkpoint())
 
@@ -147,7 +182,7 @@ def test_assemble_and_check_scoped_packet_through_offline_entry(
         original = packet / name
         assert stat.S_IMODE(original.stat().st_mode) == 0o600
         assert hashlib.sha256(original.read_bytes()).hexdigest() == expected
-    for name in ("activity.pdf", "positions.csv"):
+    for name in ("activity-before.pdf", "activity.pdf", "positions.csv"):
         assert (packet / name).stat().st_mtime_ns == (session / name).stat().st_mtime_ns
     with pytest.raises(FileExistsError):
         prepare(sdk, pins, source, prepare_scoped=session, config_original=config)

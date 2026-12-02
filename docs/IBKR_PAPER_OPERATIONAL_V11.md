@@ -33,7 +33,7 @@ With no arguments, the isolated launcher reports DISABLED and its repository sou
 .venv/bin/python -B -I tools/ibkr_paper_operational.py
 ```
 
-### Preparing a scoped Owner review (v3)
+### Preparing a scoped Owner review with before/after evidence (v4)
 
 Before scheduling a trading session, use a separately authorized T0 observation
 to demonstrate private wire capture and offline replay on the deployed version.
@@ -45,8 +45,10 @@ the subsequent real cutoff. From the reviewed checkout, use
 Read the private result and verify the raw digest, original completion and
 limited scope. This exercise uses neither first/last nor a pilot packet.
 
-For a future authorized cutoff, use the audited checkout, interpreter and
-source fingerprint. `AF_WORK` is the private preparation directory containing
+For a future authorized cutoff, pin the launcher to the newly audited checkout,
+interpreter and matching source fingerprint. Previously issued trial launchers
+point to their original checkout and private trial directory. `AF_WORK` is the private
+preparation directory containing
 the existing `pins.json`, `receipt.edit.json` and `owner-attestation.txt`.
 `AF_CONFIG` points to the existing private local configuration review.
 `AF_PY` is the reviewed interpreter, `AF_SRC` the reviewed checkout and
@@ -62,46 +64,85 @@ pilot ID, terms, channel inventory, pins and completed December 1 packet.
    separately authorized query. Reserve one new 0700 session directory under
    `AF_WORK` with a short, unique basename using `mktemp -d`. Save all new
    files directly there. Keep auto-sync and shared folders out of this path.
-2. After read-only collection is authorized, record `first.json`. Run the two
+2. Before `first`, re-open the Expanded Audit Trail, personally check the
+   selected weekday in TWS, and set its actual local calendar date as
+   `AF_REPORT_DAY` in ISO form (YYYY-MM-DD). Keep the same Paper login, account,
+   date, report scope and filters through both prints. Print **all pages** to
+   PDF as `activity-before.pdf` directly into the fresh session directory. Run
+   the offline baseline command below immediately. It binds the exact prior PDF
+   and the selected date to a private clocked manifest. It checks the PDF print
+   time, file save time and local date. Keep both files in place.
+3. After read-only collection is authorized, record `first.json`. Run the two
    read-only tools individually with their own foreground TTY consents.
    The cash tool uses its default Account Summary profile. Its result
    must be complete. Confirm the T0 observation completed and the private
    original was saved. An anomaly or interrupted acquisition stops collection.
-3. In TWS refresh **Account Window → File → Export Portfolio** and export
-   to `positions.csv`. Open the current local day's **Expanded Audit Trail**
-   and save all pages through Print to PDF as `activity.pdf`. Verify the
-   current login, account selection, filters, day, visible rows and export
+4. In TWS refresh **Account Window → File → Export Portfolio** and export
+   to `positions.csv`. Re-open a fresh **Expanded Audit Trail** with the same
+   selected date and scope. Print all pages again as `activity.pdf` directly
+   into this session directory. Verify both filenames, nonzero sizes, current
+   login, account selection, filters, day, visible rows and export
    contents on screen. Maintain control and monitor activity between these
    exports and through session close. Record `last.json` immediately afterward.
-   Local save times are checked against these checkpoints. Neither export
-   embeds an authenticated session identity or a certified through-time.
-4. Assemble the sources. The tool discovers the sole cash attempt in this
+   The PDF print times, local save times, observation clocks and the FIX
+   message times describe different events. Owner supervision binds the selected
+   TWS view and covers the gaps between observations. The snapshots provide
+   no certified Broker through-time.
+5. Assemble the sources. The tool discovers the sole cash attempt in this
    interval and replays both native queries. It copies the original bytes,
    preserves native save times, binds the same pilot and checks retained
    liabilities. It prints `UNVERIFIED` with Owner review pending. A failure
    leaves the sources available privately. Preserve the session directory.
 
 These commands show the separate steps. Set the deployment variables above
-and `AF_T0_CLIENT` before starting. Stop on each refusal. Record the final
+and `AF_T0_CLIENT` before starting. Use the same terminal for the blocks below.
+Stop on each refusal. Record the final
 clock only after both native exports. Run the observation commands only with
 the corresponding read-only authorization.
 
 ```sh
 umask 077
 AF_SESSION=$(mktemp -d "$AF_WORK/trial-XXXXXXXX")
+printf '%s\n' "$AF_SESSION"
+```
+
+Print the baseline into that directory, then run the following command using
+the date you verified in TWS.
+
+```sh
+"$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" \
+  --activity-baseline "$AF_SESSION" --selected-day "$AF_REPORT_DAY"
+```
+
+After the tool confirms the baseline was recorded, start the authorized cutoff.
+
+```sh
 (set -C; "$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --observation-clock > "$AF_SESSION/first.json")
 "$AF_PY" -BI "$AF_SRC/tools/ibkr_active_orders_once.py" --observe-once --client-id "$AF_T0_CLIENT" \
   --approved-source-sha256 "$AF_PIN" --save-private-original "${AF_SESSION##*/}.json"
 "$AF_PY" -BI "$AF_SRC/tools/ibkr_cash_readonly_once.py" --observe --approved-source-sha256 "$AF_PIN"
 ```
 
-After saving the two native exports and checking for intervening activity:
+After the post-`first` prints/exports, list both files in a second Terminal using
+the actual session path. Confirm `activity.pdf` and `positions.csv` are present
+with nonzero sizes. If TWS supplies a default name, verify the file and rename
+it in this directory while the collection is still open. Preserve both PDFs
+in full. Record `last` after checking for intervening activity.
 
 ```sh
 (set -C; "$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --observation-clock > "$AF_SESSION/last.json")
 "$AF_PY" -BI "$AF_SRC/tools/ibkr_paper_pilot_review.py" --review-bindings "$AF_WORK/pins.json" \
   --approved-source-sha256 "$AF_PIN" --config-original "$AF_CONFIG" --prepare-scoped "$AF_SESSION"
 ```
+
+The reader compares complete visible records and their occurrence counts.
+An added, missing or changed record, including an extra identical status,
+stops the cutoff. A supported prior-day status can be explained by a matching
+pre-window observation. FIX timestamps within the window, unknown events and
+invalid time ordering still stop review. The CLI reports a controlled reason
+code on refusal. Preserve the directory and its originals for diagnosis.
+An old packet with only the later PDF supplies no baseline evidence and
+cannot be promoted to v4.
 
 Any open order, nonempty security table, activity in the window, unparseable
 source, identity or cash discrepancy, loss of custody or expiry freezes the

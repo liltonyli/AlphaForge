@@ -34,7 +34,12 @@ from alphaforge.ibkr.paper_execution_register import (
     _transition,
 )
 from alphaforge.ibkr.paper_operational_history import verify_buy, verify_sell_snapshot
-from alphaforge.ibkr.paper_pilot_evidence import POLICY, POLICY_SCOPED_OWNER
+from alphaforge.ibkr.paper_pilot_evidence import (
+    POLICY,
+    POLICY_PAIRED_OWNER,
+    POLICY_SCOPED_OWNER,
+    SCOPED_POLICIES,
+)
 from alphaforge.ibkr.paper_sell import locked_journal
 from alphaforge.ibkr.paper_sell_history import load_buy_history, read_snapshot, require_quiescent
 from alphaforge.ibkr.paper_sell_postfill import inspect_postfill
@@ -83,7 +88,13 @@ SCOPED_RESIDUAL = (
 
 def _custody(terms):
     policy = terms.get("review_policy", POLICY)
-    require(policy in (POLICY, POLICY_SCOPED_OWNER), "pilot_policy")
+    require(policy in (POLICY, *SCOPED_POLICIES), "pilot_policy")
+    if policy == POLICY_PAIRED_OWNER:
+        return SCOPED_CUSTODY + (
+            "Before first I selected and recorded the report day for this Paper login and saved "
+            "all pages of the baseline. I reopened the same selected view and saved all pages "
+            "during the collection window. The comparison covers only these two observations.",
+        )
     return SCOPED_CUSTODY if policy == POLICY_SCOPED_OWNER else CUSTODY
 
 
@@ -112,7 +123,7 @@ def _pilot_binding(base, history, deployment):
 
 def _pilot_terms(evidence):
     return dict(
-        **({"review_policy": evidence.policy} if evidence.policy == POLICY_SCOPED_OWNER else {}),
+        **({"review_policy": evidence.policy} if evidence.policy in SCOPED_POLICIES else {}),
         pilot_id=evidence.pilot_id,
         reviewed_paper_login=evidence.login,
         limit=evidence.limit,
@@ -122,7 +133,7 @@ def _pilot_terms(evidence):
 
 
 def _cutoff_review(evidence):
-    if evidence.policy == POLICY_SCOPED_OWNER:
+    if evidence.policy in SCOPED_POLICIES:
         residual = SCOPED_RESIDUAL
     elif evidence.grade == "UNVERIFIED":
         residual = (
@@ -209,6 +220,9 @@ def _read_cutoff(packet, base, history, deployment, source, *, sdk=None):
         debit <= evidence.ceiling and debit + retained <= capacity,
         "pilot_reviewed_cash_insufficient",
     )
+    # Archived v3 receipts retain their original readback rules. A prospective scoped
+    # admission or replacement must also carry the paired observations.
+    require(evidence.policy != POLICY_SCOPED_OWNER, "pilot_paired_activity_required")
     return evidence
 
 

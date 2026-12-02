@@ -5,12 +5,12 @@ import json
 import re
 import subprocess
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from alphaforge.ibkr.observations import require
+from alphaforge.ibkr.observations import ObservationError, require
 
 # The supervised selection is a local reporting day on this California Mac.
 # The FIX SendingTime and TransactTime strings in the supported exports use UTC.
@@ -64,7 +64,9 @@ function run() {
             throw Error('unreadable page');
         pages.push(page);
     }
-    return JSON.stringify(pages);
+    const stamp = doc.documentAttributes.objectForKey($.PDFDocumentCreationDateAttribute);
+    const date = ObjC.unwrap(stamp);
+    return JSON.stringify({pages, created: date instanceof Date ? date.toISOString() : null});
 }
 """
 
@@ -85,9 +87,11 @@ class CutoffActivity:
     window_other_activity: int
     first_event_at: datetime
     last_event_at: datetime
+    baseline_generated_at: datetime | None = None
+    activity_generated_at: datetime | None = None
 
 
-def _pages(raw: bytes) -> list[str]:
+def _extract_pdf(raw: bytes) -> tuple[list[str], datetime | None]:
     require(
         isinstance(raw, bytes)
         and 0 < len(raw) <= _MAX_BYTES
@@ -104,12 +108,28 @@ def _pages(raw: bytes) -> list[str]:
         env={"LC_ALL": "C"},
     )
     require(proc.returncode == 0, "cutoff_activity_pdf")
-    return json.loads(proc.stdout)
+    result = json.loads(proc.stdout)
+    created = datetime.fromisoformat(result["created"]) if result["created"] else None
+    return result["pages"], created
+
+
+def _pages(raw: bytes) -> list[str]:
+    return _extract_pdf(raw)[0]
+
+
+def read_activity_generation(raw: bytes) -> datetime:
+    """Return the local PDF print's embedded generation instant, never an activity watermark."""
+    _, created = _extract_pdf(raw)
+    require(created is not None, "cutoff_activity_generation_missing")
+    return created
 
 
 def _utc(value: str) -> datetime:
     require(re.fullmatch(r"[0-9]{8}-[0-9]{2}:[0-9]{2}:[0-9]{2}", value), "cutoff_activity_time")
-    return datetime.strptime(value, "%Y%m%d-%H:%M:%S").replace(tzinfo=UTC)
+    try:
+        return datetime.strptime(value, "%Y%m%d-%H:%M:%S").replace(tzinfo=UTC)
+    except ValueError:
+        raise ObservationError("cutoff_activity_time") from None
 
 
 def _messages(pages: list[str]):
@@ -128,6 +148,7 @@ def _messages(pages: list[str]):
         key, _, value = line.partition(" ")
         # The known HTML print layout can wrap this secondary display ID.
         if previous == "SecondaryOrderID" and re.fullmatch(r"-[0-9]+@[0-9.]+\([0-9]+\)", line):
+            fields[previous] += line
             previous = ""
             continue
         require(
@@ -219,6 +240,14 @@ def read_cutoff_activity(
     A nonempty window needs investigation, including wildcard or repeated status messages.
     Dates on the PDF container and a missing message are not scope/freshness evidence.
     """
+    _check_scope(account, selected_day, window_start, window_end)
+    activity, _ = _inspect(
+        raw, _pages(raw), account, selected_day, window_start, window_end, generated_at=None
+    )
+    return activity
+
+
+def _check_scope(account, selected_day, window_start, window_end):
     require(
         isinstance(account, str)
         and re.fullmatch(r"DUR?[0-9]{1,28}", account)
@@ -229,10 +258,22 @@ def read_cutoff_activity(
         and window_end.astimezone(_REPORT_ZONE).date() == selected_day,
         "cutoff_activity_scope",
     )
-    pages = _pages(raw)
+
+
+def _received_at(row):
+    """Vendor receipt fields have no assumed local zone. Only explicit UTC is supported."""
+    for key in ("OrderReceiptTime", "FirstExecReceiveTime", "LastRecvExecTime"):
+        if key in row:
+            value = row[key]
+            require(value.endswith("Z"), "cutoff_activity_receive_time_unverified")
+            yield _utc(value[:-1])
+
+
+def _inspect(raw, pages, account, selected_day, window_start, window_end, *, generated_at):
     # Include the entire boundary second: these FIX fields have whole-second resolution.
     start = window_start.replace(microsecond=0)
     counts, window = Counter(), Counter()
+    records = Counter()
     sent_times = []
     tagged = 0
     new_execution_ids = set()
@@ -240,10 +281,21 @@ def read_cutoff_activity(
         kind = _kind(header, row, account)
         sent = _utc(row["SendingTime"])
         transaction = _utc(row["TransactTime"]) if "TransactTime" in row else sent
-        require(
-            sent.astimezone(_REPORT_ZONE).date() == selected_day and transaction <= sent,
-            "cutoff_activity_report_date",
-        )
+        require(transaction <= sent, "cutoff_activity_time_order")
+        same_day = sent.astimezone(_REPORT_ZONE).date() == selected_day
+        times = [sent, transaction]
+        if generated_at is None:
+            require(same_day, "cutoff_activity_report_date")
+        else:
+            times.extend(_received_at(row))
+            require(max(times) <= generated_at, "cutoff_activity_after_generation")
+            require(
+                same_day or (kind == "status" and sent < start),
+                "cutoff_activity_cross_day_nonstatus",
+            )
+            # Keep every occurrence, including identical status reprints. PDF line wrapping and
+            # field display order may differ between two prints of the same logical record.
+            records[header, tuple(sorted(row.items()))] += 1
         if kind == "new_execution":
             require(row["ExecID"] not in new_execution_ids, "cutoff_activity_duplicate_execution")
             new_execution_ids.add(row["ExecID"])
@@ -251,9 +303,9 @@ def read_cutoff_activity(
         tagged += int("Account" in row)
         sent_times.append(sent)
         # Either the send or the transaction may fall inside a retrospectively selected window.
-        if start <= sent <= window_end or start <= transaction <= window_end:
+        if any(start <= at <= window_end for at in times):
             window[kind] += 1
-    return CutoffActivity(
+    activity = CutoffActivity(
         raw_sha256=hashlib.sha256(raw).hexdigest(),
         selected_day=selected_day,
         window_start=window_start,
@@ -269,3 +321,60 @@ def read_cutoff_activity(
         first_event_at=min(sent_times),
         last_event_at=max(sent_times),
     )
+    return activity, records
+
+
+def read_paired_cutoff_activity(
+    before_raw: bytes,
+    raw: bytes,
+    *,
+    account: str,
+    selected_day: date,
+    window_start: datetime,
+    window_end: datetime,
+    baseline_saved_at: datetime,
+    activity_saved_at: datetime,
+) -> CutoffActivity:
+    """Check two supervised prints of the selected view, including records with older FIX times."""
+    _check_scope(account, selected_day, window_start, window_end)
+    before_pages, before_generated = _extract_pdf(before_raw)
+    pages, generated = _extract_pdf(raw)
+    require(
+        before_generated is not None and generated is not None, "cutoff_activity_generation_missing"
+    )
+    require(
+        baseline_saved_at.utcoffset() == activity_saved_at.utcoffset() == timedelta(0)
+        and before_generated.astimezone(_REPORT_ZONE).date() == selected_day
+        and generated.astimezone(_REPORT_ZONE).date() == selected_day,
+        "cutoff_activity_snapshot_day",
+    )
+    require(
+        before_generated <= baseline_saved_at < window_start
+        and window_start <= generated <= activity_saved_at <= window_end,
+        "cutoff_activity_snapshot_order",
+    )
+    before, before_records = _inspect(
+        before_raw,
+        before_pages,
+        account,
+        selected_day,
+        window_start,
+        window_end,
+        generated_at=before_generated,
+    )
+    after, after_records = _inspect(
+        raw,
+        pages,
+        account,
+        selected_day,
+        window_start,
+        window_end,
+        generated_at=generated,
+    )
+    require(not (before.window_messages or after.window_messages), "cutoff_activity_in_window")
+    removed = before_records - after_records
+    added = after_records - before_records
+    require(not (removed and added), "cutoff_activity_records_changed")
+    require(not removed, "cutoff_activity_records_missing")
+    require(not added, "cutoff_activity_records_added")
+    return replace(after, baseline_generated_at=before_generated, activity_generated_at=generated)

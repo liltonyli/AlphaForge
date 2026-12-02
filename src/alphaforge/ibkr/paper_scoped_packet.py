@@ -9,11 +9,10 @@ from pathlib import Path
 
 from alphaforge.ibkr.activation_io import _private_directory
 from alphaforge.ibkr.observations import require
-from alphaforge.ibkr.paper_cutoff_activity import _REPORT_ZONE
 from alphaforge.ibkr.paper_pilot_evidence import (
     MAX_BYTES,
     POLICY,
-    POLICY_SCOPED_OWNER,
+    POLICY_PAIRED_OWNER,
     _hex,
     _sha,
     _shape,
@@ -151,11 +150,17 @@ def build_scoped_packet(
         "scoped_source_selection",
     )
 
+    require(
+        (workspace / "activity-baseline.json").is_file()
+        and (workspace / "activity-before.pdf").is_file(),
+        "scoped_activity_baseline_missing",
+    )
     sources = {
         "orders": {"original": "orders.json"},
         "activity": {
             "original": "activity.pdf",
-            "selected_day": start.astimezone(_REPORT_ZONE).date().isoformat(),
+            "baseline_original": "activity-before.pdf",
+            "baseline_manifest": "activity-baseline.json",
         },
         "positions": {"original": "positions.csv"},
         "cash": {stem: stem + ".json" for stem in ("intent", "approval", "raw", "result")},
@@ -166,6 +171,8 @@ def build_scoped_packet(
         "config.txt": (config_original, 131_072),
         "orders.json": (t0_path, 4_194_304),
         "activity.pdf": (activity_pdf, MAX_BYTES),
+        "activity-before.pdf": (workspace / "activity-before.pdf", MAX_BYTES),
+        "activity-baseline.json": (workspace / "activity-baseline.json", 2048),
         "positions.csv": (portfolio_csv, MAX_BYTES),
     }
     for stem, name in sources["cash"].items():
@@ -173,7 +180,7 @@ def build_scoped_packet(
     originals = {}
     remaining = MAX_BYTES
     for name, (path, limit) in inputs.items():
-        native = name in {"activity.pdf", "positions.csv"}
+        native = name in {"activity.pdf", "activity-before.pdf", "positions.csv"}
         data, mtime = read_private_export(path, limit=min(limit, remaining), native=native)
         originals[name] = (data, mtime)
         remaining -= len(data)
@@ -181,9 +188,13 @@ def build_scoped_packet(
             # This is the local filesystem timestamp, subject to the Owner's review
             # of direct export and session identity. TWS does not sign that time.
             saved = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=mtime // 1000)
-            role = "activity" if name == "activity.pdf" else "positions"
-            sources[role]["saved_at"] = saved.isoformat()
+            role = "positions" if name == "positions.csv" else "activity"
+            key = "baseline_saved_at" if name == "activity-before.pdf" else "saved_at"
+            sources[role][key] = saved.isoformat()
 
+    manifest = json.loads(originals["activity-baseline.json"][0], object_pairs_hook=_unique)
+    _shape(manifest, "selected_day baseline_sha256 observed")
+    sources["activity"]["selected_day"] = manifest["selected_day"]
     pins = {name: _sha(data) for name, (data, _) in originals.items()}
     prior_pin = draft["originals"][owner_name]
     require(prior_pin is None or _hex(prior_pin) == pins["owner.txt"], "scoped_owner_changed")
@@ -201,7 +212,7 @@ def build_scoped_packet(
                 "account_wide",
             )
         },
-        "policy": POLICY_SCOPED_OWNER,
+        "policy": POLICY_PAIRED_OWNER,
         "times": {
             "first": first,
             "last": last,

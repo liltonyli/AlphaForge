@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import runpy
 import select
 import shutil
 import signal
@@ -461,9 +462,13 @@ def enroll_cli(cli, source, pins, packet):
 @pytest.fixture
 def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
     from test_ibkr_active_order_observer import account, frame
-    from test_ibkr_paper_cutoff_activity import record, synthetic_pdf
     from test_ibkr_paper_cutoff_positions import FLAT
-    from test_ibkr_paper_scoped_flow import private
+    from test_ibkr_paper_scoped_flow import (
+        TOOL,
+        export_activity_after_first,
+        export_activity_baseline,
+        private,
+    )
 
     from alphaforge.ibkr import active_order_observer as observer
     from alphaforge.ibkr.paper_pilot_evidence import _cash_deployment, clock_checkpoint
@@ -485,6 +490,8 @@ def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
     acct, source = binding["account"], binding["source_sha256"]
     session = tmp_path / "scoped"
     session.mkdir(mode=0o700)
+    selected_day, lines = export_activity_baseline(session)
+    runpy.run_path(str(TOOL))["record_activity_baseline"](session, selected_day)
     first = clock_checkpoint()
     private(session / "first.json", first)
 
@@ -511,13 +518,7 @@ def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
     )
     private(session / "orders.json", order_orig | {"source_sha256": source})
 
-    before = (datetime.fromisoformat(first["utc"]) - timedelta(seconds=2)).strftime(
-        "%Y%m%d-%H:%M:%S"
-    )
-    private(
-        session / "activity.pdf",
-        synthetic_pdf(record(SendingTime=before, TransactTime=before).splitlines()),
-    )
+    export_activity_after_first(session, first, lines)
     private(session / "positions.csv", FLAT)
     private(session / "config.txt", b"Synthetic local configuration review")
     private(session / "last.json", clock_checkpoint())
@@ -538,7 +539,7 @@ def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
 
 
 @pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
-@pytest.mark.parametrize("scoped", [False, True], ids=["v2", "v3"])
+@pytest.mark.parametrize("scoped", [False, True], ids=["v2", "v4"])
 def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packet, scoped, request):
     if scoped:
         packet = request.getfixturevalue("scoped_pty_packet")
@@ -555,7 +556,7 @@ def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packe
         opening = book.state["retained"]
         assert not book.state["pilot_consumed"]
         assert book.header["pilot"].get("review_policy") == (
-            op.POLICY_SCOPED_OWNER if scoped else None
+            op.POLICY_PAIRED_OWNER if scoped else None
         )
 
     def first_order():
