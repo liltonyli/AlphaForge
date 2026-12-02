@@ -231,6 +231,29 @@ SCOPED_OWNER_FILES = {
         "ba2d3f8681760a4fb53381efea0a516bab7ecd0565be2d3bd453ae288522fed7",
     ),
 }
+SCOPED_TEMPORAL_BASE = "685cd18e8eadea97ee821aedcbb1d356a29df9ca"
+SCOPED_TEMPORAL_FILES = {
+    "src/alphaforge/ibkr/paper_cutoff_activity.py": (
+        "100644",
+        "7f2471652818735d607e7979ff2bec11735f57c36301fbda017038b41a293210",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "f37dddf82f13b7b8a12404c5e43695fd8e84e628a760ed3b71dd4d42eef564f9",
+    ),
+    "src/alphaforge/ibkr/paper_pilot_evidence.py": (
+        "100644",
+        "96c06784f836520c2a644e176541120bfb4029588c62cf7f8d9aa980cea65a04",
+    ),
+    "src/alphaforge/ibkr/paper_scoped_packet.py": (
+        "100644",
+        "fb5b3227127b51615ab5a69146297e6c3a4f89ec39a22b216db3133dfffa2d6d",
+    ),
+    "tools/ibkr_paper_pilot_review.py": (
+        "100644",
+        "5d2c33853b8f1a1c7f7df13ab51e1b764fc7ac528f904db78dcb34829143f708",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -707,10 +730,12 @@ def main() -> None:
         additions=frozenset({"src/alphaforge/ibkr/paper_cutoff_account.py"}),
         historical_commit=SCOPED_OWNER_BASE,
     )
-    current = revision_inventory(
+    git(ROOT, "merge-base", "--is-ancestor", SCOPED_TEMPORAL_BASE, "HEAD")
+    previous = revision_inventory(
         ROOT,
         previous,
         SCOPED_OWNER_FILES,
+        historical_commit=SCOPED_TEMPORAL_BASE,
         additions=frozenset(
             {
                 "src/alphaforge/ibkr/paper_cutoff_activity.py",
@@ -720,6 +745,7 @@ def main() -> None:
             }
         ),
     )
+    current = revision_inventory(ROOT, previous, SCOPED_TEMPORAL_FILES)
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

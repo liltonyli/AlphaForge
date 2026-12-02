@@ -2,15 +2,138 @@
 
 import argparse
 import json
+import os
 import re
 import sys
 import uuid
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+
+
+def record_activity_baseline(workspace: Path, selected_day: str) -> None:
+    """Bind the Owner's selected report day and direct export before the first observation."""
+    from alphaforge.ibkr.activation_io import _private_directory
+    from alphaforge.ibkr.observations import require
+    from alphaforge.ibkr.paper_buy_workflow import canonical_root
+    from alphaforge.ibkr.paper_cutoff_activity import _REPORT_ZONE, read_activity_generation
+    from alphaforge.ibkr.paper_operational import _witness
+    from alphaforge.ibkr.paper_pilot_evidence import MAX_BYTES, _sha, _timestamp, clock_checkpoint
+    from alphaforge.ibkr.paper_scoped_packet import _write_copy, read_private_export
+
+    base = canonical_root().parent
+    require(
+        workspace == workspace.resolve(strict=True)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", workspace.name)
+        and not workspace.is_relative_to(base)
+        and not workspace.is_relative_to(_witness(base)),
+        "review_scoped_workspace",
+    )
+    directory = _private_directory(workspace)
+    try:
+        filename = "activity-before.pdf"
+        entries = set(os.listdir(directory)) - {".DS_Store"}
+        require(filename in entries, "activity_baseline_missing")
+        require(entries == {filename}, "activity_baseline_workspace_used")
+        raw, saved_ns = read_private_export(workspace / filename, limit=MAX_BYTES, native=True)
+        generated = read_activity_generation(raw)
+        observed = clock_checkpoint()
+        observed_at = _timestamp(observed["utc"])
+        saved = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=saved_ns // 1000)
+        require(
+            selected_day == observed_at.astimezone(_REPORT_ZONE).date().isoformat()
+            and selected_day == generated.astimezone(_REPORT_ZONE).date().isoformat(),
+            "activity_baseline_selected_day",
+        )
+        require(
+            observed_at - timedelta(minutes=15) <= generated <= saved <= observed_at,
+            "activity_baseline_generation_order",
+        )
+        manifest = {
+            "selected_day": selected_day,
+            "baseline_sha256": _sha(raw),
+            "observed": observed,
+        }
+        require(
+            set(os.listdir(directory)) - {".DS_Store"} == {filename},
+            "activity_baseline_workspace_used",
+        )
+        _write_copy(directory, "activity-baseline.json", (json.dumps(manifest) + "\n").encode())
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+SAFE_REVIEW_REASONS = frozenset(
+    """
+    activity_baseline_missing activity_baseline_workspace_used activity_baseline_selected_day
+    activity_baseline_generation_order scoped_activity_baseline_missing
+    pilot_paired_activity_required
+    pilot_baseline_report_day pilot_baseline_digest pilot_baseline_clock
+    pilot_baseline_save_time_changed pilot_baseline_outside_window pilot_baseline_original_roles
+    cutoff_activity_generation_missing cutoff_activity_generation_invalid
+    cutoff_activity_snapshot_day cutoff_activity_snapshot_order cutoff_activity_time_order
+    cutoff_activity_cross_day_nonstatus cutoff_activity_after_generation
+    cutoff_activity_receive_time_unverified cutoff_activity_receive_time_order
+    cutoff_activity_in_window cutoff_activity_records_changed cutoff_activity_records_missing
+    cutoff_activity_records_added cutoff_activity_report_date cutoff_activity_time
+    cutoff_activity_scope cutoff_activity_pdf cutoff_activity_field
+    cutoff_activity_foreign_account cutoff_activity_heading cutoff_activity_incomplete
+    cutoff_activity_empty_or_unreadable cutoff_activity_unsupported_event
+    cutoff_activity_duplicate_execution cutoff_activity_wildcard_status
+    cutoff_activity_unattributed cutoff_activity_order cutoff_activity_fill
+    cutoff_activity_status cutoff_activity_quantity cutoff_activity_execution_id
+    review_scoped_workspace review_expected_one_cash_capture_in_window pilot_identity
+    private_directory_mode private_directory_symlink private_evidence_outside_git_required
+    scoped_source_file scoped_source_changed scoped_source_redirected
+    pilot_native_save_outside_window pilot_native_save_time_changed pilot_clock_domain
+    pilot_cutoff_interval pilot_expired_or_clock_disagreement pilot_capture_outside_clock_window
+    pilot_scoped_capture_binding pilot_original_changed pilot_activity_after_save
+    pilot_activity_date pilot_nonzero_or_unknown
+    """.split()
+)
+
+
+def review_refusal(exc: BaseException) -> str:
+    """Expose approved literal diagnostics only; exception messages may contain private input."""
+    from alphaforge.ibkr.observations import ObservationError
+
+    if (
+        isinstance(exc, ObservationError)
+        and len(exc.args) == 1
+        and type(exc.args[0]) is str
+        and exc.args[0] in SAFE_REVIEW_REASONS
+    ):
+        reason = exc.args[0]
+    elif isinstance(exc, FileNotFoundError):
+        reason = "review_input_missing"
+    elif isinstance(exc, FileExistsError):
+        reason = "review_destination_exists"
+    elif isinstance(exc, PermissionError):
+        reason = "review_permission_denied"
+    elif isinstance(exc, KeyboardInterrupt):
+        reason = "review_interrupted"
+    elif isinstance(exc, json.JSONDecodeError):
+        reason = "review_input_invalid_json"
+    else:
+        reason = "review_validation_failed"
+    if reason == "review_validation_failed":
+        # Unexpected exceptions still identify the reviewed source line without printing input.
+        reviewed_modules = ROOT / "src" / "alphaforge" / "ibkr"
+        location = ""
+        trace = exc.__traceback__
+        while trace is not None:
+            path = Path(trace.tb_frame.f_code.co_filename)
+            if path == Path(__file__) or (
+                path.parent == reviewed_modules and path.name != "observations.py"
+            ):
+                location = f" {path.name} line {trace.tb_lineno}"
+            trace = trace.tb_next
+        reason += location
+    return f"Review stopped ({reason}). Retain the private inputs."
 
 
 def _capture_in_window(root, workspace):
@@ -189,6 +312,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--observation-clock", action="store_true")
+    modes.add_argument(
+        "--activity-baseline",
+        type=Path,
+        metavar="PRIVATE_SESSION_DIR",
+        help="record the prior native report before first, using the Owner-selected day",
+    )
+    parser.add_argument("--selected-day", metavar="YYYY-MM-DD")
     modes.add_argument("--review-bindings", type=Path, metavar="PRIVATE_PINS_JSON")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument(
@@ -220,6 +350,8 @@ def main(argv=None):
     )
     parser.add_argument("--approved-source-sha256")
     args = parser.parse_args(argv)
+    if (args.activity_baseline is None) != (args.selected_day is None):
+        parser.error("--activity-baseline requires --selected-day")
     if (args.prepare_scoped is None) != (args.config_original is None) or (
         args.prepare_scoped is not None and args.review_bindings is None
     ):
@@ -237,7 +369,7 @@ def main(argv=None):
         args.review_bindings is None or not re.fullmatch(r"[0-9a-f]{32}", args.cash_capture)
     ):
         parser.error("--cash-capture requires --review-bindings and a 32-digit lowercase hex ID")
-    if not (args.observation_clock or args.review_bindings):
+    if not (args.observation_clock or args.review_bindings or args.activity_baseline):
         parser.print_help()
         return 0
 
@@ -246,7 +378,10 @@ def main(argv=None):
             raise PermissionError("offline pilot review preparation")
 
     sys.addaudithook(offline)
-    if args.observation_clock:
+    if args.activity_baseline is not None:
+        record_activity_baseline(args.activity_baseline, args.selected_day)
+        print("Activity baseline recorded. The collection window has not started.")
+    elif args.observation_clock:
         from alphaforge.ibkr.paper_pilot_evidence import clock_checkpoint
 
         print(json.dumps(clock_checkpoint(), sort_keys=True))
@@ -278,5 +413,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Exception, KeyboardInterrupt):
-        sys.exit("Review preparation stopped. Retain the private inputs for inspection.")
+    except (Exception, KeyboardInterrupt) as exc:
+        sys.exit(review_refusal(exc))

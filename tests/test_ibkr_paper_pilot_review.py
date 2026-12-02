@@ -1,9 +1,11 @@
 """Read-only reviewer preparation has no implicit custody entry or write there."""
 
+import hashlib
 import json
+import os
 import runpy
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -154,3 +156,73 @@ def test_cash_projection_uses_historical_account_and_writes_only_private_scratch
     assert cash["capture_deployment_sha256"] == "4" * 64
     assert cash["use"] == "OFFLINE_OBSERVATION_ONLY"
     assert not (result_path.parent / "receipt.json").exists()
+
+
+@pytest.fixture
+def activity_export(tmp_path, monkeypatch):
+    from alphaforge.ibkr import paper_cutoff_activity, paper_pilot_evidence
+
+    work = tmp_path.resolve() / "session"
+    work.mkdir(mode=0o700)
+    now = datetime(2026, 12, 2, 20, tzinfo=UTC)
+    checkpoint = {"boot_id": "synthetic", "utc": now.isoformat(), "monotonic_ns": 123}
+    monkeypatch.setattr(paper_pilot_evidence, "clock_checkpoint", lambda: checkpoint)
+    generated = now - timedelta(seconds=5)
+    monkeypatch.setattr(paper_cutoff_activity, "read_activity_generation", lambda raw: generated)
+    pdf = work / "activity-before.pdf"
+    pdf.write_bytes(b"synthetic print")
+    pdf.chmod(0o600)
+    os.utime(pdf, (generated.timestamp(), generated.timestamp()))
+    return work, checkpoint
+
+
+def test_baseline_command_binds_report_day_without_first(activity_export):
+    work, checkpoint = activity_export
+    record = runpy.run_path(str(SCRIPT))["record_activity_baseline"]
+    record(work, "2026-12-02")
+    manifest = work / "activity-baseline.json"
+    assert manifest.stat().st_mode & 0o777 == 0o600
+    assert json.loads(manifest.read_text()) == {
+        "baseline_sha256": hashlib.sha256(b"synthetic print").hexdigest(),
+        "selected_day": "2026-12-02",
+        "observed": checkpoint,
+    }
+    assert not (work / "first.json").exists()
+    original = manifest.read_bytes()
+    with pytest.raises(ValueError, match="activity_baseline_workspace_used"):
+        record(work, "2026-12-02")
+    assert manifest.read_bytes() == original
+
+
+def test_baseline_command_rejects_incorrect_day_and_started_session(activity_export):
+    work, _ = activity_export
+    record = runpy.run_path(str(SCRIPT))["record_activity_baseline"]
+    with pytest.raises(ValueError, match="activity_baseline_selected_day"):
+        record(work, "2026-12-01")
+    (work / "first.json").touch()
+    with pytest.raises(ValueError, match="activity_baseline_workspace_used"):
+        record(work, "2026-12-02")
+    assert not (work / "activity-baseline.json").exists()
+
+
+def test_baseline_command_refuses_stale_print(activity_export, monkeypatch):
+    from alphaforge.ibkr import paper_cutoff_activity
+
+    work, checkpoint = activity_export
+    prior = datetime.fromisoformat(checkpoint["utc"]) - timedelta(minutes=16)
+    monkeypatch.setattr(paper_cutoff_activity, "read_activity_generation", lambda raw: prior)
+    with pytest.raises(ValueError, match="activity_baseline_generation_order"):
+        runpy.run_path(str(SCRIPT))["record_activity_baseline"](work, "2026-12-02")
+    assert not (work / "activity-baseline.json").exists()
+
+
+def test_review_failure_diagnostics_expose_only_literal_codes():
+    from alphaforge.ibkr.observations import ObservationError
+
+    report = runpy.run_path(str(SCRIPT))["review_refusal"]
+    assert "cutoff_activity_records_added" in report(
+        ObservationError("cutoff_activity_records_added")
+    )
+    assert "private-value" not in report(ObservationError("cutoff_activity_pdf_private-value"))
+    assert "private-value" not in report(FileNotFoundError("private-value"))
+    assert "private-value" not in report(ValueError("private-value"))

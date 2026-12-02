@@ -12280,3 +12280,20 @@ source, open order, position or conflicting balance stops admission. The same
 operational register, preconnection claim and risk checks apply. The outstanding
 source demonstration is a real read-only T0 query that retains the original wire
 for replay. No real trial or enrollment has been authorized.
+
+## Scoped Audit Trail temporal contract (2026-12-02)
+
+New scoped packets bind the Owner-selected report day to a pre-window native
+print and compare it with a second print of the same view. The collector checks
+complete visible records and occurrence counts, both print/save times, and the
+observation clocks. The later print still limits the activity visible to the
+program. The private Owner review retains the all-account grade UNVERIFIED.
+Legacy single-print packets can be examined under their original parsing rules.
+
+The operator rehearsal used a private temporary directory, two synthetic native
+PDFs, the offline baseline CLI, the existing SDK with synthetic query peers, and
+packet readback. A separate read-only regression on the retained failed sample
+reproduced the legacy date rejection and the absence of a prospective baseline.
+The existing record set matched its pre-check digests. The operational PTY
+regression exercises historical holds, the one-attempt gate and restart refusal
+under network and production-custody denial. No real trading session was opened.

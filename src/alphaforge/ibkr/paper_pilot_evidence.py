@@ -20,6 +20,8 @@ from alphaforge.ibkr.paper_execution_register import _binding
 
 POLICY = "alphaforge-paper-pilot-owner-review-v2"
 POLICY_SCOPED_OWNER = "alphaforge-paper-pilot-scoped-owner-v3"
+POLICY_PAIRED_OWNER = "alphaforge-paper-pilot-scoped-owner-v4"
+SCOPED_POLICIES = (POLICY_SCOPED_OWNER, POLICY_PAIRED_OWNER)
 CHANNELS = {"MANUAL_TWS", "MANUAL_WEB", "MOBILE", "API", "SCHEDULED", "LOCAL_UNTRANSMITTED"}
 TERMS = ["BUY", "SPY", 756733, "STK", "SMART", "USD", 1, "LMT", "DAY", "RTH", "NO_REPLACE"]
 SCOPE = {
@@ -168,7 +170,12 @@ def _read_at(directory, name, limit, *, native_save_times=None):
             len(raw) == info.st_size == after.st_size and info.st_ctime_ns == after.st_ctime_ns,
             "pilot_changed_packet",
         )
-        if native_save_times is not None and name in ("activity.pdf", "positions.csv"):
+        if native_save_times is not None and name in (
+            "activity.pdf",
+            "positions.csv",
+            "activity-before.pdf",
+            "activity-baseline.json",
+        ):
             native_save_times[name] = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
                 microseconds=info.st_mtime_ns // 1000
             )
@@ -452,6 +459,55 @@ def _capture_window(capture, interval):
     )
 
 
+def _paired_activity(m, originals, file_times, interval, account, selected_day):
+    from alphaforge.ibkr.paper_cutoff_activity import read_paired_cutoff_activity
+
+    source = m["sources"]["activity"]
+    manifest = json.loads(originals["activity-baseline.json"], object_pairs_hook=_unique)
+    _shape(manifest, "selected_day baseline_sha256 observed")
+    require(manifest["selected_day"] == selected_day.isoformat(), "pilot_baseline_report_day")
+    require(
+        _hex(manifest["baseline_sha256"]) == m["originals"]["activity-before.pdf"],
+        "pilot_baseline_digest",
+    )
+    first, last, first_ns, _, _ = interval
+    observed = manifest["observed"]
+    _shape(observed, "boot_id utc monotonic_ns")
+    observed_at, observed_ns = _timestamp(observed["utc"]), observed["monotonic_ns"]
+    require(
+        observed["boot_id"] == m["times"]["first"]["boot_id"]
+        and type(observed_ns) is int
+        and 0 <= observed_ns < first_ns
+        and abs(first_ns - observed_ns - _nanoseconds(first - observed_at)) <= 1_000_000_000,
+        "pilot_baseline_clock",
+    )
+    baseline_saved = _timestamp(source["baseline_saved_at"])
+    require(baseline_saved == file_times["activity-before.pdf"], "pilot_baseline_save_time_changed")
+    require(
+        first - timedelta(minutes=15)
+        <= baseline_saved
+        <= observed_at
+        <= file_times["activity-baseline.json"]
+        < first,
+        "pilot_baseline_outside_window",
+    )
+    activity = read_paired_cutoff_activity(
+        originals["activity-before.pdf"],
+        originals["activity.pdf"],
+        account=account,
+        selected_day=selected_day,
+        window_start=first,
+        window_end=last,
+        baseline_saved_at=baseline_saved,
+        activity_saved_at=file_times["activity.pdf"],
+    )
+    require(
+        observed_at - timedelta(minutes=15) <= activity.baseline_generated_at,
+        "activity_baseline_generation_order",
+    )
+    return activity
+
+
 def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
     from alphaforge.ibkr.paper_cutoff_account import read_cutoff_cash
     from alphaforge.ibkr.paper_cutoff_activity import read_cutoff_activity
@@ -473,7 +529,19 @@ def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
     sources = m["sources"]
     _shape(sources, "orders activity positions cash config_original")
     activity_source, positions_source = sources["activity"], sources["positions"]
-    _shape(activity_source, "original selected_day saved_at")
+    paired = m["policy"] == POLICY_PAIRED_OWNER
+    activity_fields = "original selected_day saved_at"
+    baseline_files = set()
+    if paired:
+        activity_fields += " baseline_original baseline_manifest baseline_saved_at"
+        require(
+            type(activity_source) is dict
+            and activity_source.get("baseline_original") == "activity-before.pdf"
+            and activity_source.get("baseline_manifest") == "activity-baseline.json",
+            "pilot_baseline_original_roles",
+        )
+        baseline_files = {"activity-before.pdf", "activity-baseline.json"}
+    _shape(activity_source, activity_fields)
     _shape(positions_source, "original saved_at")
     cash_files = {role: f"{role}.json" for role in ("intent", "approval", "raw", "result")}
     require(
@@ -490,6 +558,7 @@ def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
             "activity.pdf",
             "positions.csv",
             *cash_files.values(),
+            *baseline_files,
         }
         and len(set(m["originals"].values())) == len(originals),
         "pilot_scoped_original_roles",
@@ -527,13 +596,18 @@ def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
         "pilot_scoped_capture_binding",
     )
     _zero(orders.working_count)
-    activity = read_cutoff_activity(
-        originals["activity.pdf"],
-        account=account,
-        selected_day=selected_day,
-        window_start=first,
-        window_end=last,
-    )
+    if paired:
+        activity = _paired_activity(
+            m, originals, native_save_times, interval, account, selected_day
+        )
+    else:
+        activity = read_cutoff_activity(
+            originals["activity.pdf"],
+            account=account,
+            selected_day=selected_day,
+            window_start=first,
+            window_end=last,
+        )
     require(activity.last_event_at <= activity_saved, "pilot_activity_after_save")
     _zero(activity.window_messages)
     positions = read_scoped_positions(originals["positions.csv"])
@@ -561,6 +635,11 @@ def _scoped_sources(m, originals, native_save_times, packet, interval, sdk):
         "total_cash_value_usd": str(cash.total_cash_value),
         "account_wide_scope": "UNVERIFIED",
     }
+    if paired:
+        review["baseline_pdf_generated_at"] = activity.baseline_generated_at.isoformat()
+        review["activity_pdf_generated_at"] = activity.activity_generated_at.isoformat()
+        review["baseline_saved_at"] = activity_source["baseline_saved_at"]
+        review["activity_saved_at"] = activity_source["saved_at"]
     return cash.available_funds, cash.total_cash_value, review
 
 
@@ -584,7 +663,7 @@ def read_pilot_evidence(
         raw = _read_at(directory, "receipt.json", 128 * 1024)
         m = json.loads(raw, object_pairs_hook=_unique)
         require(type(m) is dict, "pilot_evidence_shape")
-        scoped = m.get("policy") == POLICY_SCOPED_OWNER
+        scoped = m.get("policy") in SCOPED_POLICIES
         _shape(
             m,
             "policy pilot_id account login client_id source_sha256 "
@@ -592,7 +671,7 @@ def read_pilot_evidence(
             "times originals owner account_wide "
             + ("sources" if scoped else "working_views source_exclusions activity snapshot"),
         )
-        require(m["policy"] in (POLICY, POLICY_SCOPED_OWNER), "pilot_policy")
+        require(m["policy"] in (POLICY, *SCOPED_POLICIES), "pilot_policy")
         _binding(account, client_id)
         _binding(m["account"], m["client_id"])
         require(

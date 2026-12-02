@@ -289,3 +289,121 @@ def test_operational_reader_keeps_all_holds_in_funding(scoped, monkeypatch):
             BINDING["source_sha256"],
             sdk=scoped,
         )
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        (None, None),
+        ("digest", "pilot_baseline_digest"),
+        ("declared_day", "pilot_baseline_report_day"),
+        ("wrong_boot", "pilot_baseline_clock"),
+        ("clock_skew", "pilot_baseline_clock"),
+        ("baseline_mtime", "pilot_baseline_save_time_changed"),
+        ("late_manifest", "pilot_baseline_outside_window"),
+        ("reuse_after_first", "pilot_baseline_outside_window"),
+        ("old_save", "pilot_baseline_outside_window"),
+        ("stale_generation", "activity_baseline_generation_order"),
+        ("aliased_role", "pilot_baseline_original_roles"),
+    ],
+)
+def test_paired_packet_binds_owner_scope_and_pre_first_clock(scoped, monkeypatch, fault, reason):
+    m = scoped.m
+    m["policy"] = pe.POLICY_PAIRED_OWNER
+    first = datetime.fromisoformat(m["times"]["first"]["utc"])
+    saved = first - timedelta(seconds=2)
+    if fault == "old_save":
+        saved -= timedelta(minutes=16)
+    observed = first - timedelta(seconds=1)
+    activity = m["sources"]["activity"]
+    old_bytes = b"SYNTHETIC baseline"
+    date_text = activity["selected_day"]
+    manifest = {
+        "selected_day": date_text if fault != "declared_day" else "2026-11-30",
+        "baseline_sha256": pe._sha(old_bytes) if fault != "digest" else "a" * 64,
+        "observed": {
+            "boot_id": "wrong boot" if fault == "wrong_boot" else m["times"]["first"]["boot_id"],
+            "utc": observed.isoformat(),
+            "monotonic_ns": m["times"]["first"]["monotonic_ns"]
+            - (10 if fault == "clock_skew" else 1) * 10**9,
+        },
+    }
+    activity.update(
+        baseline_original="positions.csv" if fault == "aliased_role" else "activity-before.pdf",
+        baseline_manifest="activity-baseline.json",
+        baseline_saved_at=(saved if fault != "baseline_mtime" else first).isoformat(),
+    )
+    for name, data, when in (
+        (
+            "activity-before.pdf",
+            old_bytes,
+            saved if fault != "reuse_after_first" else first + timedelta(seconds=1),
+        ),
+        (
+            "activity-baseline.json",
+            json.dumps(manifest).encode(),
+            observed if fault != "late_manifest" else first,
+        ),
+    ):
+        if name == "activity-before.pdf" and fault == "reuse_after_first":
+            activity["baseline_saved_at"] = when.isoformat()
+        path = scoped.packet / name
+        write(path, data)
+        os.utime(path, (when.timestamp(), when.timestamp()))
+        m["originals"][name] = pe._sha(data)
+
+    if fault == "stale_generation":
+        old = (first - timedelta(minutes=17)).strftime("%Y%m%d-%H:%M:%S")
+        scoped.page = record(SendingTime=old, TransactTime=old)
+
+    def extract(raw):
+        assert raw in (old_bytes, b"SYNTHETIC extracted page")
+        created = saved if raw == old_bytes else first + timedelta(seconds=1)
+        if fault == "stale_generation" and raw == old_bytes:
+            created -= timedelta(minutes=16)
+        return [scoped.page], created
+
+    monkeypatch.setattr(activity_reader, "_extract_pdf", extract)
+    if reason is not None:
+        with pytest.raises(ValueError, match=reason):
+            scoped.read()
+        return
+    evidence = scoped.read()
+    summary = json.loads(evidence.review_text)["scoped_observations"]
+    assert summary["baseline_pdf_generated_at"] == saved.isoformat()
+    assert summary["activity_pdf_generated_at"] == (first + timedelta(seconds=1)).isoformat()
+    assert summary["visible_window_messages"] == 0
+    assert summary["broker_certified_activity_through"] is None
+    assert evidence.grade == "UNVERIFIED"
+    assert op._cutoff_review(evidence)["residual_disposition"] == op.SCOPED_RESIDUAL
+    assert "baseline" in op._custody(op._pilot_terms(evidence))[-1]
+
+
+def test_v3_shaped_packet_cannot_admit_or_replace_paired_scope(scoped, monkeypatch):
+    # This is also the shape left after stripping both baseline roles from v4,
+    # removing their files/pins/metadata, and retagging it as v3.
+    legacy = scoped.read()
+    assert legacy.policy == pe.POLICY_SCOPED_OWNER
+    assert legacy.grade == "UNVERIFIED"
+    assert op._pilot_terms(legacy) != op._pilot_terms(
+        replace(legacy, policy=pe.POLICY_PAIRED_OWNER)
+    )
+    monkeypatch.setattr(
+        op,
+        "_pilot_binding",
+        lambda *_: {k: BINDING[k] for k in ("history_sha256", "register_sha256")},
+    )
+    history = {
+        "account": BINDING["account"],
+        "client_id": BINDING["client_id"],
+        "opening_cash_holds": Decimal("0"),
+    }
+    with pytest.raises(ValueError, match="pilot_paired_activity_required"):
+        op._read_cutoff(
+            scoped.packet,
+            scoped.packet.parent,
+            history,
+            BINDING["deployment_sha256"],
+            BINDING["source_sha256"],
+            sdk=scoped,
+        )
