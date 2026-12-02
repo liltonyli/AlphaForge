@@ -460,7 +460,7 @@ def enroll_cli(cli, source, pins, packet):
 
 
 @pytest.fixture
-def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
+def scoped_pty_packet(packet, tmp_path, tmp_path_factory, sdk, scoped_cash_run, rig, monkeypatch):
     from test_ibkr_active_order_observer import account, frame
     from test_ibkr_paper_cutoff_positions import FLAT
     from test_ibkr_paper_scoped_flow import (
@@ -488,8 +488,7 @@ def scoped_pty_packet(packet, tmp_path, sdk, scoped_cash_run, rig, monkeypatch):
         )
     }
     acct, source = binding["account"], binding["source_sha256"]
-    session = tmp_path / "scoped"
-    session.mkdir(mode=0o700)
+    session = tmp_path_factory.mktemp("scoped").resolve()
     selected_day, lines = export_activity_baseline(session)
     runpy.run_path(str(TOOL))["record_activity_baseline"](session, selected_day)
     first = clock_checkpoint()
