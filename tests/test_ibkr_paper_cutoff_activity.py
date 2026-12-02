@@ -243,6 +243,14 @@ def test_paired_reports_compare_whole_messages_with_multiplicity(monkeypatch):
     assert accepted.baseline_generated_at < START < accepted.activity_generated_at
 
 
+def test_paired_receipt_times_must_be_chronological_even_on_matching_old_status(monkeypatch):
+    row = OLD + "\nFirstExecReceiveTime 20260108-17:20:00Z\nLastRecvExecTime 20260108-17:10:00Z"
+    with pytest.raises(ValueError, match="^cutoff_activity_receive_time_order$"):
+        paired(monkeypatch, [row], [row])
+    ordered = row.replace("17:10:00Z", "17:20:00Z")
+    assert paired(monkeypatch, [ordered], [ordered]).window_messages == 0
+
+
 @pytest.mark.parametrize(
     ("before", "after", "reason"),
     [

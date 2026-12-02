@@ -262,11 +262,18 @@ def _check_scope(account, selected_day, window_start, window_end):
 
 def _received_at(row):
     """Vendor receipt fields have no assumed local zone. Only explicit UTC is supported."""
+    received = {}
     for key in ("OrderReceiptTime", "FirstExecReceiveTime", "LastRecvExecTime"):
         if key in row:
             value = row[key]
             require(value.endswith("Z"), "cutoff_activity_receive_time_unverified")
-            yield _utc(value[:-1])
+            received[key] = _utc(value[:-1])
+    if "FirstExecReceiveTime" in received and "LastRecvExecTime" in received:
+        require(
+            received["FirstExecReceiveTime"] <= received["LastRecvExecTime"],
+            "cutoff_activity_receive_time_order",
+        )
+    return received.values()
 
 
 def _inspect(raw, pages, account, selected_day, window_start, window_end, *, generated_at):
