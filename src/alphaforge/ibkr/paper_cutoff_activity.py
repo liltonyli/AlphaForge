@@ -47,6 +47,19 @@ _FIELDS = (
 # broker session are used. Reject raster-only/empty pages and oversized output.
 _PDFKIT = """
 ObjC.import('PDFKit');
+ObjC.import('CoreGraphics');
+
+function creationDate(doc) {
+    // NSDate fills missing PDF date components. Read the effective trailer Info string instead.
+    const info = $.CGPDFDocumentGetInfo(doc.documentRef);
+    const field = Ref();
+    if (!info || !$.CGPDFDictionaryGetString(info, 'CreationDate', field)) return null;
+    const length = Number($.CGPDFStringGetLength(field[0]));
+    if (length < 1 || length > 23) return '';
+    const text = ObjC.unwrap(ObjC.castRefToObject($.CGPDFStringCopyTextString(field[0])));
+    return typeof text === 'string' && text.length === length ? text : '';
+}
+
 function run() {
     const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
     const doc = $.PDFDocument.alloc.initWithData(data);
@@ -64,9 +77,7 @@ function run() {
             throw Error('unreadable page');
         pages.push(page);
     }
-    const stamp = doc.documentAttributes.objectForKey($.PDFDocumentCreationDateAttribute);
-    const date = ObjC.unwrap(stamp);
-    return JSON.stringify({pages, created: date instanceof Date ? date.toISOString() : null});
+    return JSON.stringify({pages, created: creationDate(doc)});
 }
 """
 
@@ -91,7 +102,7 @@ class CutoffActivity:
     activity_generated_at: datetime | None = None
 
 
-def _extract_pdf(raw: bytes) -> tuple[list[str], datetime | None]:
+def _render_pdf(raw: bytes) -> dict:
     require(
         isinstance(raw, bytes)
         and 0 < len(raw) <= _MAX_BYTES
@@ -108,13 +119,27 @@ def _extract_pdf(raw: bytes) -> tuple[list[str], datetime | None]:
         env={"LC_ALL": "C"},
     )
     require(proc.returncode == 0, "cutoff_activity_pdf")
-    result = json.loads(proc.stdout)
-    created = datetime.fromisoformat(result["created"]) if result["created"] else None
-    return result["pages"], created
+    return json.loads(proc.stdout)
+
+
+def _extract_pdf(raw: bytes) -> tuple[list[str], datetime | None]:
+    result = _render_pdf(raw)
+    stamp = result["created"]
+    if stamp is None:
+        return result["pages"], None
+    require(
+        re.fullmatch(r"D:[0-9]{14}(?:Z|[+-](?:[01][0-9]|2[0-3])'[0-5][0-9]'?)", stamp),
+        "cutoff_activity_generation_invalid",
+    )
+    try:
+        instant = datetime.strptime(stamp[2:].replace("'", ""), "%Y%m%d%H%M%S%z")
+        return result["pages"], instant.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise ObservationError("cutoff_activity_generation_invalid") from None
 
 
 def _pages(raw: bytes) -> list[str]:
-    return _extract_pdf(raw)[0]
+    return _render_pdf(raw)["pages"]
 
 
 def read_activity_generation(raw: bytes) -> datetime:

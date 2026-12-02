@@ -74,7 +74,7 @@ SAFE_REVIEW_REASONS = frozenset(
     pilot_paired_activity_required
     pilot_baseline_report_day pilot_baseline_digest pilot_baseline_clock
     pilot_baseline_save_time_changed pilot_baseline_outside_window pilot_baseline_original_roles
-    cutoff_activity_generation_missing cutoff_activity_snapshot_day
+    cutoff_activity_generation_missing cutoff_activity_generation_invalid cutoff_activity_snapshot_day
     cutoff_activity_snapshot_order cutoff_activity_time_order
     cutoff_activity_cross_day_nonstatus cutoff_activity_after_generation
     cutoff_activity_receive_time_unverified cutoff_activity_receive_time_order cutoff_activity_in_window

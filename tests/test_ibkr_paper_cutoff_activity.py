@@ -161,7 +161,7 @@ def test_truncated_or_non_pdf_rejected_before_launch(value):
         activity._pages(value)
 
 
-def synthetic_pdf(lines, *, created_at=None):
+def synthetic_pdf(lines, *, created_at=None, info_extra=""):
     """Small text-layer PDF with a single synthetic page independent of PDF software."""
     text = "BT /F1 11 Tf 13 TL 35 740 Td " + " T* ".join(f"({line}) Tj" for line in lines) + " ET"
     stamp = (
@@ -174,7 +174,7 @@ def synthetic_pdf(lines, *, created_at=None):
         "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         f"<< /Length {len(text)} >>\nstream\n{text}\nendstream",
-        f"<< /Title (Audit Trail) {stamp} >>",
+        f"<< /Title (Audit Trail) {stamp} {info_extra} >>",
     ]
     out = bytearray(b"%PDF-1.4\n")
     offsets = [0]
@@ -333,3 +333,51 @@ def test_native_print_generation_and_missing_date():
     )
     with pytest.raises(ValueError, match="cutoff_activity_generation_missing"):
         activity.read_activity_generation(synthetic_pdf(OLD.splitlines()))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="deployment uses macOS PDFKit")
+@pytest.mark.parametrize(
+    ("stamp", "expected"),
+    [
+        ("D:20260108172930Z", "2026-01-08T17:29:30+00:00"),
+        ("D:20260108175930+00'30'", "2026-01-08T17:29:30+00:00"),
+        ("D:20260108092930-08'00'", "2026-01-08T17:29:30+00:00"),
+        ("D:20260108092930-08'00", "2026-01-08T17:29:30+00:00"),
+    ],
+)
+def test_complete_zoned_pdf_generation(stamp, expected):
+    raw = synthetic_pdf(OLD.splitlines(), info_extra=f"/CreationDate ({stamp})")
+    assert activity.read_activity_generation(raw).isoformat() == expected
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="deployment uses macOS PDFKit")
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "D:2026",
+        "D:20260108",
+        "D:202601081729Z",
+        "D:20260108172930",
+        "D:20260230172930Z",
+        "D:20260108252930Z",
+        "D:20260108172930+05'60'",
+        "D:20260108172930+24'00'",
+        "D:20260108172930Zjunk",
+        "D:20260108172930Z\\000",
+    ],
+)
+def test_invalid_or_unzoned_effective_generation_fails_closed(stamp):
+    fake = "/CreationDate (D:20260108172930Z)"
+    raw = synthetic_pdf(
+        [fake, *OLD.splitlines()], info_extra=f"/Other << {fake} >> /CreationDate ({stamp})"
+    )
+    with pytest.raises(ValueError, match="^cutoff_activity_generation_invalid$"):
+        activity.read_activity_generation(raw)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="deployment uses macOS PDFKit")
+def test_decoy_creation_date_outside_effective_info_key_is_not_accepted():
+    fake = "/CreationDate (D:20260108172930Z)"
+    raw = synthetic_pdf([fake, *OLD.splitlines()], info_extra=f"/Other << {fake} >>")
+    with pytest.raises(ValueError, match="^cutoff_activity_generation_missing$"):
+        activity.read_activity_generation(raw)
