@@ -381,3 +381,13 @@ def test_decoy_creation_date_outside_effective_info_key_is_not_accepted():
     raw = synthetic_pdf([fake, *OLD.splitlines()], info_extra=f"/Other << {fake} >>")
     with pytest.raises(ValueError, match="^cutoff_activity_generation_missing$"):
         activity.read_activity_generation(raw)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="deployment uses macOS PDFKit")
+def test_duplicate_creation_keys_in_effective_info_are_ambiguous():
+    raw = synthetic_pdf(
+        OLD.splitlines(),
+        info_extra="/CreationDate (D:20260108172930Z) /CreationDate (D:20260108173110Z)",
+    )
+    with pytest.raises(ValueError, match="^cutoff_activity_generation_invalid$"):
+        activity.read_activity_generation(raw)

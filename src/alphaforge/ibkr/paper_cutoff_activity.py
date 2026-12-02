@@ -54,6 +54,12 @@ function creationDate(doc) {
     const info = $.CGPDFDocumentGetInfo(doc.documentRef);
     const field = Ref();
     if (!info || !$.CGPDFDictionaryGetString(info, 'CreationDate', field)) return null;
+    let count = 0;
+    $.CGPDFDictionaryApplyBlock(info, key => {
+        if (key === 'CreationDate') ++count;
+        return count < 2;
+    }, null);
+    if (count !== 1) return '';
     const length = Number($.CGPDFStringGetLength(field[0]));
     if (length < 1 || length > 23) return '';
     const text = ObjC.unwrap(ObjC.castRefToObject($.CGPDFStringCopyTextString(field[0])));
