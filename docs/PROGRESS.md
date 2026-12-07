@@ -12297,3 +12297,19 @@ reproduced the legacy date rejection and the absence of a prospective baseline.
 The existing record set matched its pre-check digests. The operational PTY
 regression exercises historical holds, the one-attempt gate and restart refusal
 under network and production-custody denial. No real trading session was opened.
+
+### 2026-12-07 — Bounded Paper ingress before order admission (local audit candidate)
+
+The first operational BUY admission now permits the reader to finish publishing
+input between writer-fenced checks. The original acquisition deadline and the
+existing financial, cutoff and session clocks bound the drain. Approval and
+physical write still require strict ingress checks. Admission re-encodes both
+the acquired arguments and the canonical proposal before recording the sources.
+An operational attempt can record a fixed-schema primary failure before cleanup.
+Cleanup diagnostics confer no authority and cannot release a reservation.
+
+The pinned-SDK synthetic regressions cover both buffering and queue handoff,
+already published and already projected frames, changing inputs, deadlines,
+payload binding and failed diagnostic storage. The v2 and v4 synthetic PTY
+flows verify completed-order archival. The original exception in round eight
+remains UNKNOWN. This branch has no deployment or new pilot authorization.

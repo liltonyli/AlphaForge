@@ -252,7 +252,9 @@ class FramedConnection:
         self._writers_waiting = 0
 
     @contextmanager
-    def _ordered_io(self, *, writing: bool, cleanup: bool = False) -> Iterator[None]:
+    def _ordered_io(
+        self, *, writing: bool, cleanup: bool = False, until_ns: int | None = None
+    ) -> Iterator[None]:
         """Serialize socket calls with evidence; waiting writers precede new reads.
 
         The reader's bounded recv cannot starve a queued request. Reentrancy is
@@ -267,7 +269,12 @@ class FramedConnection:
                 while self._io_owner not in {None, identity} or (
                     self._io_owner is None and not writing and self._writers_waiting
                 ):
-                    self._io_condition.wait(timeout=min(0.05, self._remaining(cleanup=cleanup)))
+                    timeout = min(0.05, self._remaining(cleanup=cleanup))
+                    if until_ns is not None:
+                        left = until_ns - self.owner.clock()
+                        require(left > 0, "paper_admission_expired")
+                        timeout = min(timeout, left / 1_000_000_000)
+                    self._io_condition.wait(timeout=timeout)
                 self._io_owner = identity
                 self._io_depth += 1
             finally:

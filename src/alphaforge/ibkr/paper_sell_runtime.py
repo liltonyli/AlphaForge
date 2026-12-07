@@ -329,7 +329,8 @@ def _sources(capture, boundary):
 
 def _socket_pending(sock):
     readable, _, exceptional = select.select([sock], [], [sock], 0)
-    return bool(readable or exceptional)
+    o.require(not exceptional, "sell_socket_exceptional")
+    return bool(readable)
 
 
 class _SellBoundary(_BuyBoundary):
@@ -413,24 +414,29 @@ class _SellBoundary(_BuyBoundary):
         )
         self.last_decoded = packet
 
-    def ingress_clear(self):
-        # The writer already owns FramedConnection's ordered-I/O fence here.
-        # Identity catches a reader packet between recvMsg and Queue.put. The buffer
-        # includes partial frames and complete siblings from the same physical read.
+    def ingress_clear(self, *, defer_pending=False):
+        # Called only with ordered I/O held. Queue.put runs outside that fence;
+        # last_packet identity covers the handoff before Queue.put publishes.
         residual = self.queue.residual()
         o.require(
-            self.last_decoded is self.connection.last_packet
+            not residual["rejection_reason"]
+            and not self.problems
+            and not self.violated
+            and not self.closing
+            and self.connection.isConnected()
+            and self.reader.is_alive(),
+            "sell_ingress_changed",
+        )
+        clear = (
+            not self.socket_pending()
+            and self.last_decoded is self.connection.last_packet
             and not self.connection.has_buffered_bytes
             and not residual["queued_packets"]
             and not residual["waiting_packets"]
-            and not residual["rejection_reason"]
-            and not self.problems
-            and not self.violated
-            and self.connection.isConnected()
-            and self.reader.is_alive()
-            and not self.socket_pending(),
-            "sell_ingress_changed",
         )
+        if defer_pending:
+            return clear
+        o.require(clear, "sell_ingress_changed")
 
 
 class _SellActivation(_BuyActivation):

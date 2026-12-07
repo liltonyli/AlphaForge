@@ -143,6 +143,7 @@ class _PacketQueue:
                 self._packets.append(packet)
                 self._bytes += len(data)
                 self._waiting = None
+                self._condition.notify_all()
                 self._high_packets = max(self._high_packets, len(self._packets))
                 self._high_bytes = max(self._high_bytes, self._bytes)
             except BaseException as exc:
@@ -171,6 +172,17 @@ class _PacketQueue:
             self._bytes -= len(packet.data)
             self._condition.notify_all()
             return packet
+
+    def wait_for_packet(self, timeout: float) -> None:
+        # Single consumer. Rechecking the predicate under the producer's lock
+        # also covers a put between releasing ordered I/O and entering wait.
+        with self._condition:
+            self._condition.wait_for(
+                lambda: (
+                    self._packets or self._rejection or self.owner.closing or self.owner.violated
+                ),
+                timeout=timeout,
+            )
 
     def pending(self) -> bool:
         with self._condition:
