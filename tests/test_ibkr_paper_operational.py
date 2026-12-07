@@ -1537,6 +1537,7 @@ def test_pre_admission_interleaving(issue, enrolled, sdk, monkeypatch, case):
             secType="STK",
             currency="USD",
             exchange="ARCA",
+            primaryExch="ARCA",
             localSymbol="SPY",
             tradingClass="SPY",
             strike=0,
@@ -1722,6 +1723,10 @@ def test_pre_admission_interleaving(issue, enrolled, sdk, monkeypatch, case):
             assert events.index(finding) < events.index(closed)
             assert finding["stage"] == "pre_admission"
             assert finding["exception_type"] in ("ObservationError", "OTHER", "ValueError")
+            if case == "open_order":
+                assert finding["reason"] == "incomplete_or_open_orders"
+            if case == "holding":
+                assert finding["reason"] == "buy_existing_position"
             if case == "unknown":
                 assert finding["reason"] == "sell_unrecognized_packet"
             if case == "cleanup_race":
