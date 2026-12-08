@@ -254,6 +254,78 @@ SCOPED_TEMPORAL_FILES = {
         "5d2c33853b8f1a1c7f7df13ab51e1b764fc7ac528f904db78dcb34829143f708",
     ),
 }
+SNAPSHOT_ARCHIVE_BASE = "4e9fd363e464d7b5ba309bbb47422834cafe97fc"
+# Protected changes in the audited Snapshot Archive commit 3d9af08d0b4b573ffd6b98972889997c10755fec.
+SNAPSHOT_ARCHIVE_FILES = {
+    "src/alphaforge/ibkr/activation_io.py": (
+        "100644",
+        "123831d19a05183deb6e3bb7052a82e55bba2e964f748febdba41d009e5793f3",
+    ),
+    "src/alphaforge/ibkr/native_persistence.py": (
+        "100644",
+        "30279490c20deb6456faa5afa0a1f2acb752dbb4d653aba819d46b067f88bd96",
+    ),
+    "src/alphaforge/ibkr/paper_archive.py": (
+        "100644",
+        "8ba97185e25dbb7b5434d90842f6458796a9ad624ae7504b9c56bb14c2523081",
+    ),
+    "src/alphaforge/ibkr/paper_buy_presend_evidence.py": (
+        "100644",
+        "4c4b7c34abf51495412b010dca87f8b3c56ee9f9dadd045a17be00275a05af64",
+    ),
+    "src/alphaforge/ibkr/paper_buy_runtime.py": (
+        "100644",
+        "e6a2c5073f89a2f573cea3de91f0ec448f6af8dacf7adee3ccd8ee4d02d17630",
+    ),
+    "src/alphaforge/ibkr/paper_execution.py": (
+        "100644",
+        "686eba1138a24b9f39fa0f9a19d158ad9ed694fc9f8baa58c482fcc07e11a6eb",
+    ),
+    "src/alphaforge/ibkr/paper_execution_register.py": (
+        "100644",
+        "17a292f17d0276e7e5caf089feaf3b583ed9413cd4e00e0ee6cd494bb9741f1b",
+    ),
+    "src/alphaforge/ibkr/paper_operational.py": (
+        "100644",
+        "7abd3b0729fe6238c853d6ee9eefde6073ae7aed5b9dd2a0204812b23b029ddb",
+    ),
+    "src/alphaforge/ibkr/paper_sell.py": (
+        "100644",
+        "dd0c40d35e682566d457a3957ff13a780db08617718369dbd7fae81cd82e09a6",
+    ),
+    "src/alphaforge/ibkr/paper_sell_recovery.py": (
+        "100644",
+        "1674e3664454dfdd9845bdf4232f5ec3cfa02393205df485a518ff845965c71f",
+    ),
+    "src/alphaforge/ibkr/paper_sell_runtime.py": (
+        "100644",
+        "608bbbe69520309e5f186364f1d797526e97fea5343685569ab9db5a61a87661",
+    ),
+    "src/alphaforge/ibkr/runtime_lease.py": (
+        "100644",
+        "0ef9a48e00ddbc388f376d8f60e79ba5c101b0d7fc69dc99ace125a8d80b25ca",
+    ),
+    "src/alphaforge/ibkr/sdk_source.py": (
+        "100644",
+        "2ec678dafbe77e0d9d3f3a508713f09157c0604593a8ea81ab7f4ce409b3e5a8",
+    ),
+    "src/alphaforge/ibkr/wire.py": (
+        "100644",
+        "915ef3432d83cec0dbae48298a84a631490619406657c2d57a4a90376fd5897e",
+    ),
+    "src/alphaforge/ibkr/wire_transport.py": (
+        "100644",
+        "0248f7d2a21dbfbaae308e49726159bfb7a55d64c9c9a5d1c4d1fe844aadc90f",
+    ),
+    "src/alphaforge/paper/storage.py": (
+        "100644",
+        "94c07fff0a5429d8aa01ed31854081478104491ce7145c9200f581bc1528eeb3",
+    ),
+    "tools/ibkr_paper_operational.py": (
+        "100644",
+        "3d0787c4072560852f25e70184499a672541b67056d02158a1de102d29544c34",
+    ),
+}
 AUDIT_FILES = (BEFORE, AFTER, SELL_MANIFEST)
 
 # Git stores the owner execute bit and the object ID of the unfiltered blob.
@@ -745,7 +817,16 @@ def main() -> None:
             }
         ),
     )
-    current = revision_inventory(ROOT, previous, SCOPED_TEMPORAL_FILES)
+    git(ROOT, "merge-base", "--is-ancestor", SNAPSHOT_ARCHIVE_BASE, "HEAD")
+    previous = revision_inventory(
+        ROOT, previous, SCOPED_TEMPORAL_FILES, historical_commit=SNAPSHOT_ARCHIVE_BASE
+    )
+    current = revision_inventory(
+        ROOT,
+        previous,
+        SNAPSHOT_ARCHIVE_FILES,
+        additions=frozenset({"src/alphaforge/ibkr/paper_archive.py"}),
+    )
     print(f"PASS: historical 147 files and both original audit records at {AUDITED_HEAD}.")
     print(f"PASS: 161 protected files at {SELL_BASE}; historical source digest {MAIN_DIGEST}.")
     print(f"PASS: HEAD, index and worktree match {sum(map(protected, current))} reviewed files.")

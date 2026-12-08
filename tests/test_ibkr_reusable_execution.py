@@ -418,8 +418,7 @@ def test_buy_sell_buy_with_restart(book, run, tty):
     )
     folder = book / result["session"]
     (folder / "native.sqlite3").write_bytes(b"synthetic change")
-    with pytest.raises(ValueError, match="archive_changed"):
-        inspect(book)
+    assert inspect(book) == state
 
 
 @pytest.mark.parametrize("side", (Side.BUY, Side.SELL))
@@ -788,3 +787,35 @@ def test_archived_buy_approval_cannot_authorize_new_synthetic_sell(book, run, tt
     assert len(result["history"]) == 1
     assert result["active"]["phase"] == "CLAIMED"
     assert result["active"]["session"] != result["history"][0]["session"]
+
+
+def test_legacy_archives_keep_original_hash_contract(tmp_path):
+    root = tmp_path / "synthetic"
+    reg.enroll_synthetic(
+        root,
+        "DU123",
+        17,
+        opening_cash_holds=D(12),
+        opening_share_holds=0,
+        previous_order_id=0,
+    )
+    with reg._open(root, "DU123", 17) as book:
+        folder, _ = book.claim(Side.BUY, D(100), D(5))
+        book.declare(folder, {"order_id": 1})
+        for name in (reg.ATTEMPT, reg.ATTEMPT + ".lock", "native.sqlite3", "native.sqlite3.lock"):
+            path = folder / name
+            path.write_bytes(b"legacy bytes")
+            path.chmod(0o600)
+        legacy = dict(
+            session=folder.name, perm_id=12, exec_ids=("legacy.01",), artifacts=reg._files(folder)
+        )
+        # Encode the predecessor's historical row with its original checkpoint shape.
+        state = reg._transition(book.header, book.state, "DONE", legacy)
+        book.store.append("DONE", legacy, state)
+    before = (root / reg.DB).read_bytes()
+    with reg._open(root, "DU123", 17) as reopened:
+        assert reopened.state == state and reopened.state["retained"] == 117
+    assert (root / reg.DB).read_bytes() == before
+    (folder / "native.sqlite3").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="archive_changed"):
+        reg.inspect_register(root, "DU123", 17)

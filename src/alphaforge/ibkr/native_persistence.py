@@ -8,6 +8,7 @@ release a reservation, rearm a Kill Switch or authorize/resend an order.
 import hashlib
 import json
 import os
+import stat
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,7 +32,6 @@ from alphaforge.ibkr.paper_sell_callbacks import SellEchoTerms
 from alphaforge.paper.codec import dumps
 from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
 from alphaforge.paper.financial_admission import validate_contract
-from alphaforge.paper.local_inventory import _file_info
 from alphaforge.paper.models import OrderRecord, OrderState, amount, identifier
 from alphaforge.paper.storage import StateStore, StorageError
 
@@ -171,7 +171,7 @@ def _validate_binding(binding: NativeJournalBinding) -> None:
         and Path(binding.path).suffix == ".sqlite3",
         "journal_path",
     )
-    o.require(Path(binding.path) == Path(binding.path).resolve(), "journal_path")
+    o.require(".." not in Path(binding.path).parts, "journal_path")
     for value in (
         binding.prepared.order_id,
         binding.prepared.client_order_id,
@@ -329,35 +329,8 @@ class NativeEvidenceJournal:
         instance._failed = True
         instance._lock = RLock()
         try:
-            _validate_binding(binding)
-            o.require(
-                policy.native_orders == (binding.native_order,)
-                and policy.account == binding.owner.account
-                and policy.clientIds == (binding.owner.client_id,),
-                "journal_policy",
-            )
-            # Validate limits and optional verified generated message types before I/O.
-            replay_native_captures(
-                policy,
-                client_id=binding.owner.client_id,
-                limits=limits,
-                started_ns=0,
-                observed_ns=0,
-                captures=(),
-                problems=(),
-                wrapper_type=wrapper_type,
-            )
-            instance._binding, instance._policy, instance._limits = binding, policy, limits
-            instance._wrapper_type = wrapper_type
-            instance._payloads, instance._native = (), None
-            instance._header = {
-                "schema_version": 1,
-                "profile": PROFILE,
-                "binding": _binding_data(binding),
-                "policy": _policy_data(policy),
-                "limits": asdict(limits),
-                "protobuf": wrapper_type is not None,
-            }
+            instance._configure(binding, policy, limits, wrapper_type)
+            o.require(Path(binding.path) == Path(binding.path).resolve(), "journal_path")
             directory = _private_directory(Path(binding.path).parent)
             os.close(directory)
             if not create:
@@ -377,14 +350,7 @@ class NativeEvidenceJournal:
                 finally:
                     os.close(fd)
             else:
-                header, entries, checkpoint = instance._store.read()
-                o.require(dumps(header) == dumps(instance._header), "journal_registration")
-                o.require(len(entries) <= MAX_RECEIPTS, "journal_bound")
-                for kind, payload in entries:
-                    o.require(kind == "BROKER", "journal_kind")
-                    instance._state, instance._native = instance._apply(payload)
-                    instance._payloads += (payload,)
-                o.require(dumps(checkpoint) == dumps(instance._state), "journal_replay_mismatch")
+                instance._replay_rows(*instance._store.read())
             instance._failed = False
             return instance
         except BaseException as error:
@@ -392,6 +358,68 @@ class NativeEvidenceJournal:
             if not isinstance(error, Exception):
                 raise
             raise StorageError() from None
+
+    def _configure(self, binding, policy, limits, wrapper_type):
+        _validate_binding(binding)
+        o.require(
+            policy.native_orders == (binding.native_order,)
+            and policy.account == binding.owner.account
+            and policy.clientIds == (binding.owner.client_id,),
+            "journal_policy",
+        )
+        # Validate limits and optional verified generated message types before I/O.
+        replay_native_captures(
+            policy,
+            client_id=binding.owner.client_id,
+            limits=limits,
+            started_ns=0,
+            observed_ns=0,
+            captures=(),
+            problems=(),
+            wrapper_type=wrapper_type,
+        )
+        self._binding, self._policy, self._limits = binding, policy, limits
+        self._wrapper_type = wrapper_type
+        self._payloads, self._native = (), None
+        self._header = {
+            "schema_version": 1,
+            "profile": PROFILE,
+            "binding": _binding_data(binding),
+            "policy": _policy_data(policy),
+            "limits": asdict(limits),
+            "protobuf": wrapper_type is not None,
+        }
+
+    def _replay_rows(self, header, entries, checkpoint):
+        o.require(dumps(header) == dumps(self._header), "journal_registration")
+        o.require(len(entries) <= MAX_RECEIPTS, "journal_bound")
+        for kind, payload in entries:
+            o.require(kind == "BROKER", "journal_kind")
+            self._state, self._native = self._apply(payload)
+            self._payloads += (payload,)
+        o.require(dumps(checkpoint) == dumps(self._state), "journal_replay_mismatch")
+
+    @classmethod
+    def replay_sealed(cls, binding, policy, limits, wrapper_type, rows, evaluated_at):
+        """Use only the supplied, structurally validated archive rows for receipt recovery."""
+        replay = cls.__new__(cls)
+        replay._configure(binding, policy, limits, wrapper_type)
+        replay._state = replay._initial()
+        replay._replay_rows(*rows)
+        replay._failed = False
+        return replay._recovery_report(evaluated_at)
+
+    def seal(self):
+        with self._lock:
+            o.require(not self._failed, "journal_fenced")
+            self._private_files()
+            self._store.seal(self._state)
+
+    def sealed_image(self, maximum):
+        with self._lock:
+            o.require(not self._failed, "journal_fenced")
+            self._private_files()
+            return self._store.sealed_image(self._state, maximum=maximum)
 
     def _initial(self) -> dict:
         return {
@@ -410,11 +438,15 @@ class NativeEvidenceJournal:
             Path(self._binding.path),
             self._store.path.with_name(self._store.path.name + ".lock"),
         ):
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-            try:
-                _file_info(path, fd)
-            finally:
-                os.close(fd)
+            info = path.lstat()
+            o.require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_nlink == 1
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600,
+                "journal_private_file",
+            )
+        self._store._check_path()
 
     def _apply(self, payload: dict) -> tuple[dict, NativeObservation]:
         o.require(
@@ -595,33 +627,37 @@ class NativeEvidenceJournal:
     def report(self, *, evaluated_at: datetime) -> RecoveryReport:
         with self._lock:
             _utc(evaluated_at)
-            incomplete = list(self._state["incomplete"])
-            quarantine = list(self._state["quarantine"])
             if not self._failed:
                 try:
                     self._private_files()
                     self._store.assert_revision()
                 except Exception:
                     self._failed = True
-            if self._failed:
-                quarantine.append("journal_fenced")
-            if self._payloads:
-                last = self._payloads[-1]
-                if evaluated_at < last["evaluated_at"]:
-                    quarantine.append("current_clock_rollback")
-                if (
-                    evaluated_at - self._binding.acquisition_started_at >= self._binding.max_age
-                    or evaluated_at >= last["provenance"]["expires_at"]
-                ):
-                    incomplete.append("stale_current_evidence")
-            return RecoveryReport(
-                self._native,
-                self._binding.reservation,
-                self._binding.transmission_claim,
-                len(self._payloads),
-                tuple(quarantine),
-                tuple(incomplete),
-            )
+            return self._recovery_report(evaluated_at)
+
+    def _recovery_report(self, evaluated_at):
+        _utc(evaluated_at)
+        incomplete = list(self._state["incomplete"])
+        quarantine = list(self._state["quarantine"])
+        if self._failed:
+            quarantine.append("journal_fenced")
+        if self._payloads:
+            last = self._payloads[-1]
+            if evaluated_at < last["evaluated_at"]:
+                quarantine.append("current_clock_rollback")
+            if (
+                evaluated_at - self._binding.acquisition_started_at >= self._binding.max_age
+                or evaluated_at >= last["provenance"]["expires_at"]
+            ):
+                incomplete.append("stale_current_evidence")
+        return RecoveryReport(
+            self._native,
+            self._binding.reservation,
+            self._binding.transmission_claim,
+            len(self._payloads),
+            tuple(quarantine),
+            tuple(incomplete),
+        )
 
     def close(self) -> None:
         with self._lock:

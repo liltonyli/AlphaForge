@@ -8,9 +8,10 @@ Supplied Python SDK classes are trusted; this is not an OS security sandbox.
 import inspect
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from copy import copy
 from dataclasses import dataclass
-from threading import Condition, RLock
+from threading import Condition, Event, RLock
 from time import monotonic_ns
 from types import FunctionType, MethodType, SimpleNamespace
 from typing import Literal
@@ -143,6 +144,7 @@ class _PacketQueue:
                 self._packets.append(packet)
                 self._bytes += len(data)
                 self._waiting = None
+                self._condition.notify_all()
                 self._high_packets = max(self._high_packets, len(self._packets))
                 self._high_bytes = max(self._high_bytes, self._bytes)
             except BaseException as exc:
@@ -171,6 +173,17 @@ class _PacketQueue:
             self._bytes -= len(packet.data)
             self._condition.notify_all()
             return packet
+
+    def wait_for_packet(self, timeout: float) -> None:
+        # Single consumer. Rechecking the predicate under the producer's lock
+        # also covers a put between releasing ordered I/O and entering wait.
+        with self._condition:
+            self._condition.wait_for(
+                lambda: (
+                    self._packets or self._rejection or self.owner.closing or self.owner.violated
+                ),
+                timeout=timeout,
+            )
 
     def pending(self) -> bool:
         with self._condition:
@@ -256,6 +269,12 @@ class _WireBoundary(OfflineSDKBoundary):
     def closed(self) -> bool:
         return self._closed and (self.connection is None or self.connection.fenced)
 
+    @property
+    def resources_released(self) -> bool:
+        return (self.connection is None or self.connection.fenced) and (
+            self.reader is None or self.reader_joined
+        )
+
     def _connection_factory(self, host: str, port: int) -> FramedConnection:
         require(self.connection is None, "wire_connection_reuse")
         self.connection = FramedConnection(self, host, port)
@@ -263,6 +282,7 @@ class _WireBoundary(OfflineSDKBoundary):
 
     def _reader_factory(self, connection, queue):
         native_run = _bound(self.sdk.reader.run)
+        self._reader_exited = Event()
         owner = self
 
         class OwnedReader(self.sdk.reader):
@@ -279,6 +299,7 @@ class _WireBoundary(OfflineSDKBoundary):
                             connection.disconnect()
                         except BaseException:
                             owner.fail("wire_socket_close_failed")
+                    owner._reader_exited.set()
 
         self.reader = OwnedReader(connection, queue)
         self.reader.daemon = True
@@ -404,35 +425,57 @@ class _WireBoundary(OfflineSDKBoundary):
     def close(self) -> None:
         self._closed = True  # Fence encoder entry before any external close work.
         self.closing = True
-        self.queue.wake()
-        self._active = "disconnect"
         failure = None
-        try:
-            _bound(self.sdk.client.disconnect)(self._client)
-        except BaseException as exc:
-            failure = exc
-        finally:
-            self._active = None
-        # Independent cleanup stages: one failure cannot skip physical close,
-        # reader join or the assessment of retained ingress.
-        try:
+
+        def step(code, action):
+            nonlocal failure
+            try:
+                action()
+            except BaseException as exc:
+                if failure is None:
+                    failure = exc
+                    latch = getattr(self, "latch_transport_failure", None)
+                    if latch is not None:
+                        with suppress(BaseException):
+                            latch(exc, code)
+                self.fail(code)
+                return False
+            return True
+
+        def sdk_disconnect():
+            self._active = "disconnect"
+            try:
+                _bound(self.sdk.client.disconnect)(self._client)
+            finally:
+                self._active = None
+
+        def physical_close():
             if self.connection is not None and not self.connection.fenced:
                 self.connection.disconnect()
-        except BaseException as exc:
-            failure = failure or exc
-        try:
-            if self.reader is not None:
-                self.reader.join(timeout=0.2)
-                self.reader_joined = not self.reader.is_alive()
-                if not self.reader_joined:
-                    self.fail("wire_reader_not_joined")
-        except BaseException as exc:
-            self.fail("wire_reader_not_joined")
-            failure = failure or exc
-        if self.queue.pending() or (
-            self.connection is not None and self.connection.has_buffered_bytes
-        ):
-            self.fail("wire_pending_ingress_at_close")
+                require(self.connection.fenced, "wire_socket_not_fenced")
+
+        def join_reader():
+            remaining = max(0, join_end_ns - monotonic_ns()) / 1_000_000_000
+            self.reader.join(timeout=remaining)
+            self.reader_joined = self._reader_exited.is_set() and not self.reader.is_alive()
+            require(self.reader_joined, "wire_reader_not_joined")
+
+        def inspect_ingress():
+            if self.queue.pending() or (
+                self.connection is not None and self.connection.has_buffered_bytes
+            ):
+                self.fail("wire_pending_ingress_at_close")
+
+        step("wire_queue_wake_failed", self.queue.wake)
+        step("wire_sdk_disconnect_failed", sdk_disconnect)
+        step("wire_socket_close_failed", physical_close)
+        if self.reader is not None:
+            self.reader_joined = False
+            join_end_ns = monotonic_ns() + 200_000_000
+            if not step("wire_reader_not_joined", join_reader):
+                # One bounded cleanup-only attempt after an interrupted join.
+                step("wire_reader_not_joined", join_reader)
+        step("wire_close_inspection_failed", inspect_ingress)
         if failure is not None:
             raise failure
 

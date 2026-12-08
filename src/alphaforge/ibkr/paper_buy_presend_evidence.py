@@ -178,7 +178,9 @@ def verify_legacy_failure(header: dict, entries: tuple, sdk: SDKBindings) -> dat
     return previous_utc + timedelta(microseconds=(elapsed_ns + 999) // 1000)
 
 
-def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tags):
+def verified_acquisition_wire(
+    sdk, proposal, wire, callbacks, created_at, *, tags, final_writes=None
+):
     """Reassemble every physical read and compare every outbound byte to the official encoder."""
     require(type(wire) is tuple and 1 <= len(wire) <= 2048, "presend_wire_bound")
     require(type(callbacks) is tuple and 3 <= len(callbacks) <= 512, "presend_callback_bound")
@@ -270,6 +272,8 @@ def verified_acquisition_wire(sdk, proposal, wire, callbacks, created_at, *, tag
     version = int(fields[0])
     require(219 <= version <= 226, "presend_server_version")
     expected = _expected_writes(sdk, proposal, version, tags=tags)
+    if final_writes is not None:
+        expected.update(final_writes)
     require(tuple(writes) == tuple(expected), "presend_write_inventory")
     require(
         all(writes[name][1] == value for name, value in expected.items()), "presend_write_bytes"

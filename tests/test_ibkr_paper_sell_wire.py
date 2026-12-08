@@ -318,7 +318,9 @@ def harness(sdk, request, tmp_path, monkeypatch):
 
                     changed = Position(account=P.account, position="0", avgCost=0)
                     peer.push(sdk.comm.make_msg_proto(261, changed.SerializeToString()))
-            return prompt.split("Type exactly: ")[-1].strip()
+            answer = prompt.split("Type exactly: ")[-1].strip()
+            clock = kwargs.get("accepted_clock")
+            return (answer, clock()) if clock is not None else answer
 
         if not real_terminal:
             monkeypatch.setattr(OperatorTerminal, "read", read)

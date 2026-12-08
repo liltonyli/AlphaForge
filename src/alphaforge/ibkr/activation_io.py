@@ -129,7 +129,15 @@ class OperatorTerminal:
         finally:
             os.close(current)
 
-    def read(self, prompt: str, *, secret: bool, deadline_ns: int) -> str:
+    def read(
+        self,
+        prompt: str,
+        *,
+        secret: bool,
+        deadline_ns: int,
+        accepted_clock=None,
+        prompt_start_ns=None,
+    ):
         original = termios.tcgetattr(self._fd)
         current = original.copy()
         current[3] &= ~termios.ECHO
@@ -139,6 +147,8 @@ class OperatorTerminal:
             offset = 0
             while offset < len(data):
                 require(monotonic_ns() < deadline_ns, "operator_approval_expired")
+                if offset == 0 and prompt_start_ns is not None:
+                    require(monotonic_ns() < prompt_start_ns, "paper_admission_expired")
                 written = os.write(self._fd, data[offset:])
                 require(written > 0, "operator_prompt_incomplete")
                 offset += written
@@ -152,10 +162,12 @@ class OperatorTerminal:
                 char = os.read(self._fd, 1)
                 require(bool(char), "operator_approval_missing")
                 if char in {b"\n", b"\r"}:
+                    accepted = accepted_clock() if accepted_clock is not None else None
                     break
                 result.extend(char)
                 require(len(result) <= 256, "operator_input_bound")
-            return result.decode("ascii")
+            answer = result.decode("ascii")
+            return (answer, accepted) if accepted_clock is not None else answer
         finally:
             termios.tcsetattr(self._fd, termios.TCSAFLUSH, original)
             os.write(self._fd, b"\n")

@@ -168,8 +168,7 @@ def approved_transfer(
     require_quiescent(path)
     store = StateStore(path, create=False, execution=True, timeout=0.1)
     try:
-        store._connection.execute("PRAGMA fullfsync=ON")
-        require(store._connection.execute("PRAGMA fullfsync").fetchone() == (1,), "sell_fullfsync")
+        store.enable_fullfsync()
         require(os.path.samestat(lock, (root / "sell.sqlite3.lock").lstat()), "sell_original_lock")
         require_quiescent(path)
         raw = _read_original(path, max_bytes=64 * 1024 * 1024)

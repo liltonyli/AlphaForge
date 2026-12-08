@@ -13,7 +13,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from threading import Condition, RLock, get_ident
+from functools import wraps
+from threading import Condition, RLock, current_thread, get_ident
 from typing import Literal
 
 from alphaforge.ibkr.collector import CollectorConfig
@@ -228,6 +229,25 @@ class WriteReceipt:
     completed_record: int | None
 
 
+def _sdk_connect_io(method):
+    """Retain foreground handshake failures after releasing I/O, before SDK translation."""
+
+    @wraps(method)
+    def call(self, *args):
+        try:
+            return method(self, *args)
+        except BaseException as exc:
+            if (
+                getattr(self.owner, "connecting", False)
+                and self.owner.reader is not current_thread()
+            ):
+                self._latch_failure(exc, "socket_connect_failed")
+                self._persist_connect_failure()
+            raise
+
+    return call
+
+
 class FramedConnection:
     """Exactly one bounded frame per recvMsg; never drop handshake remainder."""
 
@@ -252,7 +272,9 @@ class FramedConnection:
         self._writers_waiting = 0
 
     @contextmanager
-    def _ordered_io(self, *, writing: bool, cleanup: bool = False) -> Iterator[None]:
+    def _ordered_io(
+        self, *, writing: bool, cleanup: bool = False, until_ns: int | None = None
+    ) -> Iterator[None]:
         """Serialize socket calls with evidence; waiting writers precede new reads.
 
         The reader's bounded recv cannot starve a queued request. Reentrancy is
@@ -267,7 +289,12 @@ class FramedConnection:
                 while self._io_owner not in {None, identity} or (
                     self._io_owner is None and not writing and self._writers_waiting
                 ):
-                    self._io_condition.wait(timeout=min(0.05, self._remaining(cleanup=cleanup)))
+                    timeout = min(0.05, self._remaining(cleanup=cleanup))
+                    if until_ns is not None:
+                        left = until_ns - self.owner.clock()
+                        require(left > 0, "paper_admission_expired")
+                        timeout = min(timeout, left / 1_000_000_000)
+                    self._io_condition.wait(timeout=timeout)
                 self._io_owner = identity
                 self._io_depth += 1
             finally:
@@ -323,21 +350,37 @@ class FramedConnection:
         require(now < end, "wire_deadline")
         return (end - now) / 1_000_000_000
 
+    def _latch_failure(self, exc, reason):
+        latch = getattr(self.owner, "latch_transport_failure", None)
+        if latch is not None:
+            latch(exc, reason)
+
+    def _persist_connect_failure(self):
+        persist = getattr(self.owner, "persist_transport_failure", None)
+        if persist is not None:
+            persist()
+
     def connect(self) -> None:
         require(self._socket is None, "wire_connection_reuse")
         endpoint = self.owner.config.endpoint
         require((self.host, self.port) == (endpoint.host, endpoint.port), "wire_endpoint_conflict")
-        self._socket = self.owner.activation.open_socket()
-        self.fenced = False
         try:
+            self.fenced = False
+            self._socket = self.owner.activation.open_socket()
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
             with self.owner.activation.authorized_io():
-                self._socket.connect((self.host, self.port))
+                try:
+                    self._socket.connect((self.host, self.port))
+                except BaseException as exc:
+                    self._latch_failure(exc, "socket_connect_failed")
+                    raise
             require(self._lifecycle("connect_returned"), "wire_lifecycle_evidence_failed")
             self._remaining()
             self._connected = True
         except BaseException as exc:
+            self._latch_failure(exc, "socket_connect_failed")
+            self._persist_connect_failure()
             self._failure(exc, "socket_connect_failed")
             self.disconnect()
             raise
@@ -353,6 +396,7 @@ class FramedConnection:
         require(self._pending is None, "wire_overlapping_write")
         self._pending = operation, packet
 
+    @_sdk_connect_io
     def sendMsg(self, packet: bytes) -> int:
         cleanup = self._pending is not None and self._pending[0] in {
             "cancelAccountSummary",
@@ -379,8 +423,13 @@ class FramedConnection:
             try:
                 while written < len(packet):
                     self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
+                    remaining_packet = packet[written:]
                     with self.owner.activation.authorized_io():
-                        n = self._socket.send(packet[written:])
+                        try:
+                            n = self._socket.send(remaining_packet)
+                        except BaseException as exc:
+                            self._latch_failure(exc, "wire_write_failed")
+                            raise
                     require(
                         type(n) is int and 0 < n <= len(packet) - written,
                         "wire_short_write_failure",
@@ -395,9 +444,16 @@ class FramedConnection:
                 self.writes[operation] = WriteReceipt(begin, completed)
                 return written
             except BaseException as exc:
+                self._latch_failure(exc, "wire_write_failed")
                 self.writes[operation] = WriteReceipt(begin, None)
                 self._failure(exc, "wire_write_failed")
-                self.owner.trace.add("outbound", operation, packet, written=written, complete=False)
+                try:
+                    self.owner.trace.add(
+                        "outbound", operation, packet, written=written, complete=False
+                    )
+                except BaseException:
+                    self.owner.fail("wire_write_evidence_failed")
+                    raise
                 raise
 
     def _packet(self) -> bytes | None:
@@ -438,10 +494,11 @@ class FramedConnection:
             self._negotiated = True
         return packet
 
+    @_sdk_connect_io
     def recvMsg(self) -> bytes:
-        try:
-            while self.isConnected():
-                with self._ordered_io(writing=False):
+        while self.isConnected():
+            with self._ordered_io(writing=False):
+                try:
                     self._remaining()
                     packet = self._packet()
                     if packet is not None:
@@ -463,15 +520,17 @@ class FramedConnection:
                     self._buffer.extend(chunk)
                     require(len(self._buffer) <= 69_636, "wire_buffer_bound")
                     self._segments.append((len(chunk), mark))
-            return b""
-        except BaseException as exc:
-            if not self.owner.closing:
-                self._failure(exc, "wire_receive_failed")
-            raise
+                except BaseException as exc:
+                    if not self.owner.closing:
+                        self._latch_failure(exc, "wire_receive_failed")
+                        self._failure(exc, "wire_receive_failed")
+                    raise
+        return b""
 
     def disconnect(self) -> None:
         self._connected = False
         if self._socket is None:
+            self.fenced = True
             return
         try:
             self._lifecycle("physical_close_attempt")
@@ -479,7 +538,8 @@ class FramedConnection:
             require(self._socket.fileno() < 0, "wire_socket_not_fenced")
             self.fenced = True
             self._lifecycle("physical_close_confirmed")
-        except BaseException:
+        except BaseException as exc:
+            self._latch_failure(exc, "wire_socket_close_failed")
             self.owner.fail("wire_socket_close_failed")
             self._lifecycle("physical_close_failed", complete=False)
             raise

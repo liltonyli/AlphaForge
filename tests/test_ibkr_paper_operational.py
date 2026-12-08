@@ -580,6 +580,15 @@ def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packe
     assert "order_payload_hex" in approval and "native_summary" in approval
     with op._open_operational(sdk, source) as book:
         (archive,) = book.state["history"]
+        from alphaforge.ibkr.paper_archive import _unpack
+
+        (done,) = [ev for kind, ev in book.store.read()[1] if kind == "DONE"]
+        attempt, native, _ = _unpack(done, None)
+        assert (
+            done["snapshot_version"] == 1 and done["snapshot_sha256"] == archive["snapshot_sha256"]
+        )
+        assert native[2]["receipts"] == len(native[1]) == 1
+        assert attempt[2]["status"] == "FILLED_OBSERVED" and not attempt[2]["retry_authorized"]
         assert book.state["pilot_consumed"] and not archive["functional_signoff"]
         assert (archive["side"], archive["phase"]) == ("buy", "ARCHIVED")
         assert book.state["retained"] == opening + D(105)
@@ -974,11 +983,12 @@ def test_cutoff_expires_during_admission(issue, monkeypatch, at):
             expired = True
         return answer
 
-    def complete_ingress_check(self):
+    def complete_ingress_check(self, **kwargs):
         nonlocal expired
-        clear(self)
+        result = clear(self, **kwargs)
         if at == "physical" and self._active == "placeOrder":
             expired = True
+        return result
 
     monkeypatch.setattr(paper_pilot_evidence, "_clock", adjusted_clock)
     monkeypatch.setattr(OperatorTerminal, "read", prompt)
@@ -1454,3 +1464,717 @@ def test_physical_write_rechecks_native_state_after_owner_approval(
     with pytest.raises(ValueError):
         order(oid=351)
     assert peers[1].endpoint is None
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        "buffer",
+        "handoff",
+        "queued",
+        "projected",
+        "unknown",
+        "decode",
+        "rejection",
+        "disconnect",
+        "funds",
+        "identity",
+        "holding",
+        "open_order",
+        "continuous",
+        "quote_expired",
+        "cutoff_expired",
+        "diagnostic_failure",
+        "storage_failure",
+        "cleanup_race",
+        "early_wake",
+    ],
+)
+def test_pre_admission_interleaving(issue, enrolled, sdk, monkeypatch, case):
+    """One physical read, pinned EReader and decoder. Only scheduling and clock are controlled."""
+    from threading import Event
+
+    from ibapi.protobuf.AccountSummary_pb2 import AccountSummary
+    from ibapi.protobuf.Contract_pb2 import Contract
+    from ibapi.protobuf.NextValidId_pb2 import NextValidId
+    from ibapi.protobuf.OpenOrder_pb2 import OpenOrder
+    from ibapi.protobuf.Position_pb2 import Position
+    from ibapi.protobuf.TickGeneric_pb2 import TickGeneric
+    from ibapi.protobuf.TickSize_pb2 import TickSize
+
+    from alphaforge.ibkr import paper_pilot_evidence as evidence
+
+    def frame(code, msg):
+        return sdk.comm.make_msg_proto(code, msg.SerializeToString())
+
+    first = frame(202, TickSize(reqId=9003, tickType=8, size="17"))
+    second = frame(245, TickGeneric(reqId=9003, tickType=49, value=0.0))
+    order, peers = issue
+    ready, release, delivered = Event(), Event(), Event()
+    observed, reviewed, boundaries = [], [], []
+    clock = rt.monotonic_ns
+    evidence_clock = evidence._clock
+    expired = False
+    extra_ns = 0
+    monkeypatch.setattr(rt, "monotonic_ns", lambda: clock() + extra_ns)
+
+    def cutoff_clock():
+        at, ns = evidence_clock()
+        return (at + timedelta(minutes=20), ns + 1_200_000_000_000) if expired else (at, ns)
+
+    monkeypatch.setattr(evidence, "_clock", cutoff_clock)
+    confirm = rt._confirm
+
+    def inspect_review(terminal, review, *args, **kw):
+        reviewed.append(review)
+        return confirm(terminal, review, *args, **kw)
+
+    monkeypatch.setattr(rt, "_confirm", inspect_review)
+    original_invoke = rt._PaperBoundary.invoke
+
+    def invoke(boundary, name, args=()):
+        nonlocal second, expired, extra_ns
+        if name != "cancelMktData":
+            return original_invoke(boundary, name, args)
+        boundaries.append(boundary)
+        peer = peers[-1]
+        capture = boundary.capture
+        contract = Contract(
+            conId=756733,
+            symbol="SPY",
+            secType="STK",
+            currency="USD",
+            exchange="ARCA",
+            primaryExch="ARCA",
+            localSymbol="SPY",
+            tradingClass="SPY",
+            strike=0,
+        )
+        opened = OpenOrder(orderId=53, contract=contract)
+        opened.order.orderId, opened.order.clientId = 53, 19
+        opened.order.account, opened.order.permId = capture.accounts, 12348
+        opened.order.totalQuantity, opened.order.action = "1", "SELL"
+        opened.order.parentId = 0
+        opened.orderState.status = "Submitted"
+        alternatives = {
+            "open_order": frame(205, opened),
+            "unknown": sdk.comm.make_msg_proto(999, b""),
+            "diagnostic_failure": sdk.comm.make_msg_proto(999, b""),
+            "storage_failure": sdk.comm.make_msg_proto(999, b""),
+            "decode": sdk.comm.make_msg_proto(245, b"\xff"),
+            "identity": frame(209, NextValidId(orderId=351)),
+            "funds": frame(
+                263,
+                AccountSummary(
+                    reqId=9001,
+                    account=capture.accounts,
+                    tag="AvailableFunds",
+                    value="1",
+                    currency="USD",
+                ),
+            ),
+            "holding": frame(
+                261, Position(account=capture.accounts, contract=contract, position="1", avgCost=99)
+            ),
+        }
+        second = alternatives.get(case, second)
+        queue = boundary.queue
+        put, wait_packet = queue.put, queue.wait_for_packet
+
+        def gated_put(data):
+            if data == second[4:] and case not in {"queued", "projected", "buffer", "continuous"}:
+                ready.set()
+                assert release.wait(4)
+                if case == "disconnect":
+                    peer.close()
+                if case == "rejection":
+                    put(data)
+                    # Reuse the same native packet identity. The real queue must reject it.
+            put(data)
+            if data == first[4:] and case == "buffer":
+                ready.set()
+                assert release.wait(4)
+            if data == second[4:]:
+                delivered.set()
+                if case in {"queued", "projected", "continuous"}:
+                    ready.set()
+
+        def wait_packet_observed(timeout):
+            nonlocal expired, extra_ns
+            observed.append(
+                (
+                    boundary.connection.has_buffered_bytes,
+                    boundary.last_decoded is boundary.connection.last_packet,
+                    queue.residual()["queued_packets"],
+                )
+            )
+            if case == "cleanup_race":
+                extra_ns = 16_000_000_000
+            elif case == "early_wake" and len(observed) == 1:
+                # Wake the real waiter with no published packet; the predicate must hold.
+                queue.wake()
+                wait_packet(0.002)
+                assert not queue.residual()["queued_packets"]
+                return
+            else:
+                release.set()
+            if case == "cutoff_expired":
+                expired = True
+            if case == "quote_expired":
+                # Advance elapsed wall time for the existing snapshot through slot.now.
+                before = boundary.slot.now
+                monkeypatch.setattr(boundary.slot, "now", lambda: before() + timedelta(seconds=31))
+            if case in {"handoff", "buffer"}:
+                # Publish before the wait begins: exercises the lost-notification window.
+                assert delivered.wait(4)
+            wait_packet(timeout)
+
+        if case == "cleanup_race":
+            original_wake = queue.wake
+
+            def wake():
+                original_wake()
+                if boundary.closing:
+                    release.set()
+
+            monkeypatch.setattr(queue, "wake", wake)
+        monkeypatch.setattr(queue, "put", gated_put)
+        monkeypatch.setattr(queue, "wait_for_packet", wait_packet_observed)
+        if case == "continuous":
+            pump = rt._pump
+
+            def timed_pump(b, c):
+                nonlocal extra_ns
+                result = pump(b, c)
+                if result and c.captures[-1].name == "tickGeneric":
+                    extra_ns += 5_000_000_000
+                return result
+
+            monkeypatch.setattr(rt, "_pump", timed_pump)
+
+        peer.push(first + second * (24 if case == "continuous" else 1))
+        assert ready.wait(4)
+        if case == "projected":
+            assert rt._pump(boundary, capture) and rt._pump(boundary, capture)
+        return original_invoke(boundary, name, args)
+
+    monkeypatch.setattr(rt._PaperBoundary, "invoke", invoke)
+    if case == "diagnostic_failure":
+        original_commit = rt._Attempt.commit
+
+        def fail_diagnostic(slot, kind, event, **changes):
+            if event.get("event") == "primary_failure":
+                raise OSError("synthetic persistence failure")
+            return original_commit(slot, kind, event, **changes)
+
+        monkeypatch.setattr(rt._Attempt, "commit", fail_diagnostic)
+
+    if case == "storage_failure":
+        append = rt.StateStore.append
+
+        def fail_primary_append(store, kind, event, state):
+            if event.get("event") == "primary_failure":
+                raise OSError("fictional-private-detail")
+            return append(store, kind, event, state)
+
+        monkeypatch.setattr(rt.StateStore, "append", fail_primary_append)
+
+    good = case in {"buffer", "handoff", "queued", "projected", "early_wake"}
+    try:
+        if good:
+            assert order()["phase"] == "ARCHIVED"
+        else:
+            with pytest.raises(Exception) as caught:
+                order()
+    finally:
+        release.set()
+    peer = peers[-1]
+    assert peer.closed and boundaries[0].reader_joined
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, _, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    events = [event for kind, event in entries if kind == "BROKER"]
+    if case == "storage_failure":
+        assert str(caught.value) == "sell_unrecognized_packet"
+        assert [event["event"] for event in events] == ["closed"]
+        assert events[0]["wire"] and not (reviewed or peer.order_writes)
+        return
+    (closed,) = [event for event in events if event.get("event") == "closed"]
+    primary = [event for event in events if event.get("event") == "primary_failure"]
+    sources = [event for event in events if event.get("event") == "admission_sources"]
+    if good:
+        assert not primary and len(peer.order_writes) == len(sources) == len(reviewed) == 1
+        source = dict(sources[0])
+        source.pop("event")
+        assert rt.digest(source) == reviewed[0]["admission_sources_sha256"]
+        assert [c["name"] for c in source["callbacks"]][-4:] == [
+            "tickSizeProtoBuf",
+            "tickSize",
+            "tickGenericProtoBuf",
+            "tickGeneric",
+        ]
+        assert any(r["data"] == (first + second).hex() for r in source["wire"])
+        assert reviewed[0]["order_payload_hex"] == peer.order_writes[0][8:].hex()
+        if case == "buffer":
+            assert observed[0] == (True, True, 0)
+        elif case == "handoff":
+            assert observed[0] == (False, False, 0)
+        elif case == "early_wake":
+            assert len(observed) >= 2
+        else:
+            assert not observed
+    else:
+        assert not (peer.order_writes or sources or reviewed)
+        assert not closed["finished"]
+        if case == "diagnostic_failure":
+            assert not primary and str(caught.value) == "sell_unrecognized_packet"
+        else:
+            (finding,) = primary
+            assert events.index(finding) < events.index(closed)
+            assert finding["stage"] == "pre_admission"
+            assert finding["exception_type"] in ("ObservationError", "OTHER", "ValueError")
+            if case == "open_order":
+                assert finding["reason"] == "incomplete_or_open_orders"
+            if case == "holding":
+                assert finding["reason"] == "buy_existing_position"
+            if case == "unknown":
+                assert finding["reason"] == "sell_unrecognized_packet"
+            if case == "cleanup_race":
+                assert set(closed["problems"]) == {
+                    "wire_queue_closed",
+                    "wire_queue_rejected",
+                    "wire_pending_ingress_at_close",
+                }
+            if case in ("continuous", "quote_expired", "cleanup_race"):
+                assert finding["reason"] == "paper_admission_expired"
+            if case == "cutoff_expired":
+                assert finding["reason"] == "pilot_expired_or_clock_disagreement"
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("changed", ["args", "payload"])
+def test_admission_rechecks_preencoded_order(issue, monkeypatch, changed):
+    acquire = rt._acquire
+
+    def drift(*call):
+        args, payload, end = acquire(*call)
+        if changed == "args":
+            args[2].lmtPrice += 1
+        else:
+            payload = payload + b"invalid"
+        return args, payload, end
+
+    monkeypatch.setattr(rt, "_acquire", drift)
+    with pytest.raises(rt.observations.ObservationError, match="^paper_order_binding_changed$"):
+        issue[0]()
+    assert not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_archive_boundary_disables_attempt_notes(issue, enrolled, sdk, monkeypatch, after_commit):
+    """Interruption on either side of the actual register transaction preserves sealed bytes."""
+    saved = {}
+    append = rt.StateStore.append_done
+
+    def interrupt(store, encoded, state):
+        from alphaforge.paper.codec import loads
+
+        saved.update(loads(encoded))
+        if after_commit:
+            append(store, encoded, state)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rt.StateStore, "append_done", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        issue[0]()
+    (folder,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    from alphaforge.ibkr.paper_archive import _unpack
+
+    attempt, _, _ = _unpack(saved, None)
+    assert attempt == paper_sell_postfill.read_snapshot(folder.read_bytes())
+    if after_commit:
+        with op._open_operational(sdk, enrolled[2]) as book:
+            assert book.state["active"] is None and book.state["pilot_consumed"]
+    else:
+        with pytest.raises(ValueError):
+            with op._open_operational(sdk, enrolled[2]):
+                pytest.fail("uncommitted DONE with higher custody witnesses reopened")
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_uncertain_optional_commit_fences_mandatory_writes(issue, enrolled, monkeypatch):
+    append = rt.StateStore.append
+
+    def uncertain(store, kind, event, state):
+        result = append(store, kind, event, state)
+        if event.get("event") == "primary_failure":
+            raise OSError("uncertain acknowledgement")
+        return result
+
+    first = KeyboardInterrupt()
+
+    def fail(*args):
+        raise first
+
+    monkeypatch.setattr(rt.StateStore, "append", uncertain)
+    monkeypatch.setattr(rt, "_admit_sources", fail)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    assert [e["event"] for k, e in entries if k == "BROKER"] == ["primary_failure"]
+    assert caught.value is first and state["transmission"] == "NOT_SENT"
+    assert issue[1][0].closed and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("method", ["send", "recv"])
+def test_handshake_failure_precedes_sdk_disconnect(issue, enrolled, monkeypatch, method):
+    first = OSError("synthetic-private-detail")
+    observed = []
+    append = rt._Attempt.commit
+    close_socket = rt.FakeSocket.close
+
+    def fail(*args):
+        raise first
+
+    def record(slot, kind, event, **changes):
+        result = append(slot, kind, event, **changes)
+        if event.get("event") == "primary_failure":
+            observed.append("primary")
+        return result
+
+    def close(peer):
+        observed.append("close")
+        return close_socket(peer)
+
+    monkeypatch.setattr(rt.FakeSocket, method, fail)
+    monkeypatch.setattr(rt.FakeSocket, "close", close)
+    monkeypatch.setattr(rt._Attempt, "commit", record)
+    with pytest.raises(OSError) as caught:
+        issue[0]()
+    assert caught.value is first and observed[:2] == ["primary", "close"]
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    primary = [e for k, e in entries if k == "BROKER" and e.get("event") == "primary_failure"]
+    assert len(primary) == 1 and primary[0]["exception_type"] == "OSError"
+    assert "synthetic-private-detail" not in repr(primary)
+    assert state["transmission"] == "NOT_SENT" and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_admission_commit_expiry_retains_sources_without_approval(issue, enrolled, monkeypatch):
+    append, confirm, clock = rt.StateStore.append, rt._confirm, rt.monotonic_ns
+    committed = False
+
+    def late_commit(store, kind, event, state):
+        nonlocal committed
+        append(store, kind, event, state)
+        if event.get("event") == "admission_sources":
+            committed = True
+
+    def observe_prompt(terminal, review, verb, *args, **kwargs):
+        assert verb != APPROVE
+        return confirm(terminal, review, verb, *args, **kwargs)
+
+    monkeypatch.setattr(rt.StateStore, "append", late_commit)
+    monkeypatch.setattr(rt, "monotonic_ns", lambda: clock() + (16_000_000_000 if committed else 0))
+    monkeypatch.setattr(rt, "_confirm", observe_prompt)
+    with pytest.raises(ValueError, match="paper_admission_expired"):
+        issue[0]()
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    assert any(k == "BROKER" and e.get("event") == "admission_sources" for k, e in entries)
+    assert state["transmission"] == "NOT_SENT" and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("margin_ns", [1, 0])
+def test_last_acquisition_tick(issue, monkeypatch, margin_ns):
+    acquire, pending, append, confirm, clock = (
+        rt._acquire,
+        rt._PaperBoundary.socket_pending,
+        rt._Attempt.commit,
+        rt._confirm,
+        rt.monotonic_ns,
+    )
+    end = None
+    sampled = committed = prompted = False
+    resumed = None
+
+    def admission_clock():
+        if not sampled:
+            return clock()
+        return end - margin_ns + (clock() - resumed if resumed is not None else 0)
+
+    def capture_deadline(*args):
+        nonlocal end
+        result = acquire(*args)
+        end = result[2]
+        # The independently running transport keeps its own original clock.
+        monkeypatch.setattr(rt, "monotonic_ns", admission_clock)
+        return result
+
+    def observe_commit(slot, kind, event, **changes):
+        nonlocal committed
+        result = append(slot, kind, event, **changes)
+        if event.get("event") == "admission_sources":
+            committed = True
+        return result
+
+    def sample(boundary):
+        nonlocal sampled
+        result = pending(boundary)
+        if committed and not prompted:
+            sampled = True
+        return result
+
+    def prompt(*args, **kwargs):
+        nonlocal prompted, resumed
+        if kwargs.get("accepted_clock") is not None:
+            resumed = clock()
+            prompted = True
+        return confirm(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "_acquire", capture_deadline)
+    monkeypatch.setattr(rt._Attempt, "commit", observe_commit)
+    monkeypatch.setattr(rt._PaperBoundary, "socket_pending", sample)
+    monkeypatch.setattr(rt, "_confirm", prompt)
+    if margin_ns:
+        issue[0]()
+    else:
+        with pytest.raises(ValueError, match="paper_admission_expired"):
+            issue[0]()
+    assert sampled and prompted == bool(margin_ns)
+    assert len(issue[1][0].order_writes) == margin_ns
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_register_entry_interrupt_survives_close(issue, enrolled, monkeypatch):
+    first = KeyboardInterrupt()
+    read, close = rt.StateStore.read, rt.StateStore.close
+    path = enrolled[0] / op.REGISTER / op.DB
+    released = []
+
+    def interrupted(store):
+        if store.path == path:
+            raise first
+        return read(store)
+
+    def failing_close(store):
+        close(store)
+        if store.path == path:
+            released.append(True)
+            raise OSError()
+
+    monkeypatch.setattr(rt.StateStore, "read", interrupted)
+    monkeypatch.setattr(rt.StateStore, "close", failing_close)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    assert caught.value is first and released == [True] and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("block", ["newline", "foreground"])
+def test_terminal_post_answer_work_counts(issue, enrolled, monkeypatch, block):
+    from time import sleep
+
+    def child():
+        tty = enrolled[3]
+        tty._fd = os.open("/dev/tty", os.O_RDWR)
+        accepted = []
+        original_confirm, write = rt._confirm, os.write
+
+        def observe(*args, **kwargs):
+            clock = kwargs.get("accepted_clock")
+            if clock is not None:
+
+                def mark():
+                    result = clock()
+                    accepted.append(monotonic())
+                    return result
+
+                kwargs["accepted_clock"] = mark
+            return original_confirm(*args, **kwargs)
+
+        delayed = []
+
+        def output(fd, data):
+            if fd == tty._fd and data == b"\n" and accepted and not delayed:
+                if block == "newline":
+                    sleep(10.15)
+                    delayed.append(monotonic() - accepted[0])
+                else:
+                    # Invalidate the descriptor before the actual foreground recheck.
+                    os.dup2(null_fd, tty._fd)
+            return write(fd, data)
+
+        with open(os.devnull, "r+b") as null:
+            null_fd = null.fileno()
+            monkeypatch.setattr(rt, "_confirm", observe)
+            monkeypatch.setattr(os, "write", output)
+            try:
+                with pytest.raises(ValueError):
+                    issue[0]()
+                assert accepted and not issue[1][0].order_writes
+                if block == "newline":
+                    assert delayed[0] >= 10
+            finally:
+                tty.close()
+
+    pty_session(child, [(CONNECT, None), (APPROVE, None)])
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize(
+    "point", ["wake", "sdk", "socket", "join", "inspect", "socket_stuck", "join_stuck"]
+)
+def test_cleanup_stages_and_exclusive_lease(issue, enrolled, monkeypatch, point):
+    first = ValueError("synthetic pre-admission stop")
+    cleanup = KeyboardInterrupt()
+    held, failures = [], []
+
+    def interrupt(boundary, *_):
+        held.append(boundary)
+        owner, method = {
+            "wake": (boundary.queue, "wake"),
+            "sdk": (boundary.sdk.client, "disconnect"),
+            "socket": (issue[1][0], "close"),
+            "socket_stuck": (issue[1][0], "close"),
+            "join": (boundary.reader, "join"),
+            "join_stuck": (boundary.reader, "join"),
+            "inspect": (boundary.queue, "pending"),
+        }[point]
+        original = getattr(owner, method)
+
+        def fault(*args, **kwargs):
+            if not failures or point.endswith("_stuck"):
+                failures.append(True)
+                raise cleanup
+            return original(*args, **kwargs)
+
+        m.setattr(owner, method, fault)
+        raise first
+
+    with monkeypatch.context() as m:
+        m.setattr(rt, "_admit_sources", interrupt)
+        with pytest.raises(ValueError) as caught:
+            issue[0]()
+    (boundary,) = held
+    try:
+        assert caught.value is first and failures
+        assert not issue[1][0].order_writes
+        (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+        _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+        (closed,) = [e for k, e in entries if k == "BROKER" and e.get("event") == "closed"]
+        assert closed["problems"] and not closed["finished"] and state["status"] == "NOT_SENT"
+        assert closed["socket_fenced"] == issue[1][0].closed == (point != "socket_stuck")
+        assert closed["reader_joined"] == boundary.reader_joined == (point != "join_stuck")
+        if point.endswith("_stuck"):
+            with pytest.raises(ValueError, match="client_id_already_owned"):
+                rt.LocalClientLease(boundary.lease.client_id)
+        else:
+            with rt.LocalClientLease(boundary.lease.client_id) as next_lease:
+                next_lease.check()
+    finally:
+        # Only this synthetic fixture can remove the fault and verify teardown.
+        boundary.close()
+        assert boundary.resources_released
+        boundary.lease.close()
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_cleanup_interrupt_alone_never_archives(issue, enrolled, sdk, monkeypatch):
+    first = KeyboardInterrupt()
+    close = rt._PaperBoundary.close
+
+    def interrupted_close(boundary):
+        def wake():
+            raise first
+
+        monkeypatch.setattr(boundary.queue, "wake", wake)
+        close(boundary)
+
+    monkeypatch.setattr(rt._PaperBoundary, "close", interrupted_close)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    assert caught.value is first and issue[1][0].closed
+    with op._open_operational(sdk, enrolled[2]) as book:
+        assert book.state["active"] is not None and not book.state["history"]
+        assert book.state["pilot_consumed"]
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, _, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    (closed,) = [e for k, e in entries if k == "BROKER" and e.get("event") == "closed"]
+    assert closed["reader_joined"] and closed["socket_fenced"] and not closed["finished"]
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monkeypatch):
+    import sqlite3
+
+    seal, sync = rt._Attempt.seal, rt._sync
+    sealed = []
+
+    def observe_seal(slot):
+        seal(slot)
+        sealed.append(slot)
+
+    def change_after_sync(folder):
+        sync(folder)
+        if sealed:
+            with closing(sqlite3.connect(folder / rt.ATTEMPT, timeout=0.1)) as writer:
+                writer.execute("UPDATE checkpoint SET payload='{}' WHERE id=1")
+                writer.commit()
+
+    monkeypatch.setattr(rt._Attempt, "seal", observe_seal)
+    monkeypatch.setattr(rt, "_sync", change_after_sync)
+    with pytest.raises(ValueError):
+        issue[0]()
+    (slot,) = sealed
+    assert slot.storage_fenced and not slot.diagnostics_open
+    with op._open_operational(sdk, enrolled[2]) as book:
+        assert book.state["active"]["phase"] == "POTENTIALLY_SENT"
+        assert book.state["active"]["cash_hold"] > 0
+        assert book.state["pilot_consumed"] and not book.state["history"]
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_active_reader_retains_execution_lease(issue, monkeypatch):
+    from threading import Event
+
+    entered, release = Event(), Event()
+    first = ValueError("synthetic stop")
+    held = []
+
+    def stop_at_admission(boundary, *_):
+        held.append(boundary)
+        peer = issue[1][0]
+        receive = peer.recv
+
+        def gated_read(size):
+            entered.set()
+            assert release.wait(3)
+            return receive(size)
+
+        monkeypatch.setattr(peer, "recv", gated_read)
+        assert entered.wait(2)
+        raise first
+
+    monkeypatch.setattr(rt, "_admit_sources", stop_at_admission)
+    try:
+        with pytest.raises(ValueError) as caught:
+            issue[0]()
+        (boundary,) = held
+        assert caught.value is first and boundary.reader.is_alive()
+        assert not boundary.resources_released and not boundary.reader_joined
+        assert issue[1][0].closed and not issue[1][0].order_writes
+        with pytest.raises(ValueError, match="client_id_already_owned"):
+            rt.LocalClientLease(boundary.lease.client_id)
+    finally:
+        release.set()
+        if held:
+            boundary = held[0]
+            boundary.close()
+            assert boundary.resources_released
+            boundary.lease.close()

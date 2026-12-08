@@ -372,6 +372,8 @@ def test_failed_sdk_and_physical_close_still_join_reader_and_inspect_ingress():
     conn.last_packet = Packet(b"synthetic", 1, 1)
     owner.queue.put(b"synthetic")
     joined = []
+    owner._reader_exited = Event()
+    owner._reader_exited.set()
     owner.reader = SimpleNamespace(join=lambda **_: joined.append(True), is_alive=lambda: False)
 
     def failed_close():

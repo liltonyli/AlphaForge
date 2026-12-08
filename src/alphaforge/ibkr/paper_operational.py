@@ -31,7 +31,6 @@ from alphaforge.ibkr.paper_execution_register import (
     _files,
     _Register,
     _sync,
-    _transition,
 )
 from alphaforge.ibkr.paper_operational_history import verify_buy, verify_sell_snapshot
 from alphaforge.ibkr.paper_pilot_evidence import (
@@ -45,7 +44,7 @@ from alphaforge.ibkr.paper_sell_history import load_buy_history, read_snapshot, 
 from alphaforge.ibkr.paper_sell_postfill import inspect_postfill
 from alphaforge.ibkr.paper_sell_presend import verify_failure
 from alphaforge.paper.codec import dumps
-from alphaforge.paper.storage import StateStore, _digest
+from alphaforge.paper.storage import StateStore, _digest, preserving_failure
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 REGISTER = "PaperOperationalV11"
@@ -655,12 +654,11 @@ class _OperationalRegister(_Register):
             sessions.add(active["session"])
             folder = root / active["session"]
 
-            files = _files(folder)
+            files = _files(folder, active=True)
             expected = {ATTEMPT, ATTEMPT + ".lock"}
             if active["phase"] == "POTENTIALLY_SENT":
                 expected.add(MARKER)
-                declaration = {k: active[k] for k in ("session", "order_id", "review_sha256")}
-                require(files.get(MARKER) == digest(declaration), "declaration_changed")
+                self.declaration_bytes(active["session"])
                 if native_stage == "completed" or (
                     native_stage == "inspection" and "native.sqlite3" in files
                 ):
@@ -699,22 +697,22 @@ class _OperationalRegister(_Register):
                 "operational_anchor_mismatch",
             )
 
-    def append(self, kind, event):
+    def before_append(self, kind, encoded):
         require(kind != "RECOVERY", "operational_recovery_disabled")
         if kind == "DONE":
             self.check_custody(native_stage="completed")
             self.check_archives()
-            require(_files(self.root / event["session"]) == event["artifacts"], "archive_changed")
-        updated = _transition(self.header, self.state, kind, event)
         self.check_anchor()
         self.store.assert_revision()
         seq = self.sequence + 1
-        head = _digest(self.store._head, seq, kind, dumps(event))
+        head = _digest(self.store._head, seq, kind, encoded)
         # An interrupted pair leaves a higher independent watermark and blocks reopening.
         for directory in (_witness(self.root.parent), self.root.parent / ENROLLMENT):
             _mark(directory, seq, head)
-        self.store.append(kind, event, updated)
-        self.sequence, self.state = seq, updated
+
+    def after_append(self, updated):
+        self.sequence += 1
+        self.state = updated
 
 
 def _private_db(root):
@@ -741,13 +739,18 @@ def _open_operational(sdk, source_sha256, *, packet=None):
     )
     _private_db(root)
     deployment = _deployment(source_sha256)
-    with closing(StateStore(root / DB, create=False, execution=True, timeout=0.1)) as store:
+    with preserving_failure(
+        closing(StateStore(root / DB, create=False, execution=True, timeout=0.1))
+    ) as store:
         header, entries, _ = store.read()
         require(
             header["profile"] == OPERATIONAL and header["deployment_sha256"] == deployment,
             "operational_deployment",
         )
-        with _history(base, sdk, HistoryPins(**header["pins"])) as (history, check):
+        with preserving_failure(_history(base, sdk, HistoryPins(**header["pins"]))) as (
+            history,
+            check,
+        ):
             expected = history | dict(
                 source_sha256=source_sha256,
                 deployment_sha256=deployment,
@@ -759,7 +762,9 @@ def _open_operational(sdk, source_sha256, *, packet=None):
             )
             require(dumps(header) == dumps(expected), "operational_history_changed")
             _binding(header["account"], header["client_id"])
-            book = _OperationalRegister(root, store, header["account"], header["client_id"])
+            book = _OperationalRegister(
+                root, store, header["account"], header["client_id"], sdk=sdk
+            )
             book.check_history, book.sequence = check, len(entries)
             book.check_custody(native_stage="inspection")
             book.packet = packet

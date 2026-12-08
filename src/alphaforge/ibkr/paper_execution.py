@@ -2,7 +2,7 @@
 
 import secrets
 import socket
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,7 +38,6 @@ from alphaforge.ibkr.paper_execution_register import (
     OPERATIONAL,
     PROFILE,
     _confirm,
-    _files,
     _open,
     _sync,
 )
@@ -57,7 +56,7 @@ from alphaforge.ibkr.synthetic_peer import FakeSocket
 from alphaforge.paper.dispatch_control import DispatchControl
 from alphaforge.paper.models import OrderIntent, PaperLimits, Quote
 from alphaforge.paper.risk import check_projection
-from alphaforge.paper.storage import StateStore
+from alphaforge.paper.storage import StateStore, preserving_failure, release_after
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 OBSERVE_NS = 10_000_000_000
@@ -110,9 +109,78 @@ class _Attempt(SellSlot):
             )
             _sync(folder)
         except BaseException:
-            self.store.close()
+            with suppress(BaseException):
+                self.store.close()
             raise
+        self.archive_resources = ExitStack()
         self.capture = None
+        self.diagnostics_open = True
+        self.failure_observed = False
+        self.failure_stage = "connection_consent"
+
+    def commit(self, kind, event, **changes):
+        with self.store.attempt_access():
+            if event.get("event") not in {"primary_failure", "cleanup_failure"}:
+                return super().commit(kind, event, **changes)
+            # Notes have no state transition. A conclusively unchanged revision can
+            # still accept mandatory close evidence. Any ambiguity fences the store.
+            require(
+                self.diagnostics_open
+                and not self.storage_fenced
+                and not changes
+                and kind == "BROKER",
+                "attempt_diagnostics_closed",
+            )
+            try:
+                recorded = self.store.append_note(event, self.state)
+            except BaseException:
+                self.diagnostics_open = False
+                self.storage_fenced = True
+                raise
+            if not recorded:
+                self.diagnostics_open = False
+                raise OSError("attempt_note_not_recorded")
+
+    def seal(self):
+        with self.store.attempt_access():
+            self.diagnostics_open = False
+            require(not self.storage_fenced, "sell_uncertain_commit")
+            try:
+                self.store.seal(self.state)
+            except BaseException:
+                self.storage_fenced = True
+                raise
+
+    def handoff_archive(self, book, event):
+        from alphaforge.ibkr.paper_archive import IMAGE_LIMIT
+
+        with self.store.attempt_access():
+            try:
+                require(
+                    not self.storage_fenced and not self.diagnostics_open, "sell_uncertain_commit"
+                )
+                _sync(self.store.path.parent)
+                attempt = self.store.sealed_image(self.state, maximum=IMAGE_LIMIT)
+                native = self.native_writer.sealed_image(IMAGE_LIMIT)
+                self.archive_resources.close()
+                declaration = book.declaration_bytes(event["session"], completed=True)
+                book.publish_snapshot(event, attempt, native, declaration)
+            except BaseException:
+                self.storage_fenced = True
+                raise
+
+    def close(self):
+        def close_store():
+            with self.store.attempt_access():
+                self.diagnostics_open = False
+                self.store.close()
+
+        try:
+            with release_after(close_store), release_after(self.archive_resources.close):
+                self.stop()
+        except BaseException:
+            self.storage_fenced = True
+            raise
 
     def record_evidence(self, evidence, *, status="UNKNOWN", broker_acknowledged=False):
         if status in {"FILLED_FEES_PENDING", "FILLED_OBSERVED"}:
@@ -393,23 +461,133 @@ def _risk(book, p, capture, side, accepted_at, *, cash_observation=None):
     return asdict(assessment)
 
 
+def _encoded_order(sdk, args):
+    encode = sdk.client.placeOrder.__globals__["createPlaceOrderRequestProto"]
+    return encode(*args).SerializeToString()
+
+
+def _admit_sources(boundary, capture, until_ns, check_time, assess, commit):
+    """Build and commit one snapshot after validating all ingress under ordered I/O."""
+    while True:
+        with boundary.connection._ordered_io(writing=True, until_ns=until_ns):
+            while True:
+                require(monotonic_ns() < until_ns, "paper_admission_expired")
+                check_time()
+                if not _pump(boundary, capture):
+                    break
+            if boundary.ingress_clear(defer_pending=True):
+                snapshot = assess()
+                check_time()
+                if boundary.ingress_clear(defer_pending=True):
+                    commit(snapshot[0])
+                    check_time()
+                    boundary.ingress_clear()
+                    require(monotonic_ns() < until_ns, "paper_admission_expired")
+                    return snapshot
+        # Never wait on the queue with the writer fence held. Faults that do
+        # not publish packets (e.g. EOF) are observed at the bounded health check.
+        left = until_ns - monotonic_ns()
+        require(left > 0, "paper_admission_expired")
+        boundary.queue.wait_for_packet(min(0.05, left / 1_000_000_000))
+
+
+@contextmanager
+def _attempt_scope(slot, operational):
+    """An initialized attempt can report failures even before it owns a reader."""
+    try:
+        yield slot
+    except BaseException as exc:
+        if operational and slot.diagnostics_open and not slot.failure_observed:
+            with suppress(BaseException):
+                _primary_failure(slot, slot.failure_stage, None, exc)
+        # Closing an already failed attempt must not replace its first exception.
+        with suppress(BaseException):
+            slot.close()
+        raise
+    else:
+        slot.close()
+
+
+def _failure_event(stage, boundary, exc, transport_reason=None):
+    # Only fixed codes and primitive health fields may enter the private attempt.
+    codes = {
+        "paper_admission_expired",
+        "sell_ingress_changed",
+        "sell_socket_exceptional",
+        "incomplete_or_open_orders",
+        "paper_order_binding_changed",
+        "paper_session_fenced",
+        "buy_next_id",
+        "buy_summary",
+        "pilot_native_funds_changed",
+        "buy_existing_position",
+        "buy_quote_stale",
+        "pilot_expired_or_clock_disagreement",
+        "paper_order_id_reused",
+        "sell_unrecognized_packet",
+        "buy_session_fault",
+        "pilot_approved_inputs_changed",
+    }
+    kind = type(exc)
+    reason = exc.args[0] if kind is observations.ObservationError and len(exc.args) == 1 else None
+    event = dict(
+        event="primary_failure",
+        schema=1,
+        stage=stage,
+        monotonic_ns=monotonic_ns(),
+        exception_type=kind.__name__
+        if kind
+        in (
+            observations.ObservationError,
+            ValueError,
+            TimeoutError,
+            KeyboardInterrupt,
+            ConnectionError,
+            ConnectionRefusedError,
+            ConnectionResetError,
+            BrokenPipeError,
+            OSError,
+        )
+        else "OTHER",
+        reason=reason
+        if type(reason) is str and reason in codes
+        else transport_reason or "UNCLASSIFIED",
+    )
+    if boundary is not None:
+        conn = boundary.connection
+        residual = boundary.queue.residual()
+        event.update(
+            buffered=conn.has_buffered_bytes if conn else None,
+            identity_match=(boundary.last_decoded is conn.last_packet) if conn else None,
+            queued=residual["queued_packets"],
+            waiting=residual["waiting_packets"],
+            connected=bool(conn and conn.isConnected()),
+            reader_alive=bool(boundary.reader and boundary.reader.is_alive()),
+        )
+    return event
+
+
+def _primary_failure(slot, stage, boundary, exc):
+    slot.commit("BROKER", _failure_event(stage, boundary, exc))
+
+
 def _acquire(boundary, capture, sdk, side, deadline):
     boundary.invoke("startApi")
     require(boundary.negotiated_version == 226, "paper_server_version")
     _wait(boundary, capture, lambda: capture.accounts and capture.next_id, deadline)
     p = capture.proposal
     args = (capture.next_id, *_sdk_limit_order(p, capture.next_id, side.name))
-    encode = sdk.client.placeOrder.__globals__["createPlaceOrderRequestProto"]
-    payload = encode(*args).SerializeToString()
+    payload = _encoded_order(sdk, args)
     boundary.invoke("reqAccountSummary", (9001, "All", ",".join(capture.tags)))
     boundary.invoke("reqPositions")
     boundary.invoke("reqAllOpenOrders")
     boundary.invoke("reqContractDetails", (9002, args[1]))
     boundary.invoke("reqMktData", (9003, args[1], "", False, False, []))
-    _wait(boundary, capture, capture.ready, min(deadline, monotonic_ns() + 15_000_000_000))
+    acquisition_end = min(deadline, monotonic_ns() + 15_000_000_000)
+    _wait(boundary, capture, capture.ready, acquisition_end)
     boundary.invoke("cancelMktData", (9003,))
     boundary.invoke("cancelAccountSummary", (9001,))
-    return args, payload
+    return args, payload, acquisition_end
 
 
 def run_order(
@@ -430,7 +608,7 @@ def run_order(
     require(
         type(peer) is FakeSocket and not peer.frames and not peer.closed, "fresh_synthetic_peer"
     )
-    with _open(root, account, client_id) as book:
+    with _open(root, account, client_id, sdk=sdk) as book:
         return _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop)
 
 
@@ -453,8 +631,8 @@ def run_operational_order(
     require(side is Side.BUY, "pilot_exact_buy_required")
     OperatorTerminal.require_foreground(terminal)
     with (
-        stage_sdk(default_sdk_source()) as sdk,
-        _open_operational(sdk, source_sha256, packet=packet) as book,
+        preserving_failure(stage_sdk(default_sdk_source())) as sdk,
+        preserving_failure(_open_operational(sdk, source_sha256, packet=packet)) as book,
     ):
         return _run_session(book, sdk, terminal, None, side, limit, fee_budget, source_sha256, stop)
 
@@ -494,6 +672,19 @@ class _PaperBoundary(_RegisteredBoundary):
         return super()._connection_factory(host, port)
 
 
+@contextmanager
+def _execution_lease(client_id, transport_released):
+    lease = LocalClientLease(client_id).__enter__()
+
+    def release():
+        # An unconfirmed transport retains its flock until process exit.
+        require(transport_released(), "paper_transport_not_released")
+        lease.close()
+
+    with release_after(release):
+        yield lease
+
+
 def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
     from alphaforge.ibkr.paper_operational import (
         _cutoff_review,
@@ -518,7 +709,10 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
 
     check_source()
     account, client_id = book.header["account"], book.header["client_id"]
-    with LocalClientLease(client_id) as lease:
+    boundary = None
+    with _execution_lease(
+        client_id, lambda: boundary is None or boundary.resources_released
+    ) as lease:
         if operational:
             folder, p = book.claim(side, limit, fee_budget, terminal)
         else:
@@ -535,7 +729,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             "PAPER",
         )
         binding.validate(p)
-        with closing(_Attempt(folder, book, binding, stop)) as slot:
+        with _attempt_scope(_Attempt(folder, book, binding, stop), operational) as slot:
             consent = dict(
                 profile=book.profile,
                 binding=asdict(binding),
@@ -564,12 +758,15 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     register_head=book.claim_head,
                 )
                 accepted_at = book.confirm_connection(slot, terminal, consent)
+                require(slot.last[0] == accepted_at, "sell_clock")
+                cash_end_ns = slot.last[1] + 60_000_000_000
             else:
                 _confirm(
                     terminal, consent, "CONNECT SYNTHETIC PAPER", monotonic_ns() + 60_000_000_000
                 )
                 accepted_at = slot.now()
                 slot.commit("START", {"consent": consent, "at": accepted_at})
+            slot.failure_stage = "session_setup"
             check_source()
             capture = _BuyCapture(sdk, p) if side is Side.BUY else _RegisteredSellCapture(sdk, p)
             history = book.state["history"]
@@ -579,7 +776,6 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             capture.used_execs.update(book.header.get("legacy_exec_ids", ()))
             slot.capture = capture
             deadline = monotonic_ns() + 55_000_000_000
-            boundary = None
             review = None
 
             def check():
@@ -589,6 +785,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     require_rth(datetime.now(UTC))
                 require(
                     not stop.interrupted
+                    and not slot.storage_fenced
                     and not slot.control.status[3]
                     and not capture.failed
                     and monotonic_ns() < deadline,
@@ -657,13 +854,123 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                 clock=monotonic_ns,
             )
             boundary.slot, boundary.capture = slot, capture
+            if operational:
+                failure_lock = Lock()
+                first_exc = first_event = None
+
+                def latch_failure(exc, reason=None):
+                    nonlocal first_exc, first_event
+                    with failure_lock:
+                        if first_exc is None:
+                            first_exc = exc
+                            with suppress(BaseException):
+                                first_event = _failure_event(stage, boundary, exc, reason)
+                        return first_exc
+
+                def persist_failure():
+                    # Called by the session owner only, outside ordered I/O.
+                    if not slot.failure_observed and first_exc is not None:
+                        slot.failure_observed = True
+                        if first_event is not None:
+                            with suppress(BaseException):
+                                slot.commit("BROKER", first_event)
+
+                boundary.latch_transport_failure = latch_failure
+                boundary.persist_transport_failure = persist_failure
             finished = False
+
+            closed_sources = None
+
+            def record_close():
+                nonlocal closed_sources
+                closed_sources = _sources(capture, boundary)
+                conn = boundary.connection
+                slot.commit(
+                    "BROKER",
+                    {
+                        "event": "closed",
+                        "finished": finished,
+                        "socket_fenced": conn.fenced if conn and conn._socket is not None else None,
+                        "reader_joined": boundary.reader_joined
+                        if boundary.reader is not None
+                        else None,
+                        **closed_sources,
+                        "problems": tuple(sorted(boundary.problems)),
+                    },
+                )
+
+            def close_transport():
+                nonlocal finished
+                boundary.close()
+                require(
+                    boundary.closed and boundary.resources_released, "paper_transport_not_released"
+                )
+                finished = finished and not boundary.problems
+
+            def preserve_interruption():
+                if capture.sent and not finished:
+                    _persist_order_native(
+                        folder,
+                        slot,
+                        capture,
+                        binding,
+                        sdk,
+                        side,
+                        synthetic=not operational,
+                        problems=(*sorted(boundary.problems), "interrupted"),
+                    )
+
+            primary = None
+            stage = "acquisition"
             try:
-                args, payload = _acquire(boundary, capture, sdk, side, deadline)
-                with boundary.connection._ordered_io(writing=True):
-                    while _pump(boundary, capture):
-                        pass
-                    boundary.ingress_clear()
+                args, payload, acquisition_end = _acquire(boundary, capture, sdk, side, deadline)
+                stage = "pre_admission"
+                if operational:
+                    expires = min(
+                        capture.started_at + timedelta(seconds=30),
+                        rth_close(slot.now()),
+                        book.cutoff.expires_at,
+                    )
+                    cash_expires = accepted_at + timedelta(seconds=60)
+                    wait_expires = min(expires, cash_expires)
+                    cutoff_lifetime = book.cutoff.expires_at - book.cutoff.earliest
+                    until_ns = min(
+                        acquisition_end,
+                        cash_end_ns,
+                        capture.started_ns + 30_000_000_000,
+                        book.cutoff.earliest_ns
+                        + cutoff_lifetime // timedelta(microseconds=1) * 1000,
+                        monotonic_ns()
+                        + (wait_expires - slot.now()) // timedelta(microseconds=1) * 1000,
+                    )
+
+                    def check_time():
+                        check()
+                        book.cutoff.check_fresh()
+                        require(
+                            not capture.positions and not capture.open_orders,
+                            "incomplete_or_open_orders",
+                        )
+                        require(
+                            slot.now() < wait_expires and monotonic_ns() < until_ns,
+                            "paper_admission_expired",
+                        )
+
+                def assess():
+                    if operational:
+                        expected = (
+                            capture.next_id,
+                            *_sdk_limit_order(p, capture.next_id, side.name),
+                        )
+                        require(
+                            args[0] == capture.next_id
+                            and capture.ready()
+                            and payload
+                            == _encoded_order(sdk, args)
+                            == _encoded_order(sdk, expected),
+                            "paper_order_binding_changed",
+                        )
+                        book.check_custody()
                     sources = _sources(capture, boundary)
                     cash_observation = capture.financial() if operational else None
                     if operational:
@@ -674,10 +981,41 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         book, p, capture, side, accepted_at, cash_observation=cash_observation
                     )
                     require(capture.next_id > book.state["last_order_id"], "paper_order_id_reused")
+                    if operational:
+                        require(
+                            book.cutoff.latest <= cash_observation.started_at
+                            and capture.source_hash() == cash_observation.source_sha256,
+                            "paper_order_binding_changed",
+                        )
+                    return sources, cash_observation, assessment
+
+                def commit(sources):
                     slot.commit("BROKER", {"event": "admission_sources", **sources})
-                expires = min(capture.started_at + timedelta(seconds=30), rth_close(slot.now()))
+
                 if operational:
-                    expires = min(expires, book.cutoff.expires_at)
+                    sources, cash_observation, assessment = _admit_sources(
+                        boundary, capture, until_ns, check_time, assess, commit
+                    )
+                else:
+                    with boundary.connection._ordered_io(writing=True):
+                        while _pump(boundary, capture):
+                            pass
+                        boundary.ingress_clear()
+                        sources, cash_observation, assessment = assess()
+                        commit(sources)
+                if not operational:
+                    expires = min(capture.started_at + timedelta(seconds=30), rth_close(slot.now()))
+                if operational:
+                    expires = min(expires, assessment["expires_at"])
+                    bound_at = slot.now()
+                    financial_end_ns = min(
+                        cash_end_ns,
+                        capture.started_ns + 30_000_000_000,
+                        book.cutoff.earliest_ns
+                        + cutoff_lifetime // timedelta(microseconds=1) * 1000,
+                        slot.last[1] + (expires - bound_at) // timedelta(microseconds=1) * 1000,
+                    )
+                stage = "order_approval"
                 review = consent | {
                     "proposal": p.content(),
                     "order_id": args[0],
@@ -696,18 +1034,43 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                 if operational:
                     review["decision_requested"] = "OWNER_APPROVED PAPER BUY"
                     review["owner_challenge"] = secrets.token_hex(16)
-                    _confirm(
-                        terminal, review, "OWNER_APPROVED PAPER BUY", deadline, foreground=True
+
+                    def acceptance_clock():
+                        slot.now()
+                        return slot.last
+
+                    require(monotonic_ns() < until_ns, "paper_admission_expired")
+                    _, (approved_at, accepted_ns) = _confirm(
+                        terminal,
+                        review,
+                        "OWNER_APPROVED PAPER BUY",
+                        min(deadline, financial_end_ns),
+                        foreground=True,
+                        accepted_clock=acceptance_clock,
+                        prompt_start_ns=until_ns,
                     )
                     book.check_custody()
                     book.check_cutoff()
                 else:
                     _confirm(terminal, review, "APPROVE PAPER " + side.name, deadline)
-                now = slot.now()
+                    approved_at = slot.now()
                 slot.approve(
                     review,
-                    OwnerApproval(digest(review), now, min(expires, now + timedelta(seconds=10))),
+                    OwnerApproval(
+                        digest(review),
+                        approved_at,
+                        min(expires, approved_at + timedelta(seconds=10)),
+                    ),
+                    **(
+                        dict(
+                            accepted_ns=accepted_ns,
+                            expires_ns=min(financial_end_ns, accepted_ns + 10_000_000_000),
+                        )
+                        if operational
+                        else {}
+                    ),
                 )
+                stage = "physical_write"
                 boundary.order_args, boundary.order_payload = args, payload
                 capture.approved_payload = payload
                 with boundary.connection._ordered_io(writing=True):
@@ -716,6 +1079,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     slot.declare(review)
                     capture.sent = True
                     boundary.invoke("placeOrder", args)
+                stage = "post_send"
                 until = min(deadline - 1_000_000_000, monotonic_ns() + OBSERVE_NS)
                 while monotonic_ns() < until:
                     check()
@@ -731,32 +1095,40 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         boundary.closing = True
                         boundary.connection.disconnect()
                     finished = True
+            except BaseException as exc:
+                primary = latch_failure(exc) if operational else exc
+                if operational:
+                    persist_failure()
+                if primary is not exc:
+                    raise primary from None
+                raise
             finally:
-                slot.stop()
-                try:
-                    boundary.close()
-                finally:
-                    sources = _sources(capture, boundary)
-                    slot.commit(
-                        "BROKER",
-                        {
-                            "event": "closed",
-                            "finished": finished,
-                            **sources,
-                            "problems": tuple(sorted(boundary.problems)),
-                        },
-                    )
-                    if capture.sent and not finished:
-                        _persist_order_native(
-                            folder,
-                            slot,
-                            capture,
-                            binding,
-                            sdk,
-                            side,
-                            synthetic=not operational,
-                            problems=(*sorted(boundary.problems), "interrupted"),
-                        )
+                # All four cleanup steps run even if an earlier step or diagnostic failed.
+                cleanup_error = None
+                for label, cleanup in (
+                    ("stop", slot.stop),
+                    ("close", close_transport),
+                    ("close_evidence", record_close),
+                    ("native_evidence", preserve_interruption),
+                ):
+                    stage = label
+                    try:
+                        cleanup()
+                    except BaseException as exc:
+                        finished = False
+                        if primary is None and cleanup_error is None:
+                            cleanup_error = latch_failure(exc) if operational else exc
+                            if operational:
+                                persist_failure()
+                        elif operational:
+                            with suppress(BaseException):
+                                slot.commit("BROKER", {"event": "cleanup_failure", "stage": label})
+                if operational and primary is None and first_exc is not None:
+                    persist_failure()
+                    raise first_exc
+                if cleanup_error is not None:
+                    raise cleanup_error
+            slot.failure_stage = "reconciliation"
             if capture.sent:
                 report = _persist_order_native(
                     folder,
@@ -767,6 +1139,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     side,
                     synthetic=not operational,
                     problems=tuple(sorted(boundary.problems)),
+                    archive=True,
                 )
                 if report is not None and slot.state["status"] == "FILLED_OBSERVED":
                     complete = (
@@ -780,21 +1153,20 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         and not capture.execution_conflict(report)
                     )
                     packet = sdk.comm.make_msg_proto(203, payload)
-                    receipt = _order_write(sources["wire"], packet)
+                    receipt = _order_write(closed_sources["wire"], packet)
                     if complete and receipt and receipt["complete"]:
                         with stop.lock:
                             require(
                                 not stop.requested and not stop.interrupted, "paper_session_stopped"
                             )
                             executions = report.native.observation.snapshot.executions
-                            _sync(folder)
-                            book.append(
-                                "DONE",
+                            slot.seal()
+                            slot.handoff_archive(
+                                book,
                                 dict(
                                     session=p.session,
                                     perm_id=capture.perm_id,
                                     exec_ids=tuple(x.execId for x in executions),
-                                    artifacts=_files(folder),
                                 ),
                             )
                     else:

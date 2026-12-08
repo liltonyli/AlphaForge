@@ -1,5 +1,6 @@
 """Real local OS-lock races; explicitly synthetic ownership, no TWS or sockets."""
 
+import errno
 import json
 import os
 import select
@@ -207,3 +208,55 @@ def test_forked_child_cannot_dispatch_or_unlock_parent(root):
             leases.LocalClientLease(5)
     finally:
         lease.close()
+
+
+@pytest.mark.parametrize("phase", ["constructor", "entry"])
+def test_lease_setup_interrupt_releases_only_its_fd(root, monkeypatch, phase):
+    primary = KeyboardInterrupt()
+    check = leases.LocalClientLease.check
+    calls = []
+    with leases.LocalClientLease(6) as other:
+
+        def interrupt(lease):
+            calls.append((lease, lease._fd))
+            if len(calls) == (1 if phase == "constructor" else 2):
+                raise primary
+            check(lease)
+
+        with monkeypatch.context() as m:
+            m.setattr(leases.LocalClientLease, "check", interrupt)
+            with pytest.raises(KeyboardInterrupt) as caught:
+                with leases.LocalClientLease(5):
+                    pytest.fail("interrupted lease entered")
+        lease, fd = calls[0]
+        assert caught.value is primary and lease._fd is None
+        with pytest.raises(OSError) as closed:
+            os.fstat(fd)
+        assert closed.value.errno == errno.EBADF
+        with leases.LocalClientLease(5) as reacquired:
+            reacquired.check()
+            other.check()
+            with pytest.raises(ValueError, match="client_id_already_owned"):
+                leases.LocalClientLease(6)
+
+
+def test_entry_cleanup_failure_cannot_replace_entry_interrupt(root, monkeypatch):
+    first = KeyboardInterrupt()
+    lease = leases.LocalClientLease(5)
+    cleanup = lease.close
+
+    def fail_check():
+        raise first
+
+    def close_then_fail():
+        cleanup()
+        raise OSError("synthetic cleanup failure")
+
+    monkeypatch.setattr(lease, "check", fail_check)
+    monkeypatch.setattr(lease, "close", close_then_fail)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        with lease:
+            pytest.fail("interrupted lease entered")
+    assert caught.value is first and lease._fd is None
+    with leases.LocalClientLease(5) as replacement:
+        replacement.check()

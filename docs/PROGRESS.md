@@ -12297,3 +12297,157 @@ reproduced the legacy date rejection and the absence of a prospective baseline.
 The existing record set matched its pre-check digests. The operational PTY
 regression exercises historical holds, the one-attempt gate and restart refusal
 under network and production-custody denial. No real trading session was opened.
+
+### 2026-12-07 — Bounded Paper ingress before order admission (local audit candidate)
+
+The first operational BUY admission now permits the reader to finish publishing
+input between writer-fenced checks. The original acquisition deadline and the
+existing financial, cutoff and session clocks bound the drain. Approval and
+physical write still require strict ingress checks. Admission re-encodes both
+the acquired arguments and the canonical proposal before recording the sources.
+An operational attempt can record a fixed-schema primary failure before cleanup.
+Cleanup diagnostics confer no authority and cannot release a reservation.
+
+The pinned-SDK synthetic regressions cover both buffering and queue handoff,
+already published and already projected frames, changing inputs, deadlines,
+payload binding and failed diagnostic storage. The v2 and v4 synthetic PTY
+flows verify completed-order archival. The original exception in round eight
+remains UNKNOWN. This branch has no deployment or new pilot authorization.
+
+### 2026-12-07 — Remediation of independent Paper admission findings
+
+The candidate binds the actual cash assessment expiry and foreground reply
+clocks to the pre-send guard. It rechecks acquisition time and ingress after
+the admission journal commit. Fatal reads publish a fault before unlocking
+ordered I/O. Attempt diagnostics end before archive hashing. A failed optional
+journal-only note permits mandatory cleanup writes only on proof of an unchanged
+durable revision and transaction boundary. Transport connection failures retain
+their first exception through SDK translation and resource cleanup. Independent
+re-audit is required. The historical round-eight primary exception is unknown.
+
+### 2026-12-07 — Second Paper re-audit candidate boundaries
+
+- The attempt mutex covers the fence decision, durable commit and in-memory state
+  publication, seal and teardown. Connection operations serialize under a bounded
+  lock and reject re-entry during SQL. A writer owns rollback only after its own
+  successful BEGIN. Optional failure requires an idle, unchanged revision.
+  A failed commit acknowledgement, failed rollback or revision mismatch fences
+  writes. A successful append checks its materialized revision after COMMIT.
+- Acquisition uses its original monotonic end through the source commit, final
+  socket-pending inspection and review construction. The first prompt write
+  checks this end after foreground validation, rendering and terminal setup.
+  Human response time uses the existing approval and financial deadlines.
+- Read the paired approval clocks at the answer terminator, before decode,
+  terminal restoration and newline output. Validate the answer and foreground,
+  then bind the recorded clocks. The physical guard rechecks the original expiry
+  after risk, custody, revision and ingress checks.
+- Capture the first exception object and sanitized metadata under a memory lock.
+  The reader publishes under ordered I/O. The session owner writes diagnostics
+  outside the transport fence. Close, evidence and join still run after failure.
+- The seal precedes directory sync, hashes of the attempt, declaration, native
+  evidence and their locks, and DONE. Release resources in reverse order while
+  preserving the first error, including failures during register initialization.
+- Only the synthetic fixtures report an answer time without a terminal. The original
+  Reader audit expected a translated ValueError. The new contract requires the same
+  injected OSError object. Its admission and physical-write assertions still apply.
+  The historical first failure remains UNKNOWN. This candidate awaits independent re-audit.
+
+### 2026-12-07 — Execution lifecycle closure candidate
+
+The third audit observed a frozen digest at the DONE entry and stopped before
+the register write. The candidate checks the attempt fence, SQLite transaction
+state, stored revision and bound checkpoint before sealing. After sync and
+hashing it rechecks the sealed revision under attempt ownership at the register
+handoff. The register still validates artifact hashes and custody independently.
+
+Transport close attempts wake, SDK disconnect, physical close, bounded reader
+join and residual inspection independently. The closed event records socket
+and reader confirmations. An unconfirmed transport keeps its execution lease
+until process exit. Lease acquisition and entry roll back their own descriptors
+on failure while preserving the original exception. Historical round-eight
+failure remains UNKNOWN. This local candidate requires independent re-audit.
+
+### 2026-12-07 — SQLite ownership across archive publication
+
+The fourth independent review observed a checkpoint change after the final
+digest comparison. The rejected candidate returned ARCHIVED with a mismatched
+durable DONE. The new handoff holds an attempt BEGIN IMMEDIATE in DELETE
+journal mode while it verifies the sealed revision. It reserves the native
+journal before syncing the directory and collecting the bound file hashes.
+All current-session database hashes reuse open descriptors because closing
+another raw descriptor in the same process can release SQLite's POSIX locks.
+
+The register retains its existing witness, transaction and post-commit readback
+order. Both evidence reservations cover that readback. Neither reservation
+writes evidence pages. Acquisitions use the existing 100 ms SQLite timeout.
+A missing commit with advanced witnesses blocks reopening. A lost return after
+a real commit preserves the one durable DONE for verification on reopen.
+
+On the local offline SDK/FakeSocket harness, both v2 and v4 archived and
+reopened with matching hashes. Separate-process writers received SQLITE_BUSY
+after digest collection, before register commit and during commit readback.
+A later external change produced archive_changed. The original before-DONE
+probe propagates the writer's busy exception. An independent register read
+found zero durable DONEs. The earlier revision-change probe still refuses publication. The original
+real-clock pre-admission limitation remains open. Historical round-eight
+first failure remains UNKNOWN. This candidate awaits independent re-audit.
+
+### 2026-12-07 — Versioned Paper archive candidate
+
+The attempt and native writers each export a bounded SQLite image on their own
+connection under a short DELETE-mode reservation. Each copy must reproduce the
+writer's confirmed rows and checkpoint. An intervening external SQLite commit
+invalidates its writer revision. The new register DONE contains both images and
+the declaration, with a version and an 11,000,000-byte combined limit. The
+register validates those exact bytes against the writers and replays the recorded
+wire, approval, native receipts, fees and identity using the pinned SDK. The
+existing register transaction commits the body, DONE and risk checkpoint together.
+Reopening replays the persisted body. Earlier archive rows retain their original
+file-digest and custody checks.
+
+The isolated SDK/FakeSocket selection passed 48 directed cases in 36.64 seconds.
+The PTY harness emitted six forkpty deprecation warnings. Both original native
+counterexample schedules also passed a separate run. A competing commit at the
+final attempt revision left zero DONE rows and the full 105 synthetic cash hold.
+A native reader preserved an independent SQLite writer's reservation. A later
+commit changed the working native checkpoint to zero receipts while the durable
+archive still replayed one receipt from one row. The v2 and v4 fixtures each
+reopened with one DONE, all 840 in retained synthetic obligations and a consumed
+Pilot. A rehashed corrupt archive with matching test witnesses failed semantic
+replay. A denied second witness or register commit froze reopening, and a lost
+readback or post-commit release error retained exactly one durable DONE.
+Twelve changed Python files passed Ruff lint and format checks. Independent
+targeted review is pending.
+
+### 2026-12-07 — Admission cash summary in snapshot replay
+
+Publication and reopen now compare the approved native cash summary with the
+registered decoder's state at the last complete packet of the bound admission
+wire prefix. The callback count must match the bound callback prefix and the
+account summary stream must have ended. The existing decoder checks the account,
+request, USD currency and required tags. The archive compares the complete tag
+map and its Decimal amounts at that point.
+
+The original independent 1900-versus-zero case reproduced one durable DONE on
+the parent. After the fix it refused with archive_admission_summary and zero DONEs.
+An independent disk read found POTENTIALLY_SENT, a 105 active hold, 735 retained
+and a consumed Pilot. A separately seeded inconsistent archive with valid
+witnesses failed reopen with the same diagnostic. A prefix ending before the
+summary replies also failed. The original three independent cases and ten
+directed repository cases passed offline, including v2/v4 and BUY/SELL restart.
+Ruff lint and format checks passed on both changed Python files. The PTY fixture
+emitted six forkpty deprecation warnings. Independent targeted review is pending.
+
+### 2026-12-08 — Snapshot Archive protected inventory delivery
+
+The Dashboard check pins the scoped temporal revision to integrated main
+`4e9fd363e464d7b5ba309bbb47422834cafe97fc`. The next revision records the exact
+modes and SHA-256 digests from audited commit
+`3d9af08d0b4b573ffd6b98972889997c10755fec` for 16 modified protected paths and the
+new `src/alphaforge/ibkr/paper_archive.py`. The checkout matches all 188 reviewed
+files, and this delivery changes only the Dashboard check and this record.
+
+Both Dashboard boundary tests passed. In an isolated checkout the guard
+rejected worktree, staged, and committed changes to the archived source, as
+well as a committed, unregistered protected path. Ruff lint and format checks
+passed for the changed script. Real IBKR Paper acceptance remains pending.

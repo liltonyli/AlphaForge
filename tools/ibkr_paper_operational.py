@@ -63,7 +63,11 @@ def main(argv=None):
     from alphaforge.ibkr.activation_io import OperatorTerminal
     from alphaforge.ibkr.observations import require
     from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
-    from alphaforge.ibkr.paper_execution import SessionStop, run_operational_order
+    from alphaforge.ibkr.paper_execution import (
+        SessionStop,
+        preserving_failure,
+        run_operational_order,
+    )
     from alphaforge.ibkr.paper_operational import HistoryPins, enroll_operational
     from alphaforge.ibkr.sdk_source import stage_sdk
 
@@ -101,7 +105,10 @@ def main(argv=None):
             parser.error("one pilot BUY requires the cutoff packet, side, limit and fee budget")
         if args.side != "buy":
             parser.error("this pilot admits one BUY only")
-        with closing(OperatorTerminal()) as tty, foreground_stop(SessionStop()) as stop:
+        with (
+            preserving_failure(closing(OperatorTerminal())) as tty,
+            preserving_failure(foreground_stop(SessionStop())) as stop,
+        ):
             result = run_operational_order(
                 tty,
                 side=Side(args.side),
