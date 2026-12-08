@@ -1814,3 +1814,64 @@ def test_uncertain_optional_commit_fences_mandatory_writes(issue, enrolled, monk
     assert [e["event"] for k, e in entries if k == "BROKER"] == ["primary_failure"]
     assert caught.value is first and state["transmission"] == "NOT_SENT"
     assert issue[1][0].closed and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("method", ["send", "recv"])
+def test_handshake_failure_precedes_sdk_disconnect(issue, enrolled, monkeypatch, method):
+    first = OSError("synthetic-private-detail")
+    observed = []
+    append = rt._Attempt.commit
+    close_socket = rt.FakeSocket.close
+
+    def fail(*args):
+        raise first
+
+    def record(slot, kind, event, **changes):
+        result = append(slot, kind, event, **changes)
+        if event.get("event") == "primary_failure":
+            observed.append("primary")
+        return result
+
+    def close(peer):
+        observed.append("close")
+        return close_socket(peer)
+
+    monkeypatch.setattr(rt.FakeSocket, method, fail)
+    monkeypatch.setattr(rt.FakeSocket, "close", close)
+    monkeypatch.setattr(rt._Attempt, "commit", record)
+    with pytest.raises(OSError) as caught:
+        issue[0]()
+    assert caught.value is first and observed[:2] == ["primary", "close"]
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    primary = [e for k, e in entries if k == "BROKER" and e.get("event") == "primary_failure"]
+    assert len(primary) == 1 and primary[0]["exception_type"] == "OSError"
+    assert "synthetic-private-detail" not in repr(primary)
+    assert state["transmission"] == "NOT_SENT" and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_admission_commit_expiry_retains_sources_without_approval(issue, enrolled, monkeypatch):
+    append, confirm, clock = rt.StateStore.append, rt._confirm, rt.monotonic_ns
+    committed = False
+
+    def late_commit(store, kind, event, state):
+        nonlocal committed
+        append(store, kind, event, state)
+        if event.get("event") == "admission_sources":
+            committed = True
+
+    def observe_prompt(terminal, review, verb, *args, **kwargs):
+        assert verb != APPROVE
+        return confirm(terminal, review, verb, *args, **kwargs)
+
+    monkeypatch.setattr(rt.StateStore, "append", late_commit)
+    monkeypatch.setattr(rt, "monotonic_ns", lambda: clock() + (16_000_000_000 if committed else 0))
+    monkeypatch.setattr(rt, "_confirm", observe_prompt)
+    with pytest.raises(ValueError, match="paper_admission_expired"):
+        issue[0]()
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    assert any(k == "BROKER" and e.get("event") == "admission_sources" for k, e in entries)
+    assert state["transmission"] == "NOT_SENT" and not issue[1][0].order_writes

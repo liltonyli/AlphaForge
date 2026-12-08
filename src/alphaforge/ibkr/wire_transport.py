@@ -13,7 +13,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from threading import Condition, RLock, get_ident
+from functools import wraps
+from threading import Condition, RLock, current_thread, get_ident
 from typing import Literal
 
 from alphaforge.ibkr.collector import CollectorConfig
@@ -228,6 +229,24 @@ class WriteReceipt:
     completed_record: int | None
 
 
+def _sdk_connect_io(method):
+    """Retain foreground handshake failures after releasing I/O, before SDK translation."""
+
+    @wraps(method)
+    def call(self, *args):
+        try:
+            return method(self, *args)
+        except BaseException as exc:
+            if (
+                getattr(self.owner, "connecting", False)
+                and self.owner.reader is not current_thread()
+            ):
+                self._record_connect_failure(exc)
+            raise
+
+    return call
+
+
 class FramedConnection:
     """Exactly one bounded frame per recvMsg; never drop handshake remainder."""
 
@@ -330,13 +349,18 @@ class FramedConnection:
         require(now < end, "wire_deadline")
         return (end - now) / 1_000_000_000
 
+    def _record_connect_failure(self, exc):
+        record = getattr(self.owner, "record_transport_failure", None)
+        if record is not None:
+            record(exc)
+
     def connect(self) -> None:
         require(self._socket is None, "wire_connection_reuse")
         endpoint = self.owner.config.endpoint
         require((self.host, self.port) == (endpoint.host, endpoint.port), "wire_endpoint_conflict")
-        self._socket = self.owner.activation.open_socket()
-        self.fenced = False
         try:
+            self._socket = self.owner.activation.open_socket()
+            self.fenced = False
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
             with self.owner.activation.authorized_io():
@@ -345,9 +369,7 @@ class FramedConnection:
             self._remaining()
             self._connected = True
         except BaseException as exc:
-            record = getattr(self.owner, "record_transport_failure", None)
-            if record is not None:
-                record(exc)
+            self._record_connect_failure(exc)
             self._failure(exc, "socket_connect_failed")
             self.disconnect()
             raise
@@ -363,6 +385,7 @@ class FramedConnection:
         require(self._pending is None, "wire_overlapping_write")
         self._pending = operation, packet
 
+    @_sdk_connect_io
     def sendMsg(self, packet: bytes) -> int:
         cleanup = self._pending is not None and self._pending[0] in {
             "cancelAccountSummary",
@@ -449,6 +472,7 @@ class FramedConnection:
             self._negotiated = True
         return packet
 
+    @_sdk_connect_io
     def recvMsg(self) -> bytes:
         while self.isConnected():
             with self._ordered_io(writing=False):
