@@ -45,7 +45,7 @@ from alphaforge.ibkr.paper_sell_history import load_buy_history, read_snapshot, 
 from alphaforge.ibkr.paper_sell_postfill import inspect_postfill
 from alphaforge.ibkr.paper_sell_presend import verify_failure
 from alphaforge.paper.codec import dumps
-from alphaforge.paper.storage import StateStore, _digest
+from alphaforge.paper.storage import StateStore, _digest, preserving_failure
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 REGISTER = "PaperOperationalV11"
@@ -741,13 +741,18 @@ def _open_operational(sdk, source_sha256, *, packet=None):
     )
     _private_db(root)
     deployment = _deployment(source_sha256)
-    with closing(StateStore(root / DB, create=False, execution=True, timeout=0.1)) as store:
+    with preserving_failure(
+        closing(StateStore(root / DB, create=False, execution=True, timeout=0.1))
+    ) as store:
         header, entries, _ = store.read()
         require(
             header["profile"] == OPERATIONAL and header["deployment_sha256"] == deployment,
             "operational_deployment",
         )
-        with _history(base, sdk, HistoryPins(**header["pins"])) as (history, check):
+        with preserving_failure(_history(base, sdk, HistoryPins(**header["pins"]))) as (
+            history,
+            check,
+        ):
             expected = history | dict(
                 source_sha256=source_sha256,
                 deployment_sha256=deployment,

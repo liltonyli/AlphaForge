@@ -355,7 +355,15 @@ def inspect_register(root: Path, account: str, client_id: int) -> dict:
 
 
 def _confirm(
-    terminal, review, verb, deadline, *, foreground=False, evidence_text=None, accepted_clock=None
+    terminal,
+    review,
+    verb,
+    deadline,
+    *,
+    foreground=False,
+    evidence_text=None,
+    accepted_clock=None,
+    prompt_start_ns=None,
 ):
     require(type(terminal) is OperatorTerminal, "owner_tty_required")
     pin = digest(review)
@@ -371,9 +379,21 @@ def _confirm(
         display = dumps(review)
     prompt = display + "\nType exactly: " + phrase + "\n"
     if foreground:
-        answer = OperatorTerminal.read(terminal, prompt, secret=False, deadline_ns=deadline)
-        if accepted_clock is not None:
-            accepted = accepted_clock()
+        if accepted_clock is None:
+            answer = OperatorTerminal.read(terminal, prompt, secret=False, deadline_ns=deadline)
+        else:
+            require(
+                prompt_start_ns is None or monotonic_ns() < prompt_start_ns,
+                "paper_admission_expired",
+            )
+            answer, accepted = OperatorTerminal.read(
+                terminal,
+                prompt,
+                secret=False,
+                deadline_ns=deadline,
+                accepted_clock=accepted_clock,
+                prompt_start_ns=prompt_start_ns,
+            )
         OperatorTerminal.require_foreground(terminal)
         require(digest(review) == pin, "owner_review_changed")
     else:

@@ -241,7 +241,8 @@ def _sdk_connect_io(method):
                 getattr(self.owner, "connecting", False)
                 and self.owner.reader is not current_thread()
             ):
-                self._record_connect_failure(exc)
+                self._latch_failure(exc, "socket_connect_failed")
+                self._persist_connect_failure()
             raise
 
     return call
@@ -349,10 +350,15 @@ class FramedConnection:
         require(now < end, "wire_deadline")
         return (end - now) / 1_000_000_000
 
-    def _record_connect_failure(self, exc):
-        record = getattr(self.owner, "record_transport_failure", None)
-        if record is not None:
-            record(exc)
+    def _latch_failure(self, exc, reason):
+        latch = getattr(self.owner, "latch_transport_failure", None)
+        if latch is not None:
+            latch(exc, reason)
+
+    def _persist_connect_failure(self):
+        persist = getattr(self.owner, "persist_transport_failure", None)
+        if persist is not None:
+            persist()
 
     def connect(self) -> None:
         require(self._socket is None, "wire_connection_reuse")
@@ -364,12 +370,17 @@ class FramedConnection:
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
             with self.owner.activation.authorized_io():
-                self._socket.connect((self.host, self.port))
+                try:
+                    self._socket.connect((self.host, self.port))
+                except BaseException as exc:
+                    self._latch_failure(exc, "socket_connect_failed")
+                    raise
             require(self._lifecycle("connect_returned"), "wire_lifecycle_evidence_failed")
             self._remaining()
             self._connected = True
         except BaseException as exc:
-            self._record_connect_failure(exc)
+            self._latch_failure(exc, "socket_connect_failed")
+            self._persist_connect_failure()
             self._failure(exc, "socket_connect_failed")
             self.disconnect()
             raise
@@ -414,7 +425,11 @@ class FramedConnection:
                     self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
                     remaining_packet = packet[written:]
                     with self.owner.activation.authorized_io():
-                        n = self._socket.send(remaining_packet)
+                        try:
+                            n = self._socket.send(remaining_packet)
+                        except BaseException as exc:
+                            self._latch_failure(exc, "wire_write_failed")
+                            raise
                     require(
                         type(n) is int and 0 < n <= len(packet) - written,
                         "wire_short_write_failure",
@@ -429,9 +444,16 @@ class FramedConnection:
                 self.writes[operation] = WriteReceipt(begin, completed)
                 return written
             except BaseException as exc:
+                self._latch_failure(exc, "wire_write_failed")
                 self.writes[operation] = WriteReceipt(begin, None)
                 self._failure(exc, "wire_write_failed")
-                self.owner.trace.add("outbound", operation, packet, written=written, complete=False)
+                try:
+                    self.owner.trace.add(
+                        "outbound", operation, packet, written=written, complete=False
+                    )
+                except BaseException:
+                    self.owner.fail("wire_write_evidence_failed")
+                    raise
                 raise
 
     def _packet(self) -> bytes | None:
@@ -500,6 +522,7 @@ class FramedConnection:
                     self._segments.append((len(chunk), mark))
                 except BaseException as exc:
                     if not self.owner.closing:
+                        self._latch_failure(exc, "wire_receive_failed")
                         self._failure(exc, "wire_receive_failed")
                     raise
         return b""
@@ -514,7 +537,8 @@ class FramedConnection:
             require(self._socket.fileno() < 0, "wire_socket_not_fenced")
             self.fenced = True
             self._lifecycle("physical_close_confirmed")
-        except BaseException:
+        except BaseException as exc:
+            self._latch_failure(exc, "wire_socket_close_failed")
             self.owner.fail("wire_socket_close_failed")
             self._lifecycle("physical_close_failed", complete=False)
             raise

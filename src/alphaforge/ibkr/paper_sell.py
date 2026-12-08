@@ -19,7 +19,7 @@ from alphaforge.ibkr.paper_sell_history import HISTORY, SPY, BuyLink
 from alphaforge.paper.dispatch_control import DispatchControl
 from alphaforge.paper.models import Holding, OrderIntent, PaperLimits, Quote, amount, utc
 from alphaforge.paper.risk import check_projection
-from alphaforge.paper.storage import StateStore
+from alphaforge.paper.storage import StateStore, release_after
 
 PROFILE = "ibkr-paper-sell-v1"
 PREMISES = (
@@ -326,7 +326,7 @@ def locked_journal(path: Path):
 
     lock = path.with_name(path.name + ".lock")
     fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    try:
+    with release_after(os.close, fd):
         info = os.fstat(fd)
         require(
             stat.S_ISREG(info.st_mode)
@@ -349,8 +349,6 @@ def locked_journal(path: Path):
         check()
         yield raw, check
         check()
-    finally:
-        os.close(fd)
 
 
 @contextmanager

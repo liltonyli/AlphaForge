@@ -57,7 +57,7 @@ from alphaforge.ibkr.synthetic_peer import FakeSocket
 from alphaforge.paper.dispatch_control import DispatchControl
 from alphaforge.paper.models import OrderIntent, PaperLimits, Quote
 from alphaforge.paper.risk import check_projection
-from alphaforge.paper.storage import StateStore
+from alphaforge.paper.storage import StateStore, preserving_failure, release_after
 
 SOURCE_ROOT = Path(__file__).resolve().parents[3]
 OBSERVE_NS = 10_000_000_000
@@ -110,7 +110,8 @@ class _Attempt(SellSlot):
             )
             _sync(folder)
         except BaseException:
-            self.store.close()
+            with suppress(BaseException):
+                self.store.close()
             raise
         self.capture = None
         self.diagnostics_open = True
@@ -118,23 +119,41 @@ class _Attempt(SellSlot):
         self.failure_stage = "connection_consent"
 
     def commit(self, kind, event, **changes):
-        if event.get("event") not in {"primary_failure", "cleanup_failure"}:
-            return super().commit(kind, event, **changes)
-        # Notes have no state transition. A conclusively unchanged revision can
-        # still accept mandatory close evidence. Any ambiguity fences the store.
-        require(
-            self.diagnostics_open and not self.storage_fenced and not changes and kind == "BROKER",
-            "attempt_diagnostics_closed",
-        )
-        try:
-            recorded = self.store.append_note(event, self.state)
-        except BaseException:
+        with self.store.attempt_access():
+            if event.get("event") not in {"primary_failure", "cleanup_failure"}:
+                return super().commit(kind, event, **changes)
+            # Notes have no state transition. A conclusively unchanged revision can
+            # still accept mandatory close evidence. Any ambiguity fences the store.
+            require(
+                self.diagnostics_open
+                and not self.storage_fenced
+                and not changes
+                and kind == "BROKER",
+                "attempt_diagnostics_closed",
+            )
+            try:
+                recorded = self.store.append_note(event, self.state)
+            except BaseException:
+                self.diagnostics_open = False
+                self.storage_fenced = True
+                raise
+            if not recorded:
+                self.diagnostics_open = False
+                raise OSError("attempt_note_not_recorded")
+
+    def seal(self):
+        with self.store.attempt_access():
+            self.store.seal()
             self.diagnostics_open = False
-            self.storage_fenced = True
-            raise
-        if not recorded:
-            self.diagnostics_open = False
-            raise OSError("attempt_note_not_recorded")
+
+    def close(self):
+        def close_store():
+            with self.store.attempt_access():
+                self.diagnostics_open = False
+                self.store.close()
+
+        with release_after(close_store):
+            self.stop()
 
     def record_evidence(self, evidence, *, status="UNKNOWN", broker_acknowledged=False):
         if status in {"FILLED_FEES_PENDING", "FILLED_OBSERVED"}:
@@ -436,6 +455,7 @@ def _admit_sources(boundary, capture, until_ns, check_time, assess, commit):
                     commit(snapshot[0])
                     check_time()
                     boundary.ingress_clear()
+                    require(monotonic_ns() < until_ns, "paper_admission_expired")
                     return snapshot
         # Never wait on the queue with the writer fence held. Faults that do
         # not publish packets (e.g. EOF) are observed at the bounded health check.
@@ -461,7 +481,7 @@ def _attempt_scope(slot, operational):
         slot.close()
 
 
-def _primary_failure(slot, stage, boundary, exc):
+def _failure_event(stage, boundary, exc, transport_reason=None):
     # Only fixed codes and primitive health fields may enter the private attempt.
     codes = {
         "paper_admission_expired",
@@ -497,10 +517,14 @@ def _primary_failure(slot, stage, boundary, exc):
             KeyboardInterrupt,
             ConnectionError,
             ConnectionRefusedError,
+            ConnectionResetError,
+            BrokenPipeError,
             OSError,
         )
         else "OTHER",
-        reason=reason if type(reason) is str and reason in codes else "UNCLASSIFIED",
+        reason=reason
+        if type(reason) is str and reason in codes
+        else transport_reason or "UNCLASSIFIED",
     )
     if boundary is not None:
         conn = boundary.connection
@@ -513,7 +537,11 @@ def _primary_failure(slot, stage, boundary, exc):
             connected=bool(conn and conn.isConnected()),
             reader_alive=bool(boundary.reader and boundary.reader.is_alive()),
         )
-    slot.commit("BROKER", event)
+    return event
+
+
+def _primary_failure(slot, stage, boundary, exc):
+    slot.commit("BROKER", _failure_event(stage, boundary, exc))
 
 
 def _acquire(boundary, capture, sdk, side, deadline):
@@ -555,20 +583,6 @@ def run_order(
     )
     with _open(root, account, client_id) as book:
         return _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop)
-
-
-@contextmanager
-def preserving_failure(resource):
-    """Give an already raised body exception priority while running normal resource cleanup."""
-    entered = resource.__enter__()
-    try:
-        yield entered
-    except BaseException as primary:
-        with suppress(BaseException):
-            resource.__exit__(type(primary), primary, primary.__traceback__)
-        raise
-    else:
-        resource.__exit__(None, None, None)
 
 
 def run_operational_order(
@@ -729,6 +743,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     require_rth(datetime.now(UTC))
                 require(
                     not stop.interrupted
+                    and not slot.storage_fenced
                     and not slot.control.status[3]
                     and not capture.failed
                     and monotonic_ns() < deadline,
@@ -798,16 +813,28 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             )
             boundary.slot, boundary.capture = slot, capture
             if operational:
-                boundary.first_transport_exception = None
+                failure_lock = Lock()
+                first_exc = first_event = None
 
-                def record_transport_failure(exc):
-                    if boundary.first_transport_exception is None:
-                        boundary.first_transport_exception = exc
+                def latch_failure(exc, reason=None):
+                    nonlocal first_exc, first_event
+                    with failure_lock:
+                        if first_exc is None:
+                            first_exc = exc
+                            with suppress(BaseException):
+                                first_event = _failure_event(stage, boundary, exc, reason)
+                        return first_exc
+
+                def persist_failure():
+                    # Called by the session owner only, outside ordered I/O.
+                    if not slot.failure_observed and first_exc is not None:
                         slot.failure_observed = True
-                        with suppress(BaseException):
-                            _primary_failure(slot, stage, boundary, exc)
+                        if first_event is not None:
+                            with suppress(BaseException):
+                                slot.commit("BROKER", first_event)
 
-                boundary.record_transport_failure = record_transport_failure
+                boundary.latch_transport_failure = latch_failure
+                boundary.persist_transport_failure = persist_failure
             finished = False
 
             closed_sources = None
@@ -957,6 +984,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         slot.now()
                         return slot.last
 
+                    require(monotonic_ns() < until_ns, "paper_admission_expired")
                     _, (approved_at, accepted_ns) = _confirm(
                         terminal,
                         review,
@@ -964,6 +992,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         min(deadline, financial_end_ns),
                         foreground=True,
                         accepted_clock=acceptance_clock,
+                        prompt_start_ns=until_ns,
                     )
                     book.check_custody()
                     book.check_cutoff()
@@ -1012,15 +1041,9 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                         boundary.connection.disconnect()
                     finished = True
             except BaseException as exc:
-                primary = (
-                    boundary.first_transport_exception
-                    if operational and boundary.first_transport_exception is not None
-                    else exc
-                )
-                if operational and not slot.failure_observed:
-                    slot.failure_observed = True
-                    with suppress(BaseException):
-                        _primary_failure(slot, stage, boundary, exc)
+                primary = latch_failure(exc) if operational else exc
+                if operational:
+                    persist_failure()
                 if primary is not exc:
                     raise primary from None
                 raise
@@ -1033,18 +1056,20 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     ("close_evidence", record_close),
                     ("native_evidence", preserve_interruption),
                 ):
+                    stage = label
                     try:
                         cleanup()
                     except BaseException as exc:
                         if primary is None and cleanup_error is None:
-                            cleanup_error = exc
+                            cleanup_error = latch_failure(exc) if operational else exc
                             if operational:
-                                slot.failure_observed = True
-                                with suppress(BaseException):
-                                    _primary_failure(slot, label, boundary, exc)
+                                persist_failure()
                         elif operational:
                             with suppress(BaseException):
                                 slot.commit("BROKER", {"event": "cleanup_failure", "stage": label})
+                if operational and primary is None and first_exc is not None:
+                    persist_failure()
+                    raise first_exc
                 if cleanup_error is not None:
                     raise cleanup_error
             slot.failure_stage = "reconciliation"
@@ -1078,7 +1103,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                                 not stop.requested and not stop.interrupted, "paper_session_stopped"
                             )
                             executions = report.native.observation.snapshot.executions
-                            slot.diagnostics_open = False
+                            slot.seal()
                             _sync(folder)
                             book.append(
                                 "DONE",

@@ -12324,3 +12324,30 @@ journal-only note permits mandatory cleanup writes only on proof of an unchanged
 durable revision and transaction boundary. Transport connection failures retain
 their first exception through SDK translation and resource cleanup. Independent
 re-audit is required. The historical round-eight primary exception is unknown.
+
+### 2026-12-07 — Second Paper re-audit candidate boundaries
+
+- The attempt mutex covers the fence decision, durable commit and in-memory state
+  publication, seal and teardown. Connection operations serialize under a bounded
+  lock and reject re-entry during SQL. A writer owns rollback only after its own
+  successful BEGIN. Optional failure requires an idle, unchanged revision.
+  A failed commit acknowledgement, failed rollback or revision mismatch fences
+  writes. A successful append checks its materialized revision after COMMIT.
+- Acquisition uses its original monotonic end through the source commit, final
+  socket-pending inspection and review construction. The first prompt write
+  checks this end after foreground validation, rendering and terminal setup.
+  Human response time uses the existing approval and financial deadlines.
+- Read the paired approval clocks at the answer terminator, before decode,
+  terminal restoration and newline output. Validate the answer and foreground,
+  then bind the recorded clocks. The physical guard rechecks the original expiry
+  after risk, custody, revision and ingress checks.
+- Capture the first exception object and sanitized metadata under a memory lock.
+  The reader publishes under ordered I/O. The session owner writes diagnostics
+  outside the transport fence. Close, evidence and join still run after failure.
+- The seal precedes directory sync, hashes of the attempt, declaration, native
+  evidence and their locks, and DONE. Release resources in reverse order while
+  preserving the first error, including failures during register initialization.
+- Only the synthetic fixtures report an answer time without a terminal. The original
+  Reader audit expected a translated ValueError. The new contract requires the same
+  injected OSError object. Its admission and physical-write assertions still apply.
+  The historical first failure remains UNKNOWN. This candidate awaits independent re-audit.

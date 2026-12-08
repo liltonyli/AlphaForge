@@ -1875,3 +1875,134 @@ def test_admission_commit_expiry_retains_sources_without_approval(issue, enrolle
     _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
     assert any(k == "BROKER" and e.get("event") == "admission_sources" for k, e in entries)
     assert state["transmission"] == "NOT_SENT" and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("margin_ns", [1, 0])
+def test_last_acquisition_tick(issue, monkeypatch, margin_ns):
+    acquire, pending, append, confirm, clock = (
+        rt._acquire,
+        rt._PaperBoundary.socket_pending,
+        rt._Attempt.commit,
+        rt._confirm,
+        rt.monotonic_ns,
+    )
+    end = None
+    sampled = committed = prompted = False
+
+    def capture_deadline(*args):
+        nonlocal end
+        result = acquire(*args)
+        end = result[2]
+        return result
+
+    def observe_commit(slot, kind, event, **changes):
+        nonlocal committed
+        result = append(slot, kind, event, **changes)
+        if event.get("event") == "admission_sources":
+            committed = True
+        return result
+
+    def sample(boundary):
+        nonlocal sampled
+        result = pending(boundary)
+        if committed and not prompted:
+            sampled = True
+        return result
+
+    def prompt(*args, **kwargs):
+        nonlocal prompted
+        if kwargs.get("accepted_clock") is not None:
+            prompted = True
+        return confirm(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "_acquire", capture_deadline)
+    monkeypatch.setattr(rt._Attempt, "commit", observe_commit)
+    monkeypatch.setattr(rt._PaperBoundary, "socket_pending", sample)
+    monkeypatch.setattr(
+        rt, "monotonic_ns", lambda: end - margin_ns if sampled and not prompted else clock()
+    )
+    monkeypatch.setattr(rt, "_confirm", prompt)
+    if margin_ns:
+        issue[0]()
+    else:
+        with pytest.raises(ValueError, match="paper_admission_expired"):
+            issue[0]()
+    assert sampled and prompted == bool(margin_ns)
+    assert len(issue[1][0].order_writes) == margin_ns
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_register_entry_interrupt_survives_close(issue, enrolled, monkeypatch):
+    first = KeyboardInterrupt()
+    read, close = rt.StateStore.read, rt.StateStore.close
+    path = enrolled[0] / op.REGISTER / op.DB
+    released = []
+
+    def interrupted(store):
+        if store.path == path:
+            raise first
+        return read(store)
+
+    def failing_close(store):
+        close(store)
+        if store.path == path:
+            released.append(True)
+            raise OSError()
+
+    monkeypatch.setattr(rt.StateStore, "read", interrupted)
+    monkeypatch.setattr(rt.StateStore, "close", failing_close)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    assert caught.value is first and released == [True] and not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("block", ["newline", "foreground"])
+def test_terminal_post_answer_work_counts(issue, enrolled, monkeypatch, block):
+    from time import sleep
+
+    def child():
+        tty = enrolled[3]
+        tty._fd = os.open("/dev/tty", os.O_RDWR)
+        accepted = []
+        original_confirm, write = rt._confirm, os.write
+
+        def observe(*args, **kwargs):
+            clock = kwargs.get("accepted_clock")
+            if clock is not None:
+
+                def mark():
+                    result = clock()
+                    accepted.append(monotonic())
+                    return result
+
+                kwargs["accepted_clock"] = mark
+            return original_confirm(*args, **kwargs)
+
+        delayed = []
+
+        def output(fd, data):
+            if fd == tty._fd and data == b"\n" and accepted and not delayed:
+                if block == "newline":
+                    sleep(10.15)
+                    delayed.append(monotonic() - accepted[0])
+                else:
+                    # Invalidate the descriptor before the actual foreground recheck.
+                    os.dup2(null_fd, tty._fd)
+            return write(fd, data)
+
+        with open(os.devnull, "r+b") as null:
+            null_fd = null.fileno()
+            monkeypatch.setattr(rt, "_confirm", observe)
+            monkeypatch.setattr(os, "write", output)
+            try:
+                with pytest.raises(ValueError):
+                    issue[0]()
+                assert accepted and not issue[1][0].order_writes
+                if block == "newline":
+                    assert delayed[0] >= 10
+            finally:
+                tty.close()
+
+    pty_session(child, [(CONNECT, None), (APPROVE, None)])
