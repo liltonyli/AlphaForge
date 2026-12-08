@@ -12418,3 +12418,22 @@ replay. A denied second witness or register commit froze reopening, and a lost
 readback or post-commit release error retained exactly one durable DONE.
 Twelve changed Python files passed Ruff lint and format checks. Independent
 targeted review is pending.
+
+### 2026-12-07 — Admission cash summary in snapshot replay
+
+Publication and reopen now compare the approved native cash summary with the
+registered decoder's state at the last complete packet of the bound admission
+wire prefix. The callback count must match the bound callback prefix and the
+account summary stream must have ended. The existing decoder checks the account,
+request, USD currency and required tags. The archive compares the complete tag
+map and its Decimal amounts at that point.
+
+The original independent 1900-versus-zero case reproduced one durable DONE on
+the parent. After the fix it refused with archive_admission_summary and zero DONEs.
+An independent disk read found POTENTIALLY_SENT, a 105 active hold, 735 retained
+and a consumed Pilot. A separately seeded inconsistent archive with valid
+witnesses failed reopen with the same diagnostic. A prefix ending before the
+summary replies also failed. The original three independent cases and ten
+directed repository cases passed offline, including v2/v4 and BUY/SELL restart.
+Ruff lint and format checks passed on both changed Python files. The PTY fixture
+emitted six forkpty deprecation warnings. Independent targeted review is pending.

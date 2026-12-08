@@ -161,6 +161,12 @@ def _replay_wire(sdk, proposal, side, state, prepared, admission, closed, packet
         and callbacks[: len(sources["callbacks"])] == sources["callbacks"],
         "archive_admission",
     )
+    wire_cut = len(sources["wire"])
+    admission_end = next((p for p in reversed(packets) if p.first_record <= wire_cut), None)
+    o.require(
+        admission_end is not None and admission_end.last_record <= wire_cut < sent.begin_record,
+        "archive_admission_cutoff",
+    )
     # Replay the registered decoder and capture without creating a connection.
     capture.clock = iter(c["received_ns"] for c in callbacks).__next__
     capture.approved_payload = payload
@@ -188,6 +194,17 @@ def _replay_wire(sdk, proposal, side, state, prepared, admission, closed, packet
         _request_window(decoder, capture, packet)
         decoder.decode(packet)
         o.require(capture.pending is None, "archive_callback_pair")
+        if packet is admission_end:
+            # summaryEnd proves all requested USD tags for the proposal account were received.
+            approved = review.get("native_summary")
+            o.require(
+                len(capture.captures) == len(sources["callbacks"])
+                and "summary" in capture.ends
+                and type(approved) is dict
+                and all(type(value) is Decimal for value in approved.values())
+                and approved == capture.summaries,
+                "archive_admission_summary",
+            )
         capture.message_id = None
     capture.receive("connectionClosed", (), {})
     observed = tuple(asdict(c) | {"source": c.source.hex()} for c in capture.captures)

@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from decimal import Decimal
 
 import pytest
 from test_ibkr_paper_operational import buy_materials as buy_materials
@@ -61,6 +62,7 @@ def assert_archive(enrolled, sdk):
 WRITER = """
 import json, sqlite3, sys
 from contextlib import closing
+from decimal import Decimal
 with closing(sqlite3.connect(sys.argv[1], timeout=0.05)) as db:
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -448,3 +450,113 @@ def test_reopen_rejects_rehashed_inconsistent_persisted_snapshot(issue, enrolled
         with op._open_operational(sdk, enrolled[2]):
             pytest.fail("semantic mismatch reopened")
     assert durable_register(root) == ([changed], state)
+
+
+def set_approved_summary(monkeypatch, summary):
+    confirm = rt._confirm
+
+    def review_summary(terminal, review, verb, *args, **kwargs):
+        if verb == "OWNER_APPROVED PAPER BUY":
+            assert review["native_summary"] == dict.fromkeys(
+                ("AvailableFunds", "TotalCashValue"), Decimal(1900)
+            )
+            review["native_summary"] = summary
+        return confirm(terminal, review, verb, *args, **kwargs)
+
+    monkeypatch.setattr(rt, "_confirm", review_summary)
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"AvailableFunds": Decimal(0), "TotalCashValue": Decimal(1900)},
+        {"AvailableFunds": Decimal(1900), "TotalCashValue": Decimal(0)},
+        {"AvailableFunds": Decimal(1900)},
+        dict.fromkeys(("AvailableFunds", "TotalCashValue", "BuyingPower"), Decimal(1900)),
+        {"AvailableFunds": 1900, "TotalCashValue": Decimal(1900)},
+    ],
+    ids=[
+        "original_available_funds",
+        "total_cash_value",
+        "missing_tag",
+        "extra_tag",
+        "untyped_amount",
+    ],
+)
+def test_archive_requires_approved_admission_summary(issue, enrolled, sdk, monkeypatch, summary):
+    set_approved_summary(monkeypatch, summary)
+    root = enrolled[0] / op.REGISTER
+    before = op.inspect_operational(sdk, enrolled[2])
+    with pytest.raises(ValueError, match="^archive_admission_summary$"):
+        issue[0]()
+    done, state = durable_register(root)
+    assert not done and state["active"]["phase"] == "POTENTIALLY_SENT"
+    assert state["active"]["cash_hold"] == 105 and state["retained"] == before["retained"]
+    after = op.inspect_operational(sdk, enrolled[2])
+    assert after["historical_holds"] == before["historical_holds"] and after["pilot_consumed"]
+    assert not after["trading_authorized"] and not after["retry_authorized"]
+    with pytest.raises(ValueError, match="^pilot_already_consumed$"):
+        issue[0]()
+    assert sum(len(peer.order_writes) for peer in issue[1]) == 1
+
+
+def test_reopen_rejects_witnessed_conflicting_summary(issue, enrolled, sdk, monkeypatch):
+    from alphaforge.ibkr.paper_execution_register import _transition
+
+    # Seed the predecessor's durable result. Both writers supply their real images and the
+    # register computes its real hashes and witnesses. Restore the normal path before reopen.
+    def seed(book, event, attempt, native, declaration):
+        done = event | archive.pack_snapshot(attempt, native, declaration)
+        encoded = dumps(done)
+        updated = _transition(book.header, book.state, "DONE", done)
+        book.before_append("DONE", encoded)
+        book.store.append_done(encoded, updated)
+        book.after_append(updated)
+        book.check_anchor()
+
+    with monkeypatch.context() as predecessor:
+        set_approved_summary(
+            predecessor, {"AvailableFunds": Decimal(0), "TotalCashValue": Decimal(1900)}
+        )
+        predecessor.setattr(op._OperationalRegister, "publish_snapshot", seed)
+        assert issue[0]()["phase"] == "ARCHIVED"
+    root = enrolled[0] / op.REGISTER
+    original = durable_register(root)
+    (done,), state = original
+    assert state["history"][0]["snapshot_sha256"] == done["snapshot_sha256"]
+    with pytest.raises(ValueError, match="^archive_admission_summary$"):
+        op.inspect_operational(sdk, enrolled[2])
+    assert durable_register(root) == original
+
+
+def test_later_summary_cannot_complete_admission_prefix(issue, enrolled, monkeypatch):
+    admit = rt._admit_sources
+
+    def early_cut(boundary, capture, until_ns, check_time, assess, commit):
+        def assess_at_cut():
+            sources, cash, risk = assess()
+            # Bind the prefix ending at the outbound summary request. Its replies remain
+            # present in the final wire and supply both correct amounts only after that cut.
+            first = next(
+                i
+                for i, c in enumerate(sources["callbacks"])
+                if c["name"] == "accountSummaryProtoBuf"
+            )
+            request = next(
+                r
+                for r in sources["wire"]
+                if r["operation"] == "reqAccountSummary" and r["direction"] == "outbound"
+            )
+            prefix = {
+                "callbacks": sources["callbacks"][:first],
+                "wire": sources["wire"][: request["sequence"]],
+            }
+            return prefix, cash, risk
+
+        return admit(boundary, capture, until_ns, check_time, assess_at_cut, commit)
+
+    monkeypatch.setattr(rt, "_admit_sources", early_cut)
+    with pytest.raises(ValueError, match="^archive_admission_summary$"):
+        issue[0]()
+    done, state = durable_register(enrolled[0] / op.REGISTER)
+    assert not done and state["active"]["cash_hold"] == 105 and state["pilot_consumed"]
