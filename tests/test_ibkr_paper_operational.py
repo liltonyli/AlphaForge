@@ -580,6 +580,15 @@ def test_operational_single_buy_pty(synthetic_transport, legacy, sdk, cli, packe
     assert "order_payload_hex" in approval and "native_summary" in approval
     with op._open_operational(sdk, source) as book:
         (archive,) = book.state["history"]
+        from alphaforge.ibkr.paper_archive import _unpack
+
+        (done,) = [ev for kind, ev in book.store.read()[1] if kind == "DONE"]
+        attempt, native, _ = _unpack(done, None)
+        assert (
+            done["snapshot_version"] == 1 and done["snapshot_sha256"] == archive["snapshot_sha256"]
+        )
+        assert native[2]["receipts"] == len(native[1]) == 1
+        assert attempt[2]["status"] == "FILLED_OBSERVED" and not attempt[2]["retry_authorized"]
         assert book.state["pilot_consumed"] and not archive["functional_signoff"]
         assert (archive["side"], archive["phase"]) == ("buy", "ARCHIVED")
         assert book.state["retained"] == opening + D(105)
@@ -1766,21 +1775,24 @@ def test_admission_rechecks_preencoded_order(issue, monkeypatch, changed):
 def test_archive_boundary_disables_attempt_notes(issue, enrolled, sdk, monkeypatch, after_commit):
     """Interruption on either side of the actual register transaction preserves sealed bytes."""
     saved = {}
-    append = rt.StateStore.append
+    append = rt.StateStore.append_done
 
-    def interrupt(store, kind, event, state):
-        if kind == "DONE" and store.path.name == op.DB:
-            saved.update(event["artifacts"])
-            if after_commit:
-                append(store, kind, event, state)
-            raise KeyboardInterrupt
-        return append(store, kind, event, state)
+    def interrupt(store, encoded, state):
+        from alphaforge.paper.codec import loads
 
-    monkeypatch.setattr(rt.StateStore, "append", interrupt)
+        saved.update(loads(encoded))
+        if after_commit:
+            append(store, encoded, state)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rt.StateStore, "append_done", interrupt)
     with pytest.raises(KeyboardInterrupt):
         issue[0]()
     (folder,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
-    assert saved and rt._files(folder.parent) == saved
+    from alphaforge.ibkr.paper_archive import _unpack
+
+    attempt, _, _ = _unpack(saved, None)
+    assert attempt == paper_sell_postfill.read_snapshot(folder.read_bytes())
     if after_commit:
         with op._open_operational(sdk, enrolled[2]) as book:
             assert book.state["active"] is None and book.state["pilot_consumed"]
@@ -2101,7 +2113,7 @@ def test_cleanup_interrupt_alone_never_archives(issue, enrolled, sdk, monkeypatc
 def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monkeypatch):
     import sqlite3
 
-    seal, sync, append = rt._Attempt.seal, rt._sync, op._OperationalRegister.append
+    seal, sync = rt._Attempt.seal, rt._sync
     sealed = []
 
     def observe_seal(slot):
@@ -2111,21 +2123,14 @@ def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monke
     def change_after_sync(folder):
         sync(folder)
         if sealed:
-            path = folder / rt.ATTEMPT
-            with closing(sqlite3.connect(path, timeout=0.1)) as writer:
+            with closing(sqlite3.connect(folder / rt.ATTEMPT, timeout=0.1)) as writer:
                 writer.execute("UPDATE checkpoint SET payload='{}' WHERE id=1")
                 writer.commit()
 
-    def guard_done(book, kind, event):
-        assert kind != "DONE"
-        return append(book, kind, event)
-
     monkeypatch.setattr(rt._Attempt, "seal", observe_seal)
     monkeypatch.setattr(rt, "_sync", change_after_sync)
-    monkeypatch.setattr(op._OperationalRegister, "append", guard_done)
-    with pytest.raises(sqlite3.OperationalError) as caught:
+    with pytest.raises(ValueError):
         issue[0]()
-    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
     (slot,) = sealed
     assert slot.storage_fenced and not slot.diagnostics_open
     with op._open_operational(sdk, enrolled[2]) as book:

@@ -2,7 +2,7 @@
 
 import secrets
 import socket
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,7 +38,6 @@ from alphaforge.ibkr.paper_execution_register import (
     OPERATIONAL,
     PROFILE,
     _confirm,
-    _files,
     _open,
     _sync,
 )
@@ -113,6 +112,7 @@ class _Attempt(SellSlot):
             with suppress(BaseException):
                 self.store.close()
             raise
+        self.archive_resources = ExitStack()
         self.capture = None
         self.diagnostics_open = True
         self.failure_observed = False
@@ -152,16 +152,19 @@ class _Attempt(SellSlot):
                 raise
 
     def handoff_archive(self, book, event):
-        def publish():
-            require(not self.storage_fenced and not self.diagnostics_open, "sell_uncertain_commit")
-            path = self.store.path
-            with book.archive_readers(path) as readers:
-                _sync(path.parent)
-                book.append("DONE", dict(**event, artifacts=_files(path.parent, readers)))
+        from alphaforge.ibkr.paper_archive import IMAGE_LIMIT
 
         with self.store.attempt_access():
             try:
-                self.store.publish_sealed(self.state, publish)
+                require(
+                    not self.storage_fenced and not self.diagnostics_open, "sell_uncertain_commit"
+                )
+                _sync(self.store.path.parent)
+                attempt = self.store.sealed_image(self.state, maximum=IMAGE_LIMIT)
+                native = self.native_writer.sealed_image(IMAGE_LIMIT)
+                self.archive_resources.close()
+                declaration = book.declaration_bytes(event["session"], completed=True)
+                book.publish_snapshot(event, attempt, native, declaration)
             except BaseException:
                 self.storage_fenced = True
                 raise
@@ -172,8 +175,12 @@ class _Attempt(SellSlot):
                 self.diagnostics_open = False
                 self.store.close()
 
-        with release_after(close_store):
-            self.stop()
+        try:
+            with release_after(close_store), release_after(self.archive_resources.close):
+                self.stop()
+        except BaseException:
+            self.storage_fenced = True
+            raise
 
     def record_evidence(self, evidence, *, status="UNKNOWN", broker_acknowledged=False):
         if status in {"FILLED_FEES_PENDING", "FILLED_OBSERVED"}:
@@ -601,7 +608,7 @@ def run_order(
     require(
         type(peer) is FakeSocket and not peer.frames and not peer.closed, "fresh_synthetic_peer"
     )
-    with _open(root, account, client_id) as book:
+    with _open(root, account, client_id, sdk=sdk) as book:
         return _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop)
 
 
@@ -1132,6 +1139,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     side,
                     synthetic=not operational,
                     problems=tuple(sorted(boundary.problems)),
+                    archive=True,
                 )
                 if report is not None and slot.state["status"] == "FILLED_OBSERVED":
                     complete = (

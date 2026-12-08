@@ -9,6 +9,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import islice
 from pathlib import Path
 
@@ -18,6 +19,21 @@ from alphaforge.ibkr.wire import SDKBindings
 # Same 235-file manifest/setup pins as the audited opt-in SDK verifiers.
 SOURCE_HASH = "247f7add3b71f03bdc740a5b301f16e0a0879f698185f657edabc595f5f88fee"
 SETUP_HASH = "ef55192032fa02225870cbc335cb91c10cf7ed037537d976a9a1164e69a267a4"
+
+
+_STAGED = ContextVar("staged_paper_sdk", default=None)
+
+
+@contextmanager
+def archive_sdk(sdk):
+    from alphaforge.ibkr.paper_buy_workflow import default_sdk_source
+
+    current = sdk if sdk is not None else _STAGED.get()
+    if current is None:
+        with stage_sdk(default_sdk_source()) as verified:
+            yield verified
+    else:
+        yield current
 
 
 def _source_bytes(root: Path) -> dict[str, bytes]:
@@ -73,7 +89,7 @@ def stage_sdk(source: Path) -> Iterator[SDKBindings]:
             decoder = importlib.import_module("ibapi.decoder")
             comm = importlib.import_module("ibapi.comm")
             versions = importlib.import_module("ibapi.server_versions")
-            yield SDKBindings(
+            sdk = SDKBindings(
                 client.EClient,
                 wrapper.EWrapper,
                 reader.EReader,
@@ -82,6 +98,11 @@ def stage_sdk(source: Path) -> Iterator[SDKBindings]:
                 versions.MIN_CLIENT_VER,
                 versions.MAX_CLIENT_VER,
             )
+            token = _STAGED.set(sdk)
+            try:
+                yield sdk
+            finally:
+                _STAGED.reset(token)
         finally:
             sys.path[:] = old_path
             for name in tuple(sys.modules):

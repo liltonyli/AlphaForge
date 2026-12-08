@@ -12391,3 +12391,30 @@ probe propagates the writer's busy exception. An independent register read
 found zero durable DONEs. The earlier revision-change probe still refuses publication. The original
 real-clock pre-admission limitation remains open. Historical round-eight
 first failure remains UNKNOWN. This candidate awaits independent re-audit.
+
+### 2026-12-07 — Versioned Paper archive candidate
+
+The attempt and native writers each export a bounded SQLite image on their own
+connection under a short DELETE-mode reservation. Each copy must reproduce the
+writer's confirmed rows and checkpoint. An intervening external SQLite commit
+invalidates its writer revision. The new register DONE contains both images and
+the declaration, with a version and an 11,000,000-byte combined limit. The
+register validates those exact bytes against the writers and replays the recorded
+wire, approval, native receipts, fees and identity using the pinned SDK. The
+existing register transaction commits the body, DONE and risk checkpoint together.
+Reopening replays the persisted body. Earlier archive rows retain their original
+file-digest and custody checks.
+
+The isolated SDK/FakeSocket selection passed 48 directed cases in 36.64 seconds.
+The PTY harness emitted six forkpty deprecation warnings. Both original native
+counterexample schedules also passed a separate run. A competing commit at the
+final attempt revision left zero DONE rows and the full 105 synthetic cash hold.
+A native reader preserved an independent SQLite writer's reservation. A later
+commit changed the working native checkpoint to zero receipts while the durable
+archive still replayed one receipt from one row. The v2 and v4 fixtures each
+reopened with one DONE, all 840 in retained synthetic obligations and a consumed
+Pilot. A rehashed corrupt archive with matching test witnesses failed semantic
+replay. A denied second witness or register commit froze reopening, and a lost
+readback or post-commit release error retained exactly one durable DONE.
+Twelve changed Python files passed Ruff lint and format checks. Independent
+targeted review is pending.

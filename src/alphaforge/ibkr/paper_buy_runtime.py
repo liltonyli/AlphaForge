@@ -6,6 +6,7 @@ consent. One connection, one slot, one placeOrder; no retry/reconnect/cancel ord
 
 import inspect
 import socket
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -32,7 +33,7 @@ from alphaforge.ibkr.native_persistence import (
     native_source_sha256,
     sell_echo_terms,
 )
-from alphaforge.ibkr.native_reconciliation import reconcile_native_journal
+from alphaforge.ibkr.native_reconciliation import _project, reconcile_native_journal
 from alphaforge.ibkr.paper_buy import (
     OwnerApproval,
     PaperBuySlot,
@@ -806,31 +807,7 @@ def _persist_native(root, slot, capture, binding, sdk, *, problems=()):
     _persist_order_native(root, slot, capture, binding, sdk, Side.BUY, problems=problems)
 
 
-def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, synthetic=False):
-    """Both one-shot issuers retain the same native sources and reconciliation grammar."""
-    from alphaforge.backtesting.models import OrderRequest, Side
-
-    o.require(side is Side.BUY or side is Side.SELL, "native_order_side")
-    sell = side is Side.SELL
-    if capture.perm_id is None:
-        slot.record_evidence(
-            {"native": "NO_CONFIRMED_PERMID", "problems": problems},
-            status="CONFLICT" if (capture.failed if sell else problems) else "UNKNOWN",
-        )
-        return
-    from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
-    from alphaforge.paper.models import OrderIntent
-
-    p = capture.proposal
-    identity = o.NativeOrderIdentity(
-        p.account,
-        p.client_id,
-        capture.next_id,
-        capture.perm_id,
-        p.contract.con_id,
-        p.contract.symbol,
-    )
-    policy = o.Policy(p.account, 1, 9001, (p.client_id,), native_orders=(identity,))
+def _native_captures(capture, sell):
     allowed = {
         "connectAck",
         "nativeClassicFields",
@@ -849,7 +826,7 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
         "execDetailsEnd",
         "executionDetailsEndProtoBuf",
     }
-    captures = tuple(
+    return tuple(
         replace(c, sequence=i)
         for i, c in enumerate(
             (
@@ -865,14 +842,21 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
             1,
         )
     )
-    now = datetime.now(UTC)
+
+
+def _native_registration(root, p, side, identity, lease_epoch, started_at, created_at):
+    from alphaforge.backtesting.models import OrderRequest, Side
+    from alphaforge.paper.fake_models import PreparedOrder, Reservation, Transmission
+    from alphaforge.paper.models import OrderIntent
+
+    sell = side is Side.SELL
     owner = Binding(
         p.account,
         p.session,
         p.client_id,
         "owner",
         1,
-        binding.lease_epoch,
+        lease_epoch,
         "paper-sell-slot" if sell else "paper-buy-slot",
         0,
         "paper-sell-v1" if sell else "paper-buy-v1",
@@ -882,9 +866,9 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
         p.key,
         p.key,
         OrderIntent(OrderRequest(p.contract.symbol, side, p.quantity), p.limit, p.fee_budget),
-        slot.state["created_at"],
+        created_at,
     )
-    registration = NativeJournalBinding(
+    return NativeJournalBinding(
         1,
         str(root / "native.sqlite3"),
         owner,
@@ -892,10 +876,42 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
         identity,
         Reservation(Decimal(0), 1, p.fee_budget) if sell else Reservation(p.limit, 0, p.fee_budget),
         Transmission.POTENTIALLY_SENT,
-        capture.started_at,
-        slot.state["created_at"],
+        started_at,
+        created_at,
         timedelta(seconds=60),
     )
+
+
+def _persist_order_native(
+    root, slot, capture, binding, sdk, side, *, problems, synthetic=False, archive=False
+):
+    """Both one-shot issuers retain the same native sources and reconciliation grammar."""
+    from alphaforge.backtesting.models import Side
+
+    o.require(side is Side.BUY or side is Side.SELL, "native_order_side")
+    sell = side is Side.SELL
+    if capture.perm_id is None:
+        slot.record_evidence(
+            {"native": "NO_CONFIRMED_PERMID", "problems": problems},
+            status="CONFLICT" if (capture.failed if sell else problems) else "UNKNOWN",
+        )
+        return
+    p = capture.proposal
+    identity = o.NativeOrderIdentity(
+        p.account,
+        p.client_id,
+        capture.next_id,
+        capture.perm_id,
+        p.contract.con_id,
+        p.contract.symbol,
+    )
+    policy = o.Policy(p.account, 1, 9001, (p.client_id,), native_orders=(identity,))
+    captures = _native_captures(capture, sell)
+    now = datetime.now(UTC)
+    registration = _native_registration(
+        root, p, side, identity, binding.lease_epoch, capture.started_at, slot.state["created_at"]
+    )
+    owner, prepared = registration.owner, registration.prepared
     native = replay_native_captures(
         policy,
         client_id=p.client_id,
@@ -919,13 +935,21 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
         now,
         now + timedelta(seconds=30),
     )
-    with NativeEvidenceJournal.create(
+    writer = NativeEvidenceJournal.create(
         registration, policy, limits=BUY_LIMITS, wrapper_type=sdk.wrapper
-    ) as journal:
-        journal.record(NativeReceipt(1, provenance, native), evaluated_at=now)
-    report = reconcile_native_journal(
-        registration, policy, evaluated_at=now, limits=BUY_LIMITS, wrapper_type=sdk.wrapper
     )
+    with (
+        nullcontext(slot.archive_resources.enter_context(writer)) if archive else writer as journal
+    ):
+        recovery = journal.record(NativeReceipt(1, provenance, native), evaluated_at=now)
+        if archive:
+            journal.seal()
+            slot.native_writer = journal
+            report = _project(registration, recovery, now, None, BUY_LIMITS, sdk.wrapper)
+    if not archive:
+        report = reconcile_native_journal(
+            registration, policy, evaluated_at=now, limits=BUY_LIMITS, wrapper_type=sdk.wrapper
+        )
     financial_breach = (
         report.observed_fee_total is not None and report.observed_fee_total > p.fee_budget
     )
@@ -967,6 +991,11 @@ def _persist_order_native(root, slot, capture, binding, sdk, side, *, problems, 
         {
             "reconciliation": report.to_json(),
             "financial_breach": financial_breach,
+            **(
+                {"native_source_sha256": provenance.source_sha256, "evaluated_at": now}
+                if archive
+                else {}
+            ),
             "native_binding": asdict(registration)
             | {"prepared": prepared, "reservation": registration.reservation},
         },

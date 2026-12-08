@@ -4,10 +4,9 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import stat
 import uuid
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic_ns
@@ -18,9 +17,9 @@ from alphaforge.ibkr.observations import require
 from alphaforge.ibkr.paper_buy import digest
 from alphaforge.ibkr.paper_buy_financial import BuyProposal
 from alphaforge.ibkr.paper_sell_history import SPY
-from alphaforge.paper.codec import dumps
+from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.models import amount
-from alphaforge.paper.storage import StateStore, preserving_failure, reserve_evidence
+from alphaforge.paper.storage import StateStore
 
 PROFILE = "reusable-ibkr-paper-v1-synthetic"
 OPERATIONAL = "prospective-single-spy-paper-buy-v1"
@@ -112,20 +111,23 @@ def _open_artifact(path):
     return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
 
 
-def _files(folder: Path, readers=None) -> dict:
+def _files(folder: Path, *, active=False) -> dict:
     os.close(_private_directory(folder))
     result = {}
     allowed = {ATTEMPT, ATTEMPT + ".lock", MARKER, "native.sqlite3", "native.sqlite3.lock"}
     for path in folder.iterdir():
         require(path.name in allowed, "unexpected_session_artifact")
-        held = readers is not None and path in readers
-        with nullcontext(readers[path]) if held else _open_artifact(path) as stream:
-            info = os.fstat(stream.fileno())
-            if held:
-                require(os.path.samestat(info, path.lstat()), "archive_file_changed")
-                stream.seek(0)
-            _check_artifact(info)
-            result[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+        info = path.lstat()
+        _check_artifact(info)
+        if active:
+            # Active custody needs the inventory. Only SQLite opens working databases.
+            result[path.name] = None
+        else:
+            with _open_artifact(path) as stream:
+                opened = os.fstat(stream.fileno())
+                require(os.path.samestat(info, opened), "archive_file_changed")
+                _check_artifact(opened)
+                result[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
     return result
 
 
@@ -138,6 +140,17 @@ def _transition(header, state, kind, event):
         "RECOVERY": {"session", "artifacts", "review_sha256"},
         "DONE": {"session", "perm_id", "exec_ids", "artifacts"},
     }
+    snapshot = kind == "DONE" and "snapshot" in event
+    if snapshot:
+        shapes["DONE"] = {
+            "session",
+            "perm_id",
+            "exec_ids",
+            "snapshot",
+            "snapshot_sha256",
+            "snapshot_length",
+            "snapshot_version",
+        }
     if header["profile"] == OPERATIONAL:
         shapes["START"].update(("cutoff_sha256", "owner_review"))
     require(kind in shapes and set(event) == shapes[kind], "register_event_shape")
@@ -223,11 +236,12 @@ def _transition(header, state, kind, event):
         record = active | event | {"phase": "RETIRED_NOT_SENT"}
         return state | {"active": None, "history": (*history, record)}
     require(kind == "DONE" and active["phase"] == "POTENTIALLY_SENT", "register_transition")
-    require(
-        set(event["artifacts"])
-        == {ATTEMPT, ATTEMPT + ".lock", MARKER, "native.sqlite3", "native.sqlite3.lock"},
-        "archive_artifacts",
-    )
+    if not snapshot:
+        require(
+            set(event["artifacts"])
+            == {ATTEMPT, ATTEMPT + ".lock", MARKER, "native.sqlite3", "native.sqlite3.lock"},
+            "archive_artifacts",
+        )
     ids = event["exec_ids"]
     require(
         type(ids) is tuple
@@ -249,7 +263,11 @@ def _transition(header, state, kind, event):
             and not set(ids).intersection(previous.get("exec_ids", ())),
             "native_identity_reused",
         )
-    record = active | event | {"phase": "ARCHIVED", "status": "FILLED_OBSERVED"}
+    record = (
+        active
+        | {k: v for k, v in event.items() if k != "snapshot"}
+        | {"phase": "ARCHIVED", "status": "FILLED_OBSERVED"}
+    )
     if header["profile"] == OPERATIONAL:
         record.update(functional_signoff=False, independent_reconciliation="PENDING")
     return state | {
@@ -262,43 +280,66 @@ def _transition(header, state, kind, event):
 
 class _Register:
     profile = PROFILE
-    _archive_readers = None
 
-    @contextmanager
-    def archive_readers(self, attempt):
-        # The native journal has finished reconciliation and closed its writer.
-        # It is the other SQLite file included in the same DONE digest set.
-        native = attempt.with_name("native.sqlite3")
-        require(self._archive_readers is None, "archive_reentry")
-        identity = native.lstat()
-        _check_artifact(identity)
-        with (
-            preserving_failure(
-                closing(
-                    sqlite3.connect(
-                        native.as_uri() + "?mode=rw", uri=True, timeout=0.1, isolation_level=None
-                    )
-                )
-            ) as db,
-            reserve_evidence(db),
-            preserving_failure(_open_artifact(attempt)) as attempt_file,
-            preserving_failure(_open_artifact(native)) as native_file,
-        ):
-            # Closing another raw fd for either inode can drop this process's POSIX
-            # locks. Every digest reuses these two fds through register readback.
+    def declaration_bytes(self, session, *, completed=False):
+        active = self.state["active"]
+        require(active["session"] == session, "wrong_active_session")
+        expected = dumps({k: active[k] for k in ("session", "order_id", "review_sha256")}).encode(
+            "ascii"
+        )
+        folder = self.root / session
+        if completed:
+            files = _files(folder, active=True)
             require(
-                os.path.samestat(identity, os.fstat(native_file.fileno())), "archive_file_changed"
+                set(files)
+                == {ATTEMPT, ATTEMPT + ".lock", MARKER, "native.sqlite3", "native.sqlite3.lock"},
+                "archive_artifacts",
             )
-            self._archive_readers = {attempt: attempt_file, native: native_file}
-            try:
-                yield self._archive_readers
-            finally:
-                self._archive_readers = None
+            require(
+                all(
+                    (folder / name).lstat().st_size == 0
+                    for name in (ATTEMPT + ".lock", "native.sqlite3.lock")
+                ),
+                "unexpected_evidence_sidecar",
+            )
+        path = folder / MARKER
+        info = path.lstat()
+        _check_artifact(info)
+        require(info.st_size == len(expected), "declaration_changed")
+        with _open_artifact(path) as stream:
+            require(os.path.samestat(info, os.fstat(stream.fileno())), "declaration_changed")
+            raw = stream.read(len(expected) + 1)
+        require(raw == expected, "declaration_changed")
+        return raw
 
-    def session_files(self, folder):
-        return _files(folder, self._archive_readers)
+    def publish_snapshot(self, event, attempt, native, declaration):
+        from alphaforge.ibkr.paper_archive import pack_snapshot
 
-    def __init__(self, root, store, account, client_id):
+        encoded = dumps(event | pack_snapshot(attempt, native, declaration))
+        # Validate precisely what append_done will commit, against both independent writer copies.
+        decoded = loads(encoded)
+        updated = self.transition(
+            self.state, "DONE", decoded, originals=(attempt, native, declaration)
+        )
+        self.before_append("DONE", encoded)
+        self.store.append_done(encoded, updated)
+        self.after_append(updated)
+
+    def before_append(self, kind, encoded):
+        pass
+
+    def after_append(self, updated):
+        self.state = updated
+
+    def transition(self, state, kind, event, *, historical=False, originals=None):
+        if kind == "DONE" and not (historical and "artifacts" in event):
+            from alphaforge.ibkr.paper_archive import verify_snapshot
+
+            verify_snapshot(self.root, self.header, state, event, self.sdk, originals=originals)
+        return _transition(self.header, state, kind, event)
+
+    def __init__(self, root, store, account, client_id, *, sdk=None):
+        self.sdk = sdk
         self.root, self.store = root, store
         self.header, entries, observed = store.read()
         state = _initial(self.header, self.profile)
@@ -308,7 +349,7 @@ class _Register:
             "register_account_client_mismatch",
         )
         for kind, event in entries:
-            state = _transition(self.header, state, kind, event)
+            state = self.transition(state, kind, event, historical=True)
         require(dumps(state) == dumps(observed), "register_checkpoint_mismatch")
         self.state = state
         folders = {r["session"] for r in state["history"]}
@@ -323,24 +364,27 @@ class _Register:
         self.check_archives()
         if state["active"] and state["active"]["session"] in folders:
             active = state["active"]
-            files = _files(root / active["session"])
+            files = _files(root / active["session"], active=True)
             if active["phase"] == "POTENTIALLY_SENT":
-                declaration = {k: active[k] for k in ("session", "order_id", "review_sha256")}
-                expected = hashlib.sha256(dumps(declaration).encode("ascii")).hexdigest()
-                require(files.get(MARKER) == expected, "declaration_evidence_changed_frozen")
+                require(MARKER in files, "declaration_evidence_changed_frozen")
+                self.declaration_bytes(active["session"])
             else:
                 require(MARKER not in files, "unexpected_declaration_frozen")
 
     def check_archives(self):
         for archived in self.state["history"]:
+            if "snapshot_version" in archived:
+                continue
             require(
                 _files(self.root / archived["session"]) == archived["artifacts"], "archive_changed"
             )
 
     def append(self, kind, event):
-        updated = _transition(self.header, self.state, kind, event)
+        require(kind != "DONE", "archive_writer_handoff_required")
+        updated = self.transition(self.state, kind, event)
+        self.before_append(kind, dumps(event))
         self.store.append(kind, event, updated)
-        self.state = updated
+        self.after_append(updated)
 
     def claim(self, side, limit, fee_budget, *, owner_review=None):
         require(type(side) is Side, "order_side")
@@ -383,11 +427,11 @@ class _Register:
 
 
 @contextmanager
-def _open(root, account, client_id):
+def _open(root, account, client_id, *, sdk=None):
     os.close(_private_directory(root))
     require((root / DB).is_file() and (root / (DB + ".lock")).is_file(), "missing_register")
     with closing(StateStore(root / DB, create=False, execution=True, timeout=0.1)) as store:
-        yield _Register(root, store, account, client_id)
+        yield _Register(root, store, account, client_id, sdk=sdk)
 
 
 def inspect_register(root: Path, account: str, client_id: int) -> dict:

@@ -5,7 +5,7 @@ import hashlib
 import os
 import sqlite3
 import stat
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from threading import Lock, RLock
@@ -199,13 +199,30 @@ class StateStore:
             require(dumps(state) == self._expected[1])
 
     @_serialized
-    def publish_sealed(self, state, publish):
-        """Reserve the rollback-journal writer until the other store confirms publication."""
+    def sealed_image(self, state, *, maximum: int) -> bytes:
+        """Copy this writer's accepted revision. Release its reservation before handoff."""
         try:
             self._idle_connection()
             with reserve_evidence(self._connection):
+                # data_version changes on commits by other connections, even if rows are restored.
+                require(
+                    self._connection.execute("PRAGMA data_version").fetchone()
+                    == getattr(self, "_writer_version", None)
+                )
                 self._check_sealed_revision(state)
-                publish()
+                (pages,) = self._connection.execute("PRAGMA page_count").fetchone()
+                (size,) = self._connection.execute("PRAGMA page_size").fetchone()
+                require(0 < pages * size <= maximum)
+                image = self._connection.serialize()
+                require(len(image) == pages * size)
+                # Compare the actual immutable copy, including its materialized tables.
+                with closing(sqlite3.connect(":memory:")) as copy:
+                    copy.deserialize(image)
+                    copy.execute("PRAGMA trusted_schema=OFF")
+                    copy.execute("PRAGMA query_only=ON")
+                    require(copy.execute("PRAGMA quick_check").fetchall() == [("ok",)])
+                    require(read_rows(copy, self._version) == self._expected)
+            return image
         except BaseException:
             self._write_failed = True
             raise
@@ -306,6 +323,7 @@ class StateStore:
     @_serialized
     def initialize(self, header: dict, state: dict) -> None:
         with self._transaction() as c:
+            self._writer_version = c.execute("PRAGMA data_version").fetchone()
             for statement in SCHEMA:
                 c.execute(statement)
             c.execute(f"PRAGMA user_version = {self._version}")
@@ -389,12 +407,21 @@ class StateStore:
     @_serialized
     def append(self, kind: str, payload: dict, state: dict) -> None:
         """Journal, complete checkpoint, orders, keys and reservations commit together."""
+        self._append(kind, payload, state)
+
+    @_serialized
+    def append_done(self, encoded: str, state: dict) -> None:
+        """Commit the exact event verified and witnessed by the register."""
+        self._append("DONE", None, state, encoded=encoded)
+
+    def _append(self, kind, payload, state, *, encoded=None):
         with self._transaction() as c:
             if self._rows() != self._expected:
                 self._write_failed = True
                 raise StorageError()
             sequence = len(self._expected[2]) + 1
-            encoded, checkpoint = dumps(payload), dumps(state)
+            encoded = dumps(payload) if encoded is None else encoded
+            checkpoint = dumps(state)
             digest = _digest(self._head, sequence, kind, encoded)
             c.execute("INSERT INTO journal VALUES (?, ?, ?, ?)", (sequence, kind, encoded, digest))
             if (

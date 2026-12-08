@@ -1,12 +1,10 @@
-"""SQLite ownership from sealed attempt validation through durable register readback."""
+"""Offline regressions for writer handoff, durable snapshots and custody witnesses."""
 
 import hashlib
 import sqlite3
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from threading import Event
 
 import pytest
 from test_ibkr_paper_operational import buy_materials as buy_materials
@@ -23,9 +21,11 @@ from test_ibkr_paper_operational import rig as rig
 from test_ibkr_paper_operational import sdk as sdk
 from test_ibkr_paper_operational import synthetic_transport as synthetic_transport
 
+from alphaforge.ibkr import paper_archive as archive
+from alphaforge.ibkr import paper_buy_runtime as buy
 from alphaforge.ibkr import paper_execution as rt
 from alphaforge.ibkr import paper_operational as op
-from alphaforge.paper.codec import loads
+from alphaforge.paper.codec import dumps, loads
 from alphaforge.paper.storage import StorageError
 
 pytestmark = pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
@@ -45,99 +45,119 @@ def assert_archive(enrolled, sdk):
     (event,), state = durable_register(root)
     assert state["active"] is None and state["pilot_consumed"]
     folder = root / event["session"]
-    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()}
-    assert event["artifacts"] == state["history"][-1]["artifacts"] == hashes
-    with closing(sqlite3.connect((folder / rt.ATTEMPT).as_uri() + "?mode=ro", uri=True)) as db:
-        assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
-        checkpoint = loads(db.execute("SELECT payload FROM checkpoint").fetchone()[0])
-        assert checkpoint["status"] == "FILLED_OBSERVED"
+    attempt, native, declaration = archive._unpack(event, None)
+    record = state["history"][-1]
+    assert record["snapshot_sha256"] == event["snapshot_sha256"] and "snapshot" not in record
+    assert (
+        attempt[2]["status"] == "FILLED_OBSERVED" and len(native[1]) == native[2]["receipts"] == 1
+    )
+    assert loads(declaration.decode("ascii"))["review_sha256"] == record["review_sha256"]
     with op._open_operational(sdk, enrolled[2]) as book:
         assert book.state == state
     return folder
 
 
-# A separate process exercises kernel locks even when SQLite's same-process
-# bookkeeping would still reject a contender after an accidental raw-fd close.
+# Independent POSIX lock observer. The successful write is the original counterexample.
 WRITER = """
-import sqlite3, sys
+import json, sqlite3, sys
 from contextlib import closing
-for path in sys.argv[1:]:
-    with closing(sqlite3.connect(path, timeout=0.05)) as db:
-        assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
-        try:
-            db.execute("UPDATE checkpoint SET payload='competing revision' WHERE id=1")
-            db.commit()
-            print("committed")
-        except sqlite3.OperationalError as exc:
-            print(exc.sqlite_errorname)
+with closing(sqlite3.connect(sys.argv[1], timeout=0.05)) as db:
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row, = db.execute("SELECT payload FROM checkpoint WHERE id=1").fetchone()
+        state = json.loads(row)
+        state["mapping"]["receipts"] = 0
+        changed = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        db.execute("UPDATE checkpoint SET payload=? WHERE id=1", (changed,))
+        db.commit()
+        print("committed")
+    except sqlite3.OperationalError as exc:
+        print(exc.sqlite_errorname)
 """
 
 
-@pytest.mark.parametrize("point", ["after_digest", "before_commit", "commit_readback"])
-def test_archive_excludes_independent_writers(issue, enrolled, sdk, monkeypatch, point):
-    root = enrolled[0] / op.REGISTER
-    at_boundary = Event()
+def contend(path):
+    return subprocess.run(
+        [sys.executable, "-IB", "-c", WRITER, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=4,
+        check=True,
+    ).stdout.strip()
 
-    def contend():
-        assert at_boundary.wait(10)
-        (path,) = root.glob("*/attempt.sqlite3")
-        result = subprocess.run(
-            [sys.executable, "-IB", "-c", WRITER, str(path), str(path.with_name("native.sqlite3"))],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=True,
+
+def test_native_changed_at_final_attempt_revision(issue, enrolled, monkeypatch):
+    check = rt.StateStore._check_sealed_revision
+    outcomes = []
+
+    def diverge(store, state):
+        check(store, state)
+        if store.path.name == rt.ATTEMPT and store._connection.in_transaction:
+            outcomes.append(contend(store.path.with_name("native.sqlite3")))
+
+    monkeypatch.setattr(rt.StateStore, "_check_sealed_revision", diverge)
+    with pytest.raises(ValueError):
+        issue[0]()
+    assert outcomes == ["committed"]
+    done, state = durable_register(enrolled[0] / op.REGISTER)
+    assert not done and state["active"]["phase"] == "POTENTIALLY_SENT"
+    assert state["active"]["cash_hold"] == 105 and state["pilot_consumed"]
+
+
+def test_restored_native_rows_do_not_rebase_writer_revision(issue, enrolled, monkeypatch):
+    handoff = rt._Attempt.handoff_archive
+
+    def restore(slot, book, event):
+        with closing(sqlite3.connect(slot.store.path.with_name("native.sqlite3"))) as other:
+            (original,) = other.execute("SELECT payload FROM checkpoint").fetchone()
+            other.execute("UPDATE checkpoint SET payload='intermediate'")
+            other.commit()
+            other.execute("UPDATE checkpoint SET payload=?", (original,))
+            other.commit()
+        return handoff(slot, book, event)
+
+    monkeypatch.setattr(rt._Attempt, "handoff_archive", restore)
+    with pytest.raises(ValueError):
+        issue[0]()
+    done, state = durable_register(enrolled[0] / op.REGISTER)
+    assert not done and state["active"]["cash_hold"] == 105
+
+
+def test_native_reader_and_writer_during_publication(issue, enrolled, sdk, monkeypatch):
+    register = rt.StateStore.append_done
+    seal = buy.NativeEvidenceJournal.seal
+    source = {}
+
+    def remember(writer):
+        seal(writer)
+        source.update(
+            binding=writer._binding,
+            policy=writer._policy,
+            evaluated_at=writer._payloads[-1]["evaluated_at"],
         )
-        return result.stdout.splitlines()
 
-    append = rt.StateStore.append
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        writer = pool.submit(contend)
+    def publish(store, encoded, state):
+        event = loads(encoded)
+        path = store.path.parent / event["session"] / "native.sqlite3"
+        with closing(sqlite3.connect(path, isolation_level=None)) as independent:
+            independent.execute("BEGIN IMMEDIATE")
 
-        def check_competitor():
-            at_boundary.set()
-            assert writer.result(timeout=4) == ["SQLITE_BUSY", "SQLITE_BUSY"]
+            def replay():
+                return buy.reconcile_native_journal(
+                    **source, wrapper_type=sdk.wrapper, limits=buy.BUY_LIMITS
+                )
 
-        enter_register = op._OperationalRegister.append
+            assert replay().observed_quantity == 1
+            assert independent.in_transaction and contend(path) == "SQLITE_BUSY"
+            independent.rollback()
+        assert contend(path) == "committed"
+        assert replay().outcome.value == "INVALID"
+        register(store, encoded, state)
 
-        def at_digest(book, kind, event):
-            if kind == "DONE" and point == "after_digest":
-                assert rt.ATTEMPT in event["artifacts"]
-                check_competitor()
-            return enter_register(book, kind, event)
-
-        def observe(store, kind, event, state):
-            if kind == "DONE" and point == "before_commit":
-                check_competitor()
-            if kind == "DONE" and point == "commit_readback":
-                rows = store._rows
-
-                def readback():
-                    if not store._connection.in_transaction:
-                        # StateStore.append has committed and must still verify its rows.
-                        check_competitor()
-                    return rows()
-
-                monkeypatch.setattr(store, "_rows", readback)
-            return append(store, kind, event, state)
-
-        monkeypatch.setattr(op._OperationalRegister, "append", at_digest)
-        monkeypatch.setattr(rt.StateStore, "append", observe)
-        assert issue[0]()["phase"] == "ARCHIVED"
-        assert at_boundary.is_set()
-    folder = assert_archive(enrolled, sdk)
-    # The critical window has ended. A later SQLite change is detected on reopen.
-    with closing(sqlite3.connect(folder / rt.ATTEMPT)) as other:
-        other.execute("UPDATE checkpoint SET payload='post-archive change' WHERE id=1")
-        other.commit()
-    with pytest.raises(ValueError, match="archive_changed"):
-        with op._open_operational(sdk, enrolled[2]):
-            pytest.fail("changed archive reopened")
-    (done,), _ = durable_register(root)
-    assert (
-        done["artifacts"][rt.ATTEMPT]
-        != hashlib.sha256((folder / rt.ATTEMPT).read_bytes()).hexdigest()
-    )
+    monkeypatch.setattr(buy.NativeEvidenceJournal, "seal", remember)
+    monkeypatch.setattr(rt.StateStore, "append_done", publish)
+    assert issue[0]()["phase"] == "ARCHIVED"
+    assert_archive(enrolled, sdk)
 
 
 def test_preexisting_writer_keeps_its_transaction(issue, enrolled, sdk, monkeypatch):
@@ -170,61 +190,261 @@ def test_preexisting_writer_keeps_its_transaction(issue, enrolled, sdk, monkeypa
         assert book.state == state
 
 
-@pytest.mark.parametrize("failure", ["commit_denied", "lost_readback", "release_denied"])
+@pytest.mark.parametrize(
+    "failure", ["witness", "commit_denied", "lost_readback", "release_denied", "source_release"]
+)
 def test_archive_uncertainty_preserves_committed_result(issue, enrolled, sdk, monkeypatch, failure):
     root = enrolled[0] / op.REGISTER
-    handoff, append = rt._Attempt.handoff_archive, rt.StateStore.append
-    slots = []
-
-    def deny(verb):
-        def authorizer(action, name, *_):
-            if action == sqlite3.SQLITE_TRANSACTION and name == verb:
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
-
-        return authorizer
+    append, mark, close = rt.StateStore.append_done, op._mark, rt.StateStore.close
+    handoff = rt._Attempt.handoff_archive
+    entered = []
 
     def entering(slot, book, event):
-        slots.append(slot)
-        if failure == "release_denied":
-            slot.store._connection.set_authorizer(deny("ROLLBACK"))
+        entered.append(slot)
+        if failure == "source_release":
+            slot.store._connection.set_authorizer(
+                lambda action, name, *_: (
+                    sqlite3.SQLITE_DENY
+                    if (action, name) == (sqlite3.SQLITE_TRANSACTION, "ROLLBACK")
+                    else sqlite3.SQLITE_OK
+                )
+            )
         return handoff(slot, book, event)
 
-    def publishing(store, kind, event, state):
-        if kind == "DONE":
-            if failure == "commit_denied":
-                store._connection.set_authorizer(deny("COMMIT"))
-            if failure == "lost_readback":
-                rows = store._rows
+    def witness(directory, seq, head):
+        if entered and failure == "witness" and directory.name == op.ENROLLMENT:
+            raise OSError("second witness denied")
+        mark(directory, seq, head)
 
-                def uncertain():
-                    if not store._connection.in_transaction:
-                        raise OSError("register readback interrupted")
-                    return rows()
+    def publishing(store, encoded, state):
+        if failure == "commit_denied":
+            store._connection.set_authorizer(
+                lambda action, name, *_: (
+                    sqlite3.SQLITE_DENY
+                    if (action, name) == (sqlite3.SQLITE_TRANSACTION, "COMMIT")
+                    else sqlite3.SQLITE_OK
+                )
+            )
+        if failure == "lost_readback":
+            rows = store._rows
 
-                monkeypatch.setattr(store, "_rows", uncertain)
-        return append(store, kind, event, state)
+            def readback():
+                if not store._connection.in_transaction:
+                    raise OSError("register readback interrupted")
+                return rows()
+
+            monkeypatch.setattr(store, "_rows", readback)
+        append(store, encoded, state)
+
+    def release(store):
+        close(store)
+        if entered and store is entered[0].store and failure == "release_denied":
+            raise OSError("attempt release interrupted")
 
     monkeypatch.setattr(rt._Attempt, "handoff_archive", entering)
-    monkeypatch.setattr(rt.StateStore, "append", publishing)
-    expected = {
-        "commit_denied": StorageError,
-        "lost_readback": OSError,
-        "release_denied": sqlite3.DatabaseError,
-    }
-    with pytest.raises(expected[failure]) as caught:
+    monkeypatch.setattr(op, "_mark", witness)
+    monkeypatch.setattr(rt.StateStore, "append_done", publishing)
+    monkeypatch.setattr(rt.StateStore, "close", release)
+    with pytest.raises(
+        {"commit_denied": StorageError, "source_release": sqlite3.DatabaseError}.get(
+            failure, OSError
+        )
+    ):
         issue[0]()
-    if failure == "release_denied":
-        assert caught.value.sqlite_errorcode == sqlite3.SQLITE_AUTH
-    if failure == "lost_readback":
-        assert str(caught.value) == "register readback interrupted"
-    (slot,) = slots
-    assert slot.storage_fenced and slot.store._write_failed and not slot.diagnostics_open
+    assert len(entered) == 1 and not entered[0].diagnostics_open
     done, state = durable_register(root)
-    if failure == "commit_denied":
-        assert not done and state["active"]["cash_hold"] > 0 and state["pilot_consumed"]
-        with pytest.raises(ValueError, match="operational_anchor_mismatch"):
-            with op._open_operational(sdk, enrolled[2]):
-                pytest.fail("higher witnesses must block reopening")
+    if failure in {"commit_denied", "witness", "source_release"}:
+        assert not done and state["active"]["cash_hold"] == 105 and state["pilot_consumed"]
+        if failure == "source_release":
+            with op._open_operational(sdk, enrolled[2]) as book:
+                assert book.state == state
+        else:
+            with pytest.raises(ValueError, match="operational_anchor_mismatch"):
+                with op._open_operational(sdk, enrolled[2]):
+                    pytest.fail("higher witnesses reopened")
     else:
+        assert len(done) == 1 and not state["active"] and state["pilot_consumed"]
         assert_archive(enrolled, sdk)
+
+
+@pytest.mark.parametrize("fault", ["native_busy", "native_wal", "native_fenced"])
+def test_native_handoff_requires_confirmed_idle_revision(issue, enrolled, monkeypatch, fault):
+    handoff = rt._Attempt.handoff_archive
+
+    def obstruct(slot, book, event):
+        path = slot.store.path.with_name("native.sqlite3")
+        with closing(sqlite3.connect(path, isolation_level=None)) as other:
+            if fault == "native_busy":
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("UPDATE checkpoint SET payload='staged'")
+            elif fault == "native_wal":
+                assert other.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+            else:
+                slot.native_writer._failed = True
+            try:
+                return handoff(slot, book, event)
+            finally:
+                if fault == "native_busy":
+                    assert other.in_transaction
+                    assert other.execute("SELECT payload FROM checkpoint").fetchone() == ("staged",)
+                    other.rollback()
+
+    monkeypatch.setattr(rt._Attempt, "handoff_archive", obstruct)
+    with pytest.raises((ValueError, sqlite3.OperationalError)):
+        issue[0]()
+    done, state = durable_register(enrolled[0] / op.REGISTER)
+    assert not done and state["active"]["cash_hold"] == 105 and state["pilot_consumed"]
+
+
+def reencode(image, change):
+    """Alter logical evidence and rebuild every journal digest on this in-memory copy."""
+    from alphaforge.paper.storage import _digest
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.deserialize(image)
+        head = hashlib.sha256(
+            db.execute("SELECT payload FROM header").fetchone()[0].encode()
+        ).hexdigest()
+        rows = db.execute("SELECT sequence,kind,payload FROM journal ORDER BY sequence").fetchall()
+        for seq, kind, encoded in rows:
+            value = loads(encoded)
+            change(kind, value)
+            encoded = dumps(value)
+            head = _digest(head, seq, kind, encoded)
+            db.execute(
+                "UPDATE journal SET payload=?,digest=? WHERE sequence=?", (encoded, head, seq)
+            )
+        checkpoint = loads(db.execute("SELECT payload FROM checkpoint").fetchone()[0])
+        change("checkpoint", checkpoint)
+        db.execute("UPDATE checkpoint SET payload=?", (dumps(checkpoint),))
+        db.commit()
+        return db.serialize()
+
+
+def test_rehashed_snapshots_require_writer_identity_and_semantic_replay(
+    issue, enrolled, sdk, monkeypatch
+):
+    publish = op._OperationalRegister.publish_snapshot
+    examined = []
+
+    def inspect(book, event, attempt, native, declaration):
+        def change(kind, value):
+            if kind == "checkpoint":
+                value["receipts"] = 0
+
+        wrong_native = reencode(native, change)
+
+        def change_approval(kind, value):
+            if kind == "PREPARED":
+                value["approval"]["content_sha256"] = "0" * 64
+
+        def change_order(kind, value):
+            if value.get("event") == "closed":
+                (write,) = (
+                    r
+                    for r in value["wire"]
+                    if r["operation"] == "placeOrder" and r["direction"] == "outbound"
+                )
+                write["data"] = (
+                    "00" + write["data"][2:]
+                    if not write["data"].startswith("00")
+                    else "ff" + write["data"][2:]
+                )
+
+        def change_binding(kind, value):
+            if "native_binding" in value:
+                value["native_binding"]["owner"]["lease_epoch"] = "a" * 32
+
+        def change_fee(kind, value):
+            if "native_binding" in value:
+                value["financial_breach"] = True
+
+        def change_claim(kind, value):
+            if kind == "checkpoint":
+                value["reserved_cash"] += 1
+
+        def drop_fee(kind, value):
+            if kind == "BROKER":
+                source = value["source"]
+                source["captures"] = tuple(
+                    c for c in source["captures"] if "commission" not in c["name"].lower()
+                )
+                value["provenance"]["source_sha256"] = hashlib.sha256(
+                    dumps(source).encode()
+                ).hexdigest()
+
+        good = archive.pack_snapshot(attempt, native, declaration)
+        faults = {
+            "version": good | {"snapshot_version": True},
+            "truncated": archive.pack_snapshot(attempt, native[:-1], declaration),
+            "oversized": good | {"snapshot_length": archive.IMAGE_LIMIT + 1},
+            "declaration": archive.pack_snapshot(attempt, native, declaration + b"x"),
+            "native_checkpoint": archive.pack_snapshot(attempt, wrong_native, declaration),
+            "missing_fee": archive.pack_snapshot(attempt, reencode(native, drop_fee), declaration),
+            "exec_ids": good | {"exec_ids": ("different.01",)},
+        }
+        for name, mutation in (
+            ("approval", change_approval),
+            ("wire", change_order),
+            ("binding", change_binding),
+            ("fee", change_fee),
+            ("hold", change_claim),
+        ):
+            faults[name] = archive.pack_snapshot(reencode(attempt, mutation), native, declaration)
+        for name, body in faults.items():
+            with pytest.raises((ValueError, sqlite3.Error)):
+                # The reopen verifier has no original writer object to consult.
+                book.transition(book.state, "DONE", event | body, historical=True)
+            examined.append(name)
+        monkeypatch.setattr(
+            archive, "pack_snapshot", lambda *args: good | faults["native_checkpoint"]
+        )
+        return publish(book, event, attempt, native, declaration)
+
+    monkeypatch.setattr(op._OperationalRegister, "publish_snapshot", inspect)
+    with pytest.raises(ValueError, match="archive_writer_revision"):
+        issue[0]()
+    done, state = durable_register(enrolled[0] / op.REGISTER)
+    assert len(examined) == 12 and not done and state["active"]["cash_hold"] == 105
+    with op._open_operational(sdk, enrolled[2]) as book:
+        assert book.state == state
+
+
+def test_reopen_rejects_rehashed_inconsistent_persisted_snapshot(issue, enrolled, sdk):
+    import base64
+
+    from alphaforge.paper.storage import _digest
+
+    assert issue[0]()["phase"] == "ARCHIVED"
+    root = enrolled[0] / op.REGISTER
+    (event,), state = durable_register(root)
+    raw = base64.b64decode(event["snapshot"])
+    a, n, _ = archive.PREFIX.unpack_from(raw)
+    start = archive.PREFIX.size
+
+    def change(kind, value):
+        if kind == "checkpoint":
+            value["receipts"] = 0
+
+    forged = archive.pack_snapshot(
+        raw[start : start + a],
+        reencode(raw[start + a : start + a + n], change),
+        raw[start + a + n :],
+    )
+    changed = event | forged
+    state["history"][-1].update({k: v for k, v in forged.items() if k != "snapshot"})
+    with closing(sqlite3.connect(root / op.DB)) as db:
+        (seq,) = db.execute("SELECT sequence FROM journal WHERE kind='DONE'").fetchone()
+        (prev,) = db.execute("SELECT digest FROM journal WHERE sequence=?", (seq - 1,)).fetchone()
+        head = _digest(prev, seq, "DONE", dumps(changed))
+        db.execute(
+            "UPDATE journal SET payload=?,digest=? WHERE sequence=?", (dumps(changed), head, seq)
+        )
+        db.execute("UPDATE checkpoint SET payload=?", (dumps(state),))
+        db.commit()
+    for directory in (op._witness(root.parent), root.parent / op.ENROLLMENT):
+        (directory / str(seq)).write_text(head)
+    with pytest.raises(ValueError, match="journal_replay_mismatch"):
+        with op._open_operational(sdk, enrolled[2]):
+            pytest.fail("semantic mismatch reopened")
+    assert durable_register(root) == ([changed], state)
