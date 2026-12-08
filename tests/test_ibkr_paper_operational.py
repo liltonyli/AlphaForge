@@ -1889,11 +1889,19 @@ def test_last_acquisition_tick(issue, monkeypatch, margin_ns):
     )
     end = None
     sampled = committed = prompted = False
+    resumed = None
+
+    def admission_clock():
+        if not sampled:
+            return clock()
+        return end - margin_ns + (clock() - resumed if resumed is not None else 0)
 
     def capture_deadline(*args):
         nonlocal end
         result = acquire(*args)
         end = result[2]
+        # The independently running transport keeps its own original clock.
+        monkeypatch.setattr(rt, "monotonic_ns", admission_clock)
         return result
 
     def observe_commit(slot, kind, event, **changes):
@@ -1911,17 +1919,15 @@ def test_last_acquisition_tick(issue, monkeypatch, margin_ns):
         return result
 
     def prompt(*args, **kwargs):
-        nonlocal prompted
+        nonlocal prompted, resumed
         if kwargs.get("accepted_clock") is not None:
+            resumed = clock()
             prompted = True
         return confirm(*args, **kwargs)
 
     monkeypatch.setattr(rt, "_acquire", capture_deadline)
     monkeypatch.setattr(rt._Attempt, "commit", observe_commit)
     monkeypatch.setattr(rt._PaperBoundary, "socket_pending", sample)
-    monkeypatch.setattr(
-        rt, "monotonic_ns", lambda: end - margin_ns if sampled and not prompted else clock()
-    )
     monkeypatch.setattr(rt, "_confirm", prompt)
     if margin_ns:
         issue[0]()
