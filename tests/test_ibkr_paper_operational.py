@@ -2012,3 +2012,163 @@ def test_terminal_post_answer_work_counts(issue, enrolled, monkeypatch, block):
                 tty.close()
 
     pty_session(child, [(CONNECT, None), (APPROVE, None)])
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize(
+    "point", ["wake", "sdk", "socket", "join", "inspect", "socket_stuck", "join_stuck"]
+)
+def test_cleanup_stages_and_exclusive_lease(issue, enrolled, monkeypatch, point):
+    first = ValueError("synthetic pre-admission stop")
+    cleanup = KeyboardInterrupt()
+    held, failures = [], []
+
+    def interrupt(boundary, *_):
+        held.append(boundary)
+        owner, method = {
+            "wake": (boundary.queue, "wake"),
+            "sdk": (boundary.sdk.client, "disconnect"),
+            "socket": (issue[1][0], "close"),
+            "socket_stuck": (issue[1][0], "close"),
+            "join": (boundary.reader, "join"),
+            "join_stuck": (boundary.reader, "join"),
+            "inspect": (boundary.queue, "pending"),
+        }[point]
+        original = getattr(owner, method)
+
+        def fault(*args, **kwargs):
+            if not failures or point.endswith("_stuck"):
+                failures.append(True)
+                raise cleanup
+            return original(*args, **kwargs)
+
+        m.setattr(owner, method, fault)
+        raise first
+
+    with monkeypatch.context() as m:
+        m.setattr(rt, "_admit_sources", interrupt)
+        with pytest.raises(ValueError) as caught:
+            issue[0]()
+    (boundary,) = held
+    try:
+        assert caught.value is first and failures
+        assert not issue[1][0].order_writes
+        (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+        _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+        (closed,) = [e for k, e in entries if k == "BROKER" and e.get("event") == "closed"]
+        assert closed["problems"] and not closed["finished"] and state["status"] == "NOT_SENT"
+        assert closed["socket_fenced"] == issue[1][0].closed == (point != "socket_stuck")
+        assert closed["reader_joined"] == boundary.reader_joined == (point != "join_stuck")
+        if point.endswith("_stuck"):
+            with pytest.raises(ValueError, match="client_id_already_owned"):
+                rt.LocalClientLease(boundary.lease.client_id)
+        else:
+            with rt.LocalClientLease(boundary.lease.client_id) as next_lease:
+                next_lease.check()
+    finally:
+        # Only this synthetic fixture can remove the fault and verify teardown.
+        boundary.close()
+        assert boundary.resources_released
+        boundary.lease.close()
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_cleanup_interrupt_alone_never_archives(issue, enrolled, sdk, monkeypatch):
+    first = KeyboardInterrupt()
+    close = rt._PaperBoundary.close
+
+    def interrupted_close(boundary):
+        def wake():
+            raise first
+
+        monkeypatch.setattr(boundary.queue, "wake", wake)
+        close(boundary)
+
+    monkeypatch.setattr(rt._PaperBoundary, "close", interrupted_close)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    assert caught.value is first and issue[1][0].closed
+    with op._open_operational(sdk, enrolled[2]) as book:
+        assert book.state["active"] is not None and not book.state["history"]
+        assert book.state["pilot_consumed"]
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, _, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    (closed,) = [e for k, e in entries if k == "BROKER" and e.get("event") == "closed"]
+    assert closed["reader_joined"] and closed["socket_fenced"] and not closed["finished"]
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monkeypatch):
+    import sqlite3
+
+    seal, sync, append = rt._Attempt.seal, rt._sync, op._OperationalRegister.append
+    sealed = []
+
+    def observe_seal(slot):
+        seal(slot)
+        sealed.append(slot)
+
+    def change_after_sync(folder):
+        sync(folder)
+        if sealed:
+            path = folder / rt.ATTEMPT
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("UPDATE checkpoint SET payload='{}' WHERE id=1")
+                writer.commit()
+
+    def guard_done(book, kind, event):
+        assert kind != "DONE"
+        return append(book, kind, event)
+
+    monkeypatch.setattr(rt._Attempt, "seal", observe_seal)
+    monkeypatch.setattr(rt, "_sync", change_after_sync)
+    monkeypatch.setattr(op._OperationalRegister, "append", guard_done)
+    with pytest.raises(ValueError):
+        issue[0]()
+    (slot,) = sealed
+    assert slot.storage_fenced and not slot.diagnostics_open
+    with op._open_operational(sdk, enrolled[2]) as book:
+        assert book.state["active"]["phase"] == "POTENTIALLY_SENT"
+        assert book.state["active"]["cash_hold"] > 0
+        assert book.state["pilot_consumed"] and not book.state["history"]
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_active_reader_retains_execution_lease(issue, monkeypatch):
+    from threading import Event
+
+    entered, release = Event(), Event()
+    first = ValueError("synthetic stop")
+    held = []
+
+    def stop_at_admission(boundary, *_):
+        held.append(boundary)
+        peer = issue[1][0]
+        receive = peer.recv
+
+        def gated_read(size):
+            entered.set()
+            assert release.wait(3)
+            return receive(size)
+
+        monkeypatch.setattr(peer, "recv", gated_read)
+        assert entered.wait(2)
+        raise first
+
+    monkeypatch.setattr(rt, "_admit_sources", stop_at_admission)
+    try:
+        with pytest.raises(ValueError) as caught:
+            issue[0]()
+        (boundary,) = held
+        assert caught.value is first and boundary.reader.is_alive()
+        assert not boundary.resources_released and not boundary.reader_joined
+        assert issue[1][0].closed and not issue[1][0].order_writes
+        with pytest.raises(ValueError, match="client_id_already_owned"):
+            rt.LocalClientLease(boundary.lease.client_id)
+    finally:
+        release.set()
+        if held:
+            boundary = held[0]
+            boundary.close()
+            assert boundary.resources_released
+            boundary.lease.close()

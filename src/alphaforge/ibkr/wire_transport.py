@@ -365,8 +365,8 @@ class FramedConnection:
         endpoint = self.owner.config.endpoint
         require((self.host, self.port) == (endpoint.host, endpoint.port), "wire_endpoint_conflict")
         try:
-            self._socket = self.owner.activation.open_socket()
             self.fenced = False
+            self._socket = self.owner.activation.open_socket()
             self._socket.settimeout(self._remaining())
             require(self._lifecycle("connect_attempt"), "wire_lifecycle_evidence_failed")
             with self.owner.activation.authorized_io():
@@ -530,6 +530,7 @@ class FramedConnection:
     def disconnect(self) -> None:
         self._connected = False
         if self._socket is None:
+            self.fenced = True
             return
         try:
             self._lifecycle("physical_close_attempt")

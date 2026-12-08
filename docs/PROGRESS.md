@@ -12351,3 +12351,18 @@ re-audit is required. The historical round-eight primary exception is unknown.
   Reader audit expected a translated ValueError. The new contract requires the same
   injected OSError object. Its admission and physical-write assertions still apply.
   The historical first failure remains UNKNOWN. This candidate awaits independent re-audit.
+
+### 2026-12-07 — Execution lifecycle closure candidate
+
+The third audit observed a frozen digest at the DONE entry and stopped before
+the register write. The candidate checks the attempt fence, SQLite transaction
+state, stored revision and bound checkpoint before sealing. After sync and
+hashing it rechecks the sealed revision under attempt ownership at the register
+handoff. The register still validates artifact hashes and custody independently.
+
+Transport close attempts wake, SDK disconnect, physical close, bounded reader
+join and residual inspection independently. The closed event records socket
+and reader confirmations. An unconfirmed transport keeps its execution lease
+until process exit. Lease acquisition and entry roll back their own descriptors
+on failure while preserving the original exception. Historical round-eight
+failure remains UNKNOWN. This local candidate requires independent re-audit.

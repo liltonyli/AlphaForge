@@ -4,10 +4,12 @@ import fcntl
 import os
 import stat
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Self
 
 from alphaforge.ibkr.observations import integer, require
+from alphaforge.paper.storage import release_after
 
 # A canonical location across worktrees/processes; no environment override.
 LEASE_ROOT = Path("/tmp") / f"alphaforge-ibkr-runtime-{os.getuid()}"
@@ -22,6 +24,7 @@ class LocalClientLease:
         self.epoch = uuid.uuid4().hex
         self._pid = os.getpid()
         self._fd: int | None = None
+        self._entered = False
         try:
             LEASE_ROOT.mkdir(mode=0o700)
         except FileExistsError:
@@ -33,44 +36,48 @@ class LocalClientLease:
             and stat.S_IMODE(root_stat.st_mode) == 0o700,
             "unsafe_lease_directory",
         )
-        root_fd = os.open(LEASE_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            self._acquire(root_stat)
+        except BaseException:
+            fd, self._fd = self._fd, None
+            if fd is not None:
+                # Closing this open description also rolls back its flock, if acquired.
+                with suppress(BaseException):
+                    os.close(fd)
+            raise
+
+    def _acquire(self, root_stat):
+        root_fd = os.open(LEASE_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        with release_after(os.close, root_fd):
             opened = os.fstat(root_fd)
             require(
                 (opened.st_dev, opened.st_ino) == (root_stat.st_dev, root_stat.st_ino),
                 "lease_directory_changed",
             )
-            name = f"client-{client_id}.lock"
+            name = f"client-{self.client_id}.lock"
             flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
             try:
-                fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd)
+                self._fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root_fd)
             except FileExistsError:
                 # Releases never unlink. Both paths validate and flock the same
                 # inode, avoiding a nonexclusive create/open race on this Mac.
-                fd = os.open(name, flags, dir_fd=root_fd)
+                self._fd = os.open(name, flags, dir_fd=root_fd)
+            fd = self._fd
+            info = os.fstat(fd)
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_nlink == 1,
+                "unsafe_lease_file",
+            )
             try:
-                info = os.fstat(fd)
-                require(
-                    stat.S_ISREG(info.st_mode)
-                    and info.st_uid == os.getuid()
-                    and stat.S_IMODE(info.st_mode) == 0o600
-                    and info.st_nlink == 1,
-                    "unsafe_lease_file",
-                )
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise ValueError("client_id_already_owned") from None
-                self._identity = info.st_dev, info.st_ino
-                self._path = LEASE_ROOT / name
-                self._fd = fd
-                self.check()
-            except BaseException:
-                os.close(fd)
-                self._fd = None
-                raise
-        finally:
-            os.close(root_fd)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("client_id_already_owned") from None
+            self._identity = info.st_dev, info.st_ino
+            self._path = LEASE_ROOT / name
+            self.check()
 
     def check(self) -> None:
         require(os.getpid() == self._pid and self._fd is not None, "lease_not_owned")
@@ -103,7 +110,14 @@ class LocalClientLease:
                 os.close(fd)
 
     def __enter__(self) -> Self:
-        self.check()
+        require(not self._entered, "lease_already_entered")
+        try:
+            self.check()
+            self._entered = True
+        except BaseException:
+            with suppress(BaseException):
+                self.close()
+            raise
         return self
 
     def __exit__(self, *_exc: object) -> None:

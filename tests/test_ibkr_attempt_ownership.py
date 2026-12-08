@@ -126,3 +126,39 @@ def test_reentrant_connection_use_cannot_interrupt_owner(attempt):
     assert rejected == [True] * 3 and store._rows() == store._expected
     _, entries, state = store.read()
     assert entries == (("BROKER", {"event": "closed"}),) and state["status"] == "CONFLICT"
+
+
+@pytest.mark.parametrize("point", ["seal", "handoff"])
+def test_archive_admission_compares_original_checkpoint(attempt, point):
+    store = attempt.store
+    expected = store._expected
+    if point == "handoff":
+        attempt.seal()
+    with closing(sqlite3.connect(store.path)) as other:
+        other.execute("UPDATE checkpoint SET payload=? WHERE id=1", ('{"orders":[]}',))
+        other.commit()
+
+    class Register:
+        def append(self, *_):
+            pytest.fail("divergent attempt reached DONE")
+
+    with pytest.raises(ValueError):
+        if point == "seal":
+            attempt.seal()
+        else:
+            attempt.handoff_archive(Register(), {})
+    assert attempt.storage_fenced and store._expected == expected
+    assert store._rows() != expected and not attempt.diagnostics_open
+
+
+def test_seal_leaves_unowned_transaction_with_its_owner(attempt):
+    db = attempt.store._connection
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("UPDATE checkpoint SET payload='staged' WHERE id=1")
+    with pytest.raises(ValueError):
+        attempt.seal()
+    assert attempt.storage_fenced and db.in_transaction
+    assert db.execute("SELECT payload FROM checkpoint").fetchone() == ("staged",)
+    db.rollback()
+    with pytest.raises(ValueError):
+        attempt.seal()

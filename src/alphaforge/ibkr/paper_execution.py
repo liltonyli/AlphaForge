@@ -143,8 +143,23 @@ class _Attempt(SellSlot):
 
     def seal(self):
         with self.store.attempt_access():
-            self.store.seal()
             self.diagnostics_open = False
+            require(not self.storage_fenced, "sell_uncertain_commit")
+            try:
+                self.store.seal(self.state)
+            except BaseException:
+                self.storage_fenced = True
+                raise
+
+    def handoff_archive(self, book, event):
+        with self.store.attempt_access():
+            require(not self.storage_fenced, "sell_uncertain_commit")
+            try:
+                self.store.assert_sealed_revision(self.state)
+                book.append("DONE", event)
+            except BaseException:
+                self.storage_fenced = True
+                raise
 
     def close(self):
         def close_store():
@@ -645,6 +660,19 @@ class _PaperBoundary(_RegisteredBoundary):
         return super()._connection_factory(host, port)
 
 
+@contextmanager
+def _execution_lease(client_id, transport_released):
+    lease = LocalClientLease(client_id).__enter__()
+
+    def release():
+        # An unconfirmed transport retains its flock until process exit.
+        require(transport_released(), "paper_transport_not_released")
+        lease.close()
+
+    with release_after(release):
+        yield lease
+
+
 def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha256, stop):
     from alphaforge.ibkr.paper_operational import (
         _cutoff_review,
@@ -669,7 +697,10 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
 
     check_source()
     account, client_id = book.header["account"], book.header["client_id"]
-    with preserving_failure(LocalClientLease(client_id)) as lease:
+    boundary = None
+    with _execution_lease(
+        client_id, lambda: boundary is None or boundary.resources_released
+    ) as lease:
         if operational:
             folder, p = book.claim(side, limit, fee_budget, terminal)
         else:
@@ -733,7 +764,6 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             capture.used_execs.update(book.header.get("legacy_exec_ids", ()))
             slot.capture = capture
             deadline = monotonic_ns() + 55_000_000_000
-            boundary = None
             review = None
 
             def check():
@@ -842,15 +872,28 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
             def record_close():
                 nonlocal closed_sources
                 closed_sources = _sources(capture, boundary)
+                conn = boundary.connection
                 slot.commit(
                     "BROKER",
                     {
                         "event": "closed",
                         "finished": finished,
+                        "socket_fenced": conn.fenced if conn and conn._socket is not None else None,
+                        "reader_joined": boundary.reader_joined
+                        if boundary.reader is not None
+                        else None,
                         **closed_sources,
                         "problems": tuple(sorted(boundary.problems)),
                     },
                 )
+
+            def close_transport():
+                nonlocal finished
+                boundary.close()
+                require(
+                    boundary.closed and boundary.resources_released, "paper_transport_not_released"
+                )
+                finished = finished and not boundary.problems
 
             def preserve_interruption():
                 if capture.sent and not finished:
@@ -1052,7 +1095,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                 cleanup_error = None
                 for label, cleanup in (
                     ("stop", slot.stop),
-                    ("close", boundary.close),
+                    ("close", close_transport),
                     ("close_evidence", record_close),
                     ("native_evidence", preserve_interruption),
                 ):
@@ -1060,6 +1103,7 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                     try:
                         cleanup()
                     except BaseException as exc:
+                        finished = False
                         if primary is None and cleanup_error is None:
                             cleanup_error = latch_failure(exc) if operational else exc
                             if operational:
@@ -1105,8 +1149,8 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                             executions = report.native.observation.snapshot.executions
                             slot.seal()
                             _sync(folder)
-                            book.append(
-                                "DONE",
+                            slot.handoff_archive(
+                                book,
                                 dict(
                                     session=p.session,
                                     perm_id=capture.perm_id,

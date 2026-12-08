@@ -171,10 +171,24 @@ class StateStore:
         require(self._connection.execute("PRAGMA fullfsync").fetchone() == (1,))
 
     @_serialized
-    def seal(self):
-        self._idle_connection()
-        require(not self._write_failed)
-        self._sealed = True
+    def seal(self, state=None):
+        self._sealed = True  # Irreversible for this handle, including on failed verification.
+        self._check_sealed_revision(state)
+
+    @_serialized
+    def assert_sealed_revision(self, state):
+        require(self._sealed)
+        self._check_sealed_revision(state)
+
+    def _check_sealed_revision(self, state):
+        try:
+            self._idle_connection()
+            require(not self._write_failed and self._rows() == self._expected)
+            if state is not None:
+                require(dumps(state) == self._expected[1])
+        except BaseException:
+            self._write_failed = True
+            raise
 
     def __init__(
         self, path: Path, *, create: bool, timeout: float, execution: bool = False
