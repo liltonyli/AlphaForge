@@ -12437,3 +12437,17 @@ summary replies also failed. The original three independent cases and ten
 directed repository cases passed offline, including v2/v4 and BUY/SELL restart.
 Ruff lint and format checks passed on both changed Python files. The PTY fixture
 emitted six forkpty deprecation warnings. Independent targeted review is pending.
+
+### 2026-12-08 — Snapshot Archive protected inventory delivery
+
+The Dashboard check pins the scoped temporal revision to integrated main
+`4e9fd363e464d7b5ba309bbb47422834cafe97fc`. The next revision records the exact
+modes and SHA-256 digests from audited commit
+`3d9af08d0b4b573ffd6b98972889997c10755fec` for 16 modified protected paths and the
+new `src/alphaforge/ibkr/paper_archive.py`. The checkout matches all 188 reviewed
+files, and this delivery changes only the Dashboard check and this record.
+
+Both Dashboard boundary tests passed. In an isolated checkout the guard
+rejected worktree, staged, and committed changes to the archived source, as
+well as a committed, unregistered protected path. Ruff lint and format checks
+passed for the changed script. Real IBKR Paper acceptance remains pending.
