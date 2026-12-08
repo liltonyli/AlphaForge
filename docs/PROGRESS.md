@@ -12313,3 +12313,14 @@ already published and already projected frames, changing inputs, deadlines,
 payload binding and failed diagnostic storage. The v2 and v4 synthetic PTY
 flows verify completed-order archival. The original exception in round eight
 remains UNKNOWN. This branch has no deployment or new pilot authorization.
+
+### 2026-12-07 — Remediation of independent Paper admission findings
+
+The candidate binds the actual cash assessment expiry and foreground reply
+clocks to the pre-send guard. It rechecks acquisition time and ingress after
+the admission journal commit. Fatal reads publish a fault before unlocking
+ordered I/O. Attempt diagnostics end before archive hashing. A failed optional
+journal-only note permits mandatory cleanup writes only on proof of an unchanged
+durable revision and transaction boundary. Transport connection failures retain
+their first exception through SDK translation and resource cleanup. Independent
+re-audit is required. The historical round-eight primary exception is unknown.

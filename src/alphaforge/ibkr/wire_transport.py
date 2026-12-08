@@ -345,6 +345,9 @@ class FramedConnection:
             self._remaining()
             self._connected = True
         except BaseException as exc:
+            record = getattr(self.owner, "record_transport_failure", None)
+            if record is not None:
+                record(exc)
             self._failure(exc, "socket_connect_failed")
             self.disconnect()
             raise
@@ -386,8 +389,9 @@ class FramedConnection:
             try:
                 while written < len(packet):
                     self._socket.settimeout(min(0.25, self._remaining(cleanup=cleanup)))
+                    remaining_packet = packet[written:]
                     with self.owner.activation.authorized_io():
-                        n = self._socket.send(packet[written:])
+                        n = self._socket.send(remaining_packet)
                     require(
                         type(n) is int and 0 < n <= len(packet) - written,
                         "wire_short_write_failure",
@@ -446,9 +450,9 @@ class FramedConnection:
         return packet
 
     def recvMsg(self) -> bytes:
-        try:
-            while self.isConnected():
-                with self._ordered_io(writing=False):
+        while self.isConnected():
+            with self._ordered_io(writing=False):
+                try:
                     self._remaining()
                     packet = self._packet()
                     if packet is not None:
@@ -470,11 +474,11 @@ class FramedConnection:
                     self._buffer.extend(chunk)
                     require(len(self._buffer) <= 69_636, "wire_buffer_bound")
                     self._segments.append((len(chunk), mark))
-            return b""
-        except BaseException as exc:
-            if not self.owner.closing:
-                self._failure(exc, "wire_receive_failed")
-            raise
+                except BaseException as exc:
+                    if not self.owner.closing:
+                        self._failure(exc, "wire_receive_failed")
+                    raise
+        return b""
 
     def disconnect(self) -> None:
         self._connected = False

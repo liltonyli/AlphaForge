@@ -223,7 +223,7 @@ class SellSlot:
         self.state = state
         self.storage_fenced = False
 
-    def approve(self, review, approval: OwnerApproval):
+    def approve(self, review, approval: OwnerApproval, *, accepted_ns=None, expires_ns=None):
         now = self.now()
         require(
             self.state["phase"] == "CLAIMED"
@@ -239,7 +239,12 @@ class SellSlot:
         self.expires_ns = (
             self.last[1] + (approval.expires_at - now) // timedelta(microseconds=1) * 1000
         )
-        self.commit("PREPARED", {"review": review, "approval": asdict(approval)}, phase="APPROVED")
+        evidence = {"review": review, "approval": asdict(approval)}
+        if accepted_ns is not None:
+            require(accepted_ns <= self.last[1] < expires_ns, "sell_approval_expired")
+            self.expires_ns = min(self.expires_ns, expires_ns)
+            evidence.update(accepted_ns=accepted_ns, expires_ns=self.expires_ns)
+        self.commit("PREPARED", evidence, phase="APPROVED")
         require(self.control.rearm(0), "sell_killed")
 
     def check(self, review):
@@ -305,8 +310,10 @@ class SellSlot:
         )
 
     def close(self):
-        self.stop()
-        self.store.close()
+        try:
+            self.stop()
+        finally:
+            self.store.close()
 
 
 @contextmanager

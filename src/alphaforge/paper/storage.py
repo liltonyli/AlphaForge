@@ -208,6 +208,19 @@ class StateStore:
         except Exception:
             raise StorageError() from None
 
+    def append_note(self, event, state) -> bool:
+        """False only for a verified non-commit; uncertainty must fence later writes."""
+        require(event.get("event") in ("primary_failure", "cleanup_failure"))
+        previous, head = self._expected, self._head
+        try:
+            self.append("BROKER", event, state)
+        except BaseException:
+            require(self._connection is not None and not self._connection.in_transaction)
+            self.assert_revision(previous)
+            require(self._expected == previous and self._head == head)
+            return False
+        return True
+
     def append(self, kind: str, payload: dict, state: dict) -> None:
         """Journal, complete checkpoint, orders, keys and reservations commit together."""
         try:
@@ -218,9 +231,16 @@ class StateStore:
             encoded, checkpoint = dumps(payload), dumps(state)
             digest = _digest(self._head, sequence, kind, encoded)
             c.execute("INSERT INTO journal VALUES (?, ?, ?, ?)", (sequence, kind, encoded, digest))
-            c.execute("UPDATE checkpoint SET payload = ? WHERE id = 1", (checkpoint,))
-            c.execute("DELETE FROM orders")
-            c.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)", order_rows(state))
+            if (
+                kind == "BROKER"
+                and isinstance(payload, dict)
+                and payload.get("event") in ("primary_failure", "cleanup_failure")
+            ):
+                require(checkpoint == self._expected[1] and order_rows(state) == self._expected[3])
+            else:
+                c.execute("UPDATE checkpoint SET payload = ? WHERE id = 1", (checkpoint,))
+                c.execute("DELETE FROM orders")
+                c.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)", order_rows(state))
             c.commit()
             self._head = digest
             self._expected = (
@@ -248,8 +268,10 @@ class StateStore:
             if self._connection is not None:
                 self._connection.close()
         finally:
-            if hasattr(self, "_pinned"):
-                self._pinned.close()
-            if self._lease is not None:
-                os.close(self._lease)  # Do not unlink a shared lease path.
-                self._lease = None
+            try:
+                if hasattr(self, "_pinned"):
+                    self._pinned.close()
+            finally:
+                if self._lease is not None:
+                    os.close(self._lease)  # Do not unlink a shared lease path.
+                    self._lease = None

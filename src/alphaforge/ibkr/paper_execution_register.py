@@ -354,7 +354,9 @@ def inspect_register(root: Path, account: str, client_id: int) -> dict:
         }
 
 
-def _confirm(terminal, review, verb, deadline, *, foreground=False, evidence_text=None):
+def _confirm(
+    terminal, review, verb, deadline, *, foreground=False, evidence_text=None, accepted_clock=None
+):
     require(type(terminal) is OperatorTerminal, "owner_tty_required")
     pin = digest(review)
     phrase = verb + " " + pin
@@ -370,13 +372,15 @@ def _confirm(terminal, review, verb, deadline, *, foreground=False, evidence_tex
     prompt = display + "\nType exactly: " + phrase + "\n"
     if foreground:
         answer = OperatorTerminal.read(terminal, prompt, secret=False, deadline_ns=deadline)
+        if accepted_clock is not None:
+            accepted = accepted_clock()
         OperatorTerminal.require_foreground(terminal)
         require(digest(review) == pin, "owner_review_changed")
     else:
         answer = terminal.read(prompt, secret=False, deadline_ns=deadline)
     require(answer == phrase and monotonic_ns() < deadline, "owner_denied_or_expired")
     if foreground:
-        return pin
+        return (pin, accepted) if accepted_clock is not None else pin
 
 
 def retire_presend(root: Path, account: str, client_id: int, terminal: OperatorTerminal):

@@ -1687,7 +1687,8 @@ def test_pre_admission_interleaving(issue, enrolled, sdk, monkeypatch, case):
     events = [event for kind, event in entries if kind == "BROKER"]
     if case == "storage_failure":
         assert str(caught.value) == "sell_unrecognized_packet"
-        assert not (events or reviewed or peer.order_writes)
+        assert [event["event"] for event in events] == ["closed"]
+        assert events[0]["wire"] and not (reviewed or peer.order_writes)
         return
     (closed,) = [event for event in events if event.get("event") == "closed"]
     primary = [event for event in events if event.get("event") == "primary_failure"]
@@ -1758,3 +1759,58 @@ def test_admission_rechecks_preencoded_order(issue, monkeypatch, changed):
     with pytest.raises(rt.observations.ObservationError, match="^paper_order_binding_changed$"):
         issue[0]()
     assert not issue[1][0].order_writes
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_archive_boundary_disables_attempt_notes(issue, enrolled, sdk, monkeypatch, after_commit):
+    """Interruption on either side of the actual register transaction preserves sealed bytes."""
+    saved = {}
+    append = rt.StateStore.append
+
+    def interrupt(store, kind, event, state):
+        if kind == "DONE" and store.path.name == op.DB:
+            saved.update(event["artifacts"])
+            if after_commit:
+                append(store, kind, event, state)
+            raise KeyboardInterrupt
+        return append(store, kind, event, state)
+
+    monkeypatch.setattr(rt.StateStore, "append", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        issue[0]()
+    (folder,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    assert saved and rt._files(folder.parent) == saved
+    if after_commit:
+        with op._open_operational(sdk, enrolled[2]) as book:
+            assert book.state["active"] is None and book.state["pilot_consumed"]
+    else:
+        with pytest.raises(ValueError):
+            with op._open_operational(sdk, enrolled[2]):
+                pytest.fail("uncommitted DONE with higher custody witnesses reopened")
+
+
+@pytest.mark.parametrize("failed_slot", ["classic"], indirect=True)
+def test_uncertain_optional_commit_fences_mandatory_writes(issue, enrolled, monkeypatch):
+    append = rt.StateStore.append
+
+    def uncertain(store, kind, event, state):
+        result = append(store, kind, event, state)
+        if event.get("event") == "primary_failure":
+            raise OSError("uncertain acknowledgement")
+        return result
+
+    first = KeyboardInterrupt()
+
+    def fail(*args):
+        raise first
+
+    monkeypatch.setattr(rt.StateStore, "append", uncertain)
+    monkeypatch.setattr(rt, "_admit_sources", fail)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        issue[0]()
+    (path,) = (enrolled[0] / op.REGISTER).glob("*/attempt.sqlite3")
+    _, entries, state, _ = paper_sell_postfill.read_snapshot(path.read_bytes())
+    assert [e["event"] for k, e in entries if k == "BROKER"] == ["primary_failure"]
+    assert caught.value is first and state["transmission"] == "NOT_SENT"
+    assert issue[1][0].closed and not issue[1][0].order_writes
