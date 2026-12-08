@@ -4,9 +4,10 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import stat
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic_ns
@@ -19,7 +20,7 @@ from alphaforge.ibkr.paper_buy_financial import BuyProposal
 from alphaforge.ibkr.paper_sell_history import SPY
 from alphaforge.paper.codec import dumps
 from alphaforge.paper.models import amount
-from alphaforge.paper.storage import StateStore
+from alphaforge.paper.storage import StateStore, preserving_failure, reserve_evidence
 
 PROFILE = "reusable-ibkr-paper-v1-synthetic"
 OPERATIONAL = "prospective-single-spy-paper-buy-v1"
@@ -97,22 +98,33 @@ def _create(root, header, profile):
         _sync(root)
 
 
-def _files(folder: Path) -> dict:
+def _check_artifact(info):
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and info.st_uid == os.getuid()
+        and stat.S_IMODE(info.st_mode) == 0o600,
+        "unsafe_session_artifact",
+    )
+
+
+def _open_artifact(path):
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+
+
+def _files(folder: Path, readers=None) -> dict:
     os.close(_private_directory(folder))
     result = {}
     allowed = {ATTEMPT, ATTEMPT + ".lock", MARKER, "native.sqlite3", "native.sqlite3.lock"}
     for path in folder.iterdir():
         require(path.name in allowed, "unexpected_session_artifact")
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(fd)
-            require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_nlink == 1
-                and info.st_uid == os.getuid()
-                and stat.S_IMODE(info.st_mode) == 0o600,
-                "unsafe_session_artifact",
-            )
+        held = readers is not None and path in readers
+        with nullcontext(readers[path]) if held else _open_artifact(path) as stream:
+            info = os.fstat(stream.fileno())
+            if held:
+                require(os.path.samestat(info, path.lstat()), "archive_file_changed")
+                stream.seek(0)
+            _check_artifact(info)
             result[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
     return result
 
@@ -250,6 +262,41 @@ def _transition(header, state, kind, event):
 
 class _Register:
     profile = PROFILE
+    _archive_readers = None
+
+    @contextmanager
+    def archive_readers(self, attempt):
+        # The native journal has finished reconciliation and closed its writer.
+        # It is the other SQLite file included in the same DONE digest set.
+        native = attempt.with_name("native.sqlite3")
+        require(self._archive_readers is None, "archive_reentry")
+        identity = native.lstat()
+        _check_artifact(identity)
+        with (
+            preserving_failure(
+                closing(
+                    sqlite3.connect(
+                        native.as_uri() + "?mode=rw", uri=True, timeout=0.1, isolation_level=None
+                    )
+                )
+            ) as db,
+            reserve_evidence(db),
+            preserving_failure(_open_artifact(attempt)) as attempt_file,
+            preserving_failure(_open_artifact(native)) as native_file,
+        ):
+            # Closing another raw fd for either inode can drop this process's POSIX
+            # locks. Every digest reuses these two fds through register readback.
+            require(
+                os.path.samestat(identity, os.fstat(native_file.fileno())), "archive_file_changed"
+            )
+            self._archive_readers = {attempt: attempt_file, native: native_file}
+            try:
+                yield self._archive_readers
+            finally:
+                self._archive_readers = None
+
+    def session_files(self, folder):
+        return _files(folder, self._archive_readers)
 
     def __init__(self, root, store, account, client_id):
         self.root, self.store = root, store

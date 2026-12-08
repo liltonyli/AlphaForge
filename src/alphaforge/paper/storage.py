@@ -114,6 +114,19 @@ def release_after(release, *args):
 
 
 @contextmanager
+def reserve_evidence(connection):
+    """Hold a bounded SQLite writer reservation without changing any evidence pages."""
+    require(not connection.in_transaction)
+    connection.execute("BEGIN IMMEDIATE")
+    with release_after(connection.rollback):
+        require(connection.in_transaction)
+        require(connection.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+        yield
+        require(connection.in_transaction)
+    require(not connection.in_transaction)
+
+
+@contextmanager
 def _bounded(lock):
     if not lock.acquire(timeout=4):
         raise StorageError()
@@ -173,19 +186,26 @@ class StateStore:
     @_serialized
     def seal(self, state=None):
         self._sealed = True  # Irreversible for this handle, including on failed verification.
-        self._check_sealed_revision(state)
-
-    @_serialized
-    def assert_sealed_revision(self, state):
-        require(self._sealed)
-        self._check_sealed_revision(state)
-
-    def _check_sealed_revision(self, state):
         try:
             self._idle_connection()
-            require(not self._write_failed and self._rows() == self._expected)
-            if state is not None:
-                require(dumps(state) == self._expected[1])
+            self._check_sealed_revision(state)
+        except BaseException:
+            self._write_failed = True
+            raise
+
+    def _check_sealed_revision(self, state):
+        require(self._sealed and not self._write_failed and self._rows() == self._expected)
+        if state is not None:
+            require(dumps(state) == self._expected[1])
+
+    @_serialized
+    def publish_sealed(self, state, publish):
+        """Reserve the rollback-journal writer until the other store confirms publication."""
+        try:
+            self._idle_connection()
+            with reserve_evidence(self._connection):
+                self._check_sealed_revision(state)
+                publish()
         except BaseException:
             self._write_failed = True
             raise

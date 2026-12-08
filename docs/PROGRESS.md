@@ -12366,3 +12366,28 @@ and reader confirmations. An unconfirmed transport keeps its execution lease
 until process exit. Lease acquisition and entry roll back their own descriptors
 on failure while preserving the original exception. Historical round-eight
 failure remains UNKNOWN. This local candidate requires independent re-audit.
+
+### 2026-12-07 — SQLite ownership across archive publication
+
+The fourth independent review observed a checkpoint change after the final
+digest comparison. The rejected candidate returned ARCHIVED with a mismatched
+durable DONE. The new handoff holds an attempt BEGIN IMMEDIATE in DELETE
+journal mode while it verifies the sealed revision. It reserves the native
+journal before syncing the directory and collecting the bound file hashes.
+All current-session database hashes reuse open descriptors because closing
+another raw descriptor in the same process can release SQLite's POSIX locks.
+
+The register retains its existing witness, transaction and post-commit readback
+order. Both evidence reservations cover that readback. Neither reservation
+writes evidence pages. Acquisitions use the existing 100 ms SQLite timeout.
+A missing commit with advanced witnesses blocks reopening. A lost return after
+a real commit preserves the one durable DONE for verification on reopen.
+
+On the local offline SDK/FakeSocket harness, both v2 and v4 archived and
+reopened with matching hashes. Separate-process writers received SQLITE_BUSY
+after digest collection, before register commit and during commit readback.
+A later external change produced archive_changed. The original before-DONE
+probe propagates the writer's busy exception. An independent register read
+found zero durable DONEs. The earlier revision-change probe still refuses publication. The original
+real-clock pre-admission limitation remains open. Historical round-eight
+first failure remains UNKNOWN. This candidate awaits independent re-audit.

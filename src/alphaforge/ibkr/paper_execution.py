@@ -152,11 +152,16 @@ class _Attempt(SellSlot):
                 raise
 
     def handoff_archive(self, book, event):
+        def publish():
+            require(not self.storage_fenced and not self.diagnostics_open, "sell_uncertain_commit")
+            path = self.store.path
+            with book.archive_readers(path) as readers:
+                _sync(path.parent)
+                book.append("DONE", dict(**event, artifacts=_files(path.parent, readers)))
+
         with self.store.attempt_access():
-            require(not self.storage_fenced, "sell_uncertain_commit")
             try:
-                self.store.assert_sealed_revision(self.state)
-                book.append("DONE", event)
+                self.store.publish_sealed(self.state, publish)
             except BaseException:
                 self.storage_fenced = True
                 raise
@@ -1148,14 +1153,12 @@ def _run_session(book, sdk, terminal, peer, side, limit, fee_budget, source_sha2
                             )
                             executions = report.native.observation.snapshot.executions
                             slot.seal()
-                            _sync(folder)
                             slot.handoff_archive(
                                 book,
                                 dict(
                                     session=p.session,
                                     perm_id=capture.perm_id,
                                     exec_ids=tuple(x.execId for x in executions),
-                                    artifacts=_files(folder),
                                 ),
                             )
                     else:

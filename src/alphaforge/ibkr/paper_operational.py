@@ -28,7 +28,6 @@ from alphaforge.ibkr.paper_execution_register import (
     _binding,
     _confirm,
     _create,
-    _files,
     _Register,
     _sync,
     _transition,
@@ -655,7 +654,7 @@ class _OperationalRegister(_Register):
             sessions.add(active["session"])
             folder = root / active["session"]
 
-            files = _files(folder)
+            files = self.session_files(folder)
             expected = {ATTEMPT, ATTEMPT + ".lock"}
             if active["phase"] == "POTENTIALLY_SENT":
                 expected.add(MARKER)
@@ -704,7 +703,10 @@ class _OperationalRegister(_Register):
         if kind == "DONE":
             self.check_custody(native_stage="completed")
             self.check_archives()
-            require(_files(self.root / event["session"]) == event["artifacts"], "archive_changed")
+            require(
+                self.session_files(self.root / event["session"]) == event["artifacts"],
+                "archive_changed",
+            )
         updated = _transition(self.header, self.state, kind, event)
         self.check_anchor()
         self.store.assert_revision()

@@ -2112,7 +2112,7 @@ def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monke
         sync(folder)
         if sealed:
             path = folder / rt.ATTEMPT
-            with closing(sqlite3.connect(path)) as writer:
+            with closing(sqlite3.connect(path, timeout=0.1)) as writer:
                 writer.execute("UPDATE checkpoint SET payload='{}' WHERE id=1")
                 writer.commit()
 
@@ -2123,8 +2123,9 @@ def test_final_digest_cannot_admit_divergent_attempt(issue, enrolled, sdk, monke
     monkeypatch.setattr(rt._Attempt, "seal", observe_seal)
     monkeypatch.setattr(rt, "_sync", change_after_sync)
     monkeypatch.setattr(op._OperationalRegister, "append", guard_done)
-    with pytest.raises(ValueError):
+    with pytest.raises(sqlite3.OperationalError) as caught:
         issue[0]()
+    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
     (slot,) = sealed
     assert slot.storage_fenced and not slot.diagnostics_open
     with op._open_operational(sdk, enrolled[2]) as book:

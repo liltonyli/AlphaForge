@@ -162,3 +162,27 @@ def test_seal_leaves_unowned_transaction_with_its_owner(attempt):
     db.rollback()
     with pytest.raises(ValueError):
         attempt.seal()
+
+
+@pytest.mark.parametrize("invalid", ["existing_transaction", "wal"])
+def test_publication_requires_idle_rollback_journal(attempt, invalid):
+    attempt.seal()
+    store = attempt.store
+    if invalid == "existing_transaction":
+        store._connection.execute("BEGIN IMMEDIATE")
+        store._connection.execute("UPDATE checkpoint SET payload='foreign transaction'")
+    else:
+        with closing(sqlite3.connect(store.path)) as other:
+            assert other.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    with pytest.raises(ValueError):
+        attempt.handoff_archive(None, {})
+    assert attempt.storage_fenced and store._write_failed
+    assert store._connection.in_transaction == (invalid == "existing_transaction")
+    if invalid == "existing_transaction":
+        assert store._connection.execute("SELECT payload FROM checkpoint").fetchone() == (
+            "foreign transaction",
+        )
+        store._connection.rollback()
+    with closing(sqlite3.connect(store.path)) as reader:
+        assert reader.execute("SELECT count(*) FROM journal").fetchone() == (0,)
+        assert reader.execute("SELECT payload FROM checkpoint").fetchone() == (store._expected[1],)
